@@ -1,0 +1,10 @@
+# Functions of mod_functions.txt that may be compared in the test build but never run in place of the original:
+# an address at the start of a line, then why. Read by build_mod_test.sh.
+003ABA50 result without a return statement: what it returns is not known to be the original
+003A1BC8 result without a return statement: what it returns is not known to be the original
+003CCECC result without a return statement: what it returns is not known to be the original
+00456E18 result without a return statement: what it returns is not known to be the original
+0038D41C result without a return statement: what it returns is not known to be the original
+003ED88C result without a return statement: what it returns is not known to be the original
+003E4660 result without a return statement: what it returns is not known to be the original
+004073D0 result without a return statement: what it returns is not known to be the original

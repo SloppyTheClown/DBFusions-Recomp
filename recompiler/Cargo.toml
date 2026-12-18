@@ -1,0 +1,14 @@
+[package]
+name = "recomp_fusions"
+version = "0.1.0"
+edition = "2021"
+
+# Runs fearkov/3dsrecomp (MIT) on the update's code; its own CLI only takes the base game.
+[dependencies]
+recomp3ds = { path = "../../References/3dsrecomp", features = ["verify"] }
+
+# the verify feature wants zakuro's interpreter; use our clone, not a second download
+[patch."https://github.com/fearkov/zakuro"]
+zakuro-cpu = { path = "../../References/zakuro/crates/zakuro-cpu" }
+
+[workspace]

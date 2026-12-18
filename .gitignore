@@ -1,0 +1,47 @@
+# Game data and anything made from it - bring your own, never commit
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.app
+*.bin
+*.cpk
+*.jarc
+*.jprm
+*.jtex
+*.ips
+*.st
+*.sav
+romfs/
+exefs/
+extracted/
+Roms/
+_Releases/
+Analysis/
+*.key
+aes_keys.txt
+
+# Mod packages are other people's work
+*.zip
+*.7z
+*.rar
+
+# The generated C and what is built from it
+*_generated/
+overrides/
+target/
+*.exe
+*.dll
+*.pdb
+*.o
+*.obj
+*.a
+*.lib
+*.log
+
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

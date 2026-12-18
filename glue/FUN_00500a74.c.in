@@ -1,0 +1,89 @@
+/* Runs our decompiled FUN_00500a74 (0x500A74, v2.2.0) inside the recompiled game.
+ * make_override.py replaces the marker below with the function's text, copied unchanged from
+ * DBFusions-Decomp/src/unsorted/SmallHand_b13x.cpp (only `extern "C"` is dropped, since this is compiled as C).
+ *
+ * FUSIONS_OVERRIDE picks what runs, read once at the first call:
+ *   original  the generated code only
+ *   check     both, compared on every call; the game goes on with the generated code's answer
+ *   ours      our C only (default)
+ *   broken    our C with a wrong answer (0): a control, shows whether the game uses the result at all
+ * FUSIONS_OVERRIDE_LOG=<file> gets one summary at exit. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "overrides.h"
+
+/* the game's table at 0x6FD81C: 13 words, all on one 4 KB page (0x6FD000) */
+#define TABLE_ADDRESS 0x006FD81Cu
+#define TABLE_WORDS 13
+static int table_copy[TABLE_WORDS];
+
+/* our C names the global; point that name at the words read from guest memory before each call */
+#define DAT_006fd81c table_copy
+
+/*@FUNCTION@*/
+
+enum { MODE_ORIGINAL, MODE_CHECK, MODE_OURS, MODE_BROKEN };
+static const char *const mode_names[] = { "original", "check", "ours", "broken" };
+static int mode = -1;
+static unsigned long long calls, ours_ran, compared, mismatched, left_midway, budget_short, cost_wrong;
+static unsigned long long results[TABLE_WORDS + 1]; /* by bit number, last = anything else */
+
+static void write_summary(void) {
+    const char *path = getenv("FUSIONS_OVERRIDE_LOG");
+    FILE *file = path ? fopen(path, "w") : 0;
+    if (!file) return;
+    fprintf(file, "mode %s: calls %llu, ours ran %llu, compared %llu, mismatched %llu, cost wrong %llu, "
+                  "original left midway %llu, budget short %llu\nresults by bit:",
+            mode_names[mode], calls, ours_ran, compared, mismatched, cost_wrong, left_midway, budget_short);
+    for (int i = 0; i <= TABLE_WORDS; i++) fprintf(file, " %llu", results[i]);
+    fprintf(file, "\n");
+    fclose(file);
+}
+
+static void start(void) {
+    const char *name = getenv("FUSIONS_OVERRIDE");
+    mode = MODE_OURS;
+    for (int i = 0; name && i < 4; i++)
+        if (!strcmp(name, mode_names[i])) mode = i;
+    atexit(write_summary);
+}
+
+static int call_ours(Context *ctx, uint32_t value) {
+    for (uint32_t i = 0; i < TABLE_WORDS; i++)
+        table_copy[i] = (int)mem_read32(ctx, TABLE_ADDRESS + i * 4);
+    int result = FUN_00500a74((int)value);
+    int bit = 0;
+    while (bit < TABLE_WORDS && result != 1 << bit) bit++;
+    results[bit]++;
+    ours_ran++;
+    return result;
+}
+
+/* what the generated code takes off the budget (guest time), so the swap doesn't shift the game's timing:
+ * 52 for the compare chain, then `mov r0,#1; bx lr` (2) for a first-entry hit or no hit, `bx lr` (1) otherwise.
+ * check mode compares this with the real charge. */
+static int32_t guest_cost(int result) { return 52 + (result == 1 ? 2 : 1); }
+
+RECOMP_OVERRIDE(0x00500A74) {
+    if (mode < 0) start();
+    calls++;
+    if (mode == MODE_ORIGINAL) TAIL_CALL(RECOMP_ORIGINAL(0x00500A74));
+    if (mode == MODE_CHECK) {
+        int expected = call_ours(ctx, ctx->r[0]);
+        int32_t before = ctx->budget;
+        uint32_t back = ctx->r[14];
+        uint32_t went = RECOMP_ORIGINAL(0x00500A74)(ctx);
+        if (went != back) { left_midway++; return went; } /* out of budget: the host resumes it, nothing to compare */
+        compared++;
+        if (ctx->r[0] != (uint32_t)expected) mismatched++;
+        if (before - ctx->budget != guest_cost(expected)) cost_wrong++;
+        return went;
+    }
+    /* too little budget left to pay for the whole function: let the generated code stop and resume where it should */
+    if (ctx->budget < 54) { budget_short++; TAIL_CALL(RECOMP_ORIGINAL(0x00500A74)); }
+    int result = call_ours(ctx, ctx->r[0]);
+    ctx->budget -= guest_cost(result);
+    ctx->r[0] = mode == MODE_BROKEN ? 0 : (uint32_t)result;
+    RETURN_TO(ctx->r[14]);
+}

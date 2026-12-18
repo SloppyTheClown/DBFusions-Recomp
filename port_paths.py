@@ -1,0 +1,35 @@
+"""Where things are: the one place the Python scripts of this repo take their folders from.
+
+Every setting can be given as an environment variable; scripts/test_env.sh has the same ones for the shell scripts.
+A script in a subfolder starts with
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     (parents[2] two folders down)
+    import port_paths
+after which it can import the scripts of the folders in MODULES too.
+"""
+import os
+import sys
+from pathlib import Path
+
+
+def setting(name, default):
+    return Path(os.environ.get(name) or default)
+
+
+PORT = Path(__file__).resolve().parent
+WORKSPACE = setting('FUSIONS_ROOT', PORT.parent)            # holds Roms/ and the folders below unless they are set
+DECOMP = setting('FUSIONS_DECOMP', WORKSPACE / 'DBFusions-Decomp')      # checkout of DBFusions-Decomp
+ROMS = WORKSPACE / 'Roms'                                   # your own dump: see README.md
+ANALYSIS = WORKSPACE / 'Analysis'                           # lists made from the game, never published
+RELEASE = WORKSPACE / '_Releases/DragonBallFusions'         # made by scripts/update_release.sh
+WORK = setting('RECOMP_WORK', 'F:/Builds/FusionsRecomp')    # builds and run data; a local disk, several GB
+ASSETS = setting('FUSIONS_ASSETS', 'F:/dbf_assets')         # changed game files and test packages; a local disk
+
+GAME = ROMS / 'Dragon Ball Fusions (USA) (Decrypted).3ds'
+GAME_UPDATE = ROMS / 'UPDATE/Dragon Ball Fusions + Update v2.2.0 + Online Multiplayer (USA) Decrypted.cia'
+GAME_CODE = ROMS / 'extracted/2.2.0/exefs/code.bin'
+OLD_SAVE = WORKSPACE / 'Tools/azahar/save_backups/2026-12-18_020914/data/00000001'     # 277 characters; tests only
+
+MODULES = ('glue', 'loader', 'modkit', 'cheats', 'mods/character_limit', 'scripts/release', 'tests')
+for folder in MODULES:
+    if str(PORT / folder) not in sys.path:
+        sys.path.append(str(PORT / folder))
