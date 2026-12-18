@@ -1,6 +1,6 @@
 /* Runs our decompiled FUN_00500a74 (0x500A74, v2.2.0) inside the recompiled game.
  * make_override.py replaces the marker below with the function's text, copied unchanged from
- * DBFusions-Decomp/src/unsorted/SmallHand_b13x.cpp (only `extern "C"` is dropped, since this is compiled as C).
+ * DBFusions-Decomp/src/unsorted/batches/b13/SmallHand_b13x.cpp (only `extern "C"` is dropped, since this is compiled as C).
  *
  * FUSIONS_OVERRIDE picks what runs, read once at the first call:
  *   original  the generated code only

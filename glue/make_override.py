@@ -3,7 +3,7 @@ import pathlib, sys
 here = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from port_paths import DECOMP
-source = (DECOMP / "src/unsorted/SmallHand_b13x.cpp").read_text(encoding="utf-8")
+source = (DECOMP / "src/unsorted/batches/b13/SmallHand_b13x.cpp").read_text(encoding="utf-8")
 head = 'extern "C" int FUN_00500a74(int v) {\n'
 if len(sys.argv) != 2 or source.count(head) != 1:
     sys.exit("usage: make_override.py <out dir> (or the function moved out of SmallHand_b13x.cpp)")
