@@ -1,5 +1,5 @@
 //! writes the game's two CPKs as the game reads them with its mods, to compare with what they should be (tests/modpack_test.py)
-//! dump_romfs_file <game> <update> <data folder> <output folder>; put into Zakuro's examples by fix_zakuro.py
+//! dump_romfs_file <game> <update, or - for none> <data folder> <output folder>; put into Zakuro's examples by fix_zakuro.py
 
 use std::io::Write;
 use std::path::Path;
@@ -51,10 +51,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("dump_romfs_file <game> <update> <data folder> <output folder>".into());
     };
     let mut title = Title::load(game)?;
-    if !zakuro_core::loader::attach_update(&mut title, Path::new(update)) {
+    if update != "-" && !zakuro_core::loader::attach_update(&mut title, Path::new(update)) {
         return Err("the update can't be used".into());
     }
     zakuro_core::mods::lay(&mut title, Some(Path::new(data)));
     dump(&title, "DOF.cpk", Path::new(out))?;
-    dump(&title.update().ok_or("no update")?.title, "DOF_patch.cpk", Path::new(out))
+    match title.update() {
+        Some(update) => dump(&update.title, "DOF_patch.cpk", Path::new(out)),
+        None => Ok(()),
+    }
 }

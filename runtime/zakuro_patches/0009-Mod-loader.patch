@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sat, 19 Dec 2026 19:27:41 -0500
+Subject: [PATCH] Mod loader
+
+---
+ crates/zakuro/src/lib.rs   | 19 +++++++++++++++++++
+ crates/zakuro/src/menus.rs |  5 ++++-
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a73d011..186e6fb 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -10,6 +10,10 @@ mod input;
+ mod library;
+ mod menus;
+ mod microphone;
++mod character_page;
++mod convert_page;
++pub mod mod_loader;
++mod mod_window;
+ mod present;
+ mod pro_controller;
+ mod recompile;
+@@ -1258,6 +1262,16 @@ impl App {
+             }
+             Action::Recompile(games) => self.recompile(games, false),
+             Action::DownloadCompiler(games) => self.recompile(games, true),
++            Action::Mods(zakuro_core::mods::packages::GAME) => {
++                let rom = self.game.as_ref().map(|game| game.path.as_path());
++                let opened = match &self.data_dir {
++                    Some(data_dir) => mod_loader::open(data_dir, rom),
++                    None => Err("There's no folder for mods.".into()),
++                };
++                if let Err(error) = opened {
++                    self.menus.message = Some(error);
++                }
++            }
+             Action::Mods(program_id) => {
+                 if let Some(data_dir) = &self.data_dir {
+                     let folder = zakuro_core::mods::dir(data_dir, program_id);
+@@ -1530,6 +1544,11 @@ impl App {
+             if underruns > 0 && playing {
+                 log::warn!("the sound ran dry {underruns} times, the emulation is falling behind");
+             }
++            // the mod loader's button, the game starts again w/ the mods as they are now
++            let data_dir = self.data_dir.as_deref().filter(|_| self.game.is_some());
++            if data_dir.is_some_and(zakuro_core::mods::packages::session::restart_wanted) {
++                self.act(Action::Reset, event_loop);
++            }
+         }
+ 
+         let now = Instant::now();
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 29da5e4..4393913 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -26,7 +26,7 @@ pub enum Action {
+     Recompile(Vec<Wanted>),
+     /// download a compiler, then recompile these games of the library w/ it
+     DownloadCompiler(Vec<Wanted>),
+-    /// show the mods folder of the game w/ this program id
++    /// show the mods folder of the game w/ this program id, or its mod loader when it has one
+     Mods(u64),
+     /// stop recompiling the game w/ this id, or waiting to
+     CancelRecompile(u64),
+@@ -605,6 +605,9 @@ impl Menus {
+                 if wide(ui, "Cheats") {
+                     self.cheats_open = true;
+                 }
++                if program_id == Some(zakuro_core::mods::packages::GAME) && wide(ui, "Mods") {
++                    actions.push(Action::Mods(zakuro_core::mods::packages::GAME));
++                }
+                 if wide(ui, "Multiplayer") {
+                     self.multiplayer_open = true;
+                 }

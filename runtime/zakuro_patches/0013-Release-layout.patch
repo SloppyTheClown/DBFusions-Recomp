@@ -1,0 +1,358 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 21 Dec 2026 17:38:20 -0500
+Subject: [PATCH] Release layout
+
+---
+ crates/zakuro-core/src/mods.rs           |   8 +-
+ crates/zakuro-gpu/src/raster/hardware.rs |   5 +-
+ crates/zakuro/build.rs                   |   6 +
+ crates/zakuro/src/cli.rs                 |   4 +
+ crates/zakuro/src/lib.rs                 |  40 ++++++-
+ crates/zakuro/src/release.rs             | 143 +++++++++++++++++++++++
+ crates/zakuro/src/settings.rs            |   4 +
+ 7 files changed, 203 insertions(+), 7 deletions(-)
+ create mode 100644 crates/zakuro/src/release.rs
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 985781d..3adc50c 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -112,6 +112,9 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
+     lz77::decompress(&bytes).unwrap_or(bytes)
+ }
+ 
++/// Dragon Ball Fusions (USA), whose censored files can come from the Japanese game beside it
++const AMERICAN_FUSIONS: u64 = 0x0004_0000_001A_A900;
++
+ /// lays the title's mods over it, logging what they changed
+ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     let Some(data_dir) = data_dir else {
+@@ -128,7 +131,10 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+             })
+         })
+     };
+-    let files = packages::load(data_dir, title.program_id(), &read_game);
++    let mut files = packages::load(data_dir, title.program_id(), &read_game);
++    if title.program_id() == AMERICAN_FUSIONS {
++        files.extend(packages::original_files::beside(title.image().path(), &files));
++    }
+     if !dir.is_dir() && files.is_empty() {
+         return;
+     }
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index 617c3c5..f3be908 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -661,7 +661,10 @@ pub(crate) fn pipeline_cache(title: u64) -> Option<std::path::PathBuf> {
+         return None;
+     }
+     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
+-    let dir = if cfg!(windows) {
++    // a portable release names its own folder (zakuro's release.rs)
++    let dir = if let Some(dir) = var("ZAKURO_CACHE_DIR") {
++        Some(dir)
++    } else if cfg!(windows) {
+         var("LOCALAPPDATA")
+     } else if cfg!(target_os = "macos") {
+         var("HOME").map(|home| home.join("Library/Caches"))
+diff --git a/crates/zakuro/build.rs b/crates/zakuro/build.rs
+index fbee7cd..bf4f178 100644
+--- a/crates/zakuro/build.rs
++++ b/crates/zakuro/build.rs
+@@ -1,6 +1,12 @@
+ //! the main thread runs the game's code, its stack is 8 MiB on Linux and only 1 MiB on Windows unless the program asks for more
+ 
+ fn main() {
++    // the icon of the port's programs, a resource made from runtime/icon
++    let icon = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("dbfusions.res");
++    println!("cargo:rerun-if-changed={}", icon.display());
++    if icon.is_file() && std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
++        println!("cargo:rustc-link-arg-bins={}", icon.display());
++    }
+     let windows = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|family| family == "windows");
+     if windows {
+         let stack = 8 << 20;
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index c1278b1..58d33b0 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -26,6 +26,8 @@ pub struct Options {
+     pub interpreter: bool,
+     /// play no sound (shh)
+     pub mute: bool,
++    /// only take the photos for the mod loader's lists, hidden (photo_maker.rs)
++    pub take_pictures: bool,
+     /// start in full screen, like F11
+     pub fullscreen: bool,
+     /// where the window opens, so full screen lands on that screen
+@@ -101,6 +103,7 @@ pub fn parse() -> Result<Options, String> {
+         data: None,
+         interpreter: false,
+         mute: false,
++        take_pictures: false,
+         fullscreen: false,
+         at: None,
+         focus_pad: false,
+@@ -151,6 +154,7 @@ pub fn parse() -> Result<Options, String> {
+             }
+             "--interpreter" => options.interpreter = true,
+             "--mute" => options.mute = true,
++            crate::photo_maker::OPTION => options.take_pictures = true,
+             "--fullscreen" => options.fullscreen = true,
+             "--focus-pad" => options.focus_pad = true,
+             "--state-save" => options.state_save = Some(args.next().ok_or("--state-save needs a file")?),
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 2d9ba73..c2b32fe 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -16,11 +16,14 @@ mod colour_panel;
+ mod convert_page;
+ pub mod mod_loader;
+ mod mod_window;
++mod photo_maker;
+ mod present;
+ mod pro_controller;
+ mod recompile;
++pub mod release;
+ mod report;
+ mod settings;
++mod window_icon;
+ mod zig;
+ 
+ use std::path::{Path, PathBuf};
+@@ -125,13 +128,21 @@ pub fn run(linked: Option<Linked>) {
+ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
+ 
+-    let options = match cli::parse() {
++    let mut options = match cli::parse() {
+         Ok(options) => options,
+         Err(message) => {
+             eprintln!("zakuro: {message}");
+             std::process::exit(2);
+         }
+     };
++    // a release started w/o a game (from Steam or a double click) plays the one in its roms\ folder
++    if options.rom.is_none() && !options.test_pattern {
++        options.rom = release::rom().map(|rom| rom.to_string_lossy().into_owned());
++    }
++    // a portable release keeps the GPU's pipeline cache in its documents\ too (zakuro-gpu reads this)
++    if let Some(portable) = release::portable_dir() {
++        std::env::set_var("ZAKURO_CACHE_DIR", portable.join("cache"));
++    }
+     let mut settings = Settings::load();
+     // the console's own number, made the first time and kept, it tells this one apart from others over local wireless
+     if settings.console_id == 0 {
+@@ -142,9 +153,22 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         settings.save();
+     }
+ 
+-    let data_dir = options.data.clone().map(PathBuf::from).or_else(default_data_dir);
+-    if let Some(dir) = &data_dir {
+-        report::to_file(dir);
++    let data_dir = options.data.clone().map(PathBuf::from).map(release::or_portable).or_else(release::data_dir).or_else(default_data_dir);
++    // the photos are taken w/ a data folder that is thrown away, and w/o a log so the game's own stays
++    let mut photo_maker = None;
++    let data_dir = if options.take_pictures {
++        photo_maker = data_dir.as_deref().and_then(photo_maker::PhotoMaker::new);
++        let Some(maker) = &photo_maker else { return };
++        std::env::set_var("ZAKURO_CACHE_DIR", maker.data_dir().join("cache"));
++        options.headless = Some(0);
++        Some(maker.data_dir().to_path_buf())
++    } else {
++        data_dir
++    };
++    if let Some(dir) = data_dir.as_ref().filter(|_| photo_maker.is_none()) {
++        // a release keeps its log in logs\ beside the game, not in the data folder
++        report::to_file(&release::logs_dir().unwrap_or_else(|| dir.clone()));
++        release::make_folders(dir);
+         bring_saves(dir);
+         if let Some(overlay) = &mut overlay {
+             overlay.data_folder(dir);
+@@ -212,6 +236,12 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+ 
+     if let Some(frames) = app.options.headless {
+         app.start();
++        if let (Some(maker), Some(game)) = (&mut photo_maker, &mut app.game) {
++            maker.run(&mut game.system);
++            // it lets go of its files first, the maker deletes them
++            app.game = None;
++            return;
++        }
+         if let Some(game) = &mut app.game {
+             run_headless(&mut game.system, frames);
+             if let Some(file) = app.options.state_save.clone() {
+@@ -601,7 +631,7 @@ impl ApplicationHandler for App {
+         }
+ 
+         let size = self.window_size();
+-        let mut attributes = Window::default_attributes().with_title("Zakuro").with_inner_size(size);
++        let mut attributes = Window::default_attributes().with_title("Zakuro").with_inner_size(size).with_window_icon(window_icon::window_icon());
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+         }
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+new file mode 100644
+index 0000000..c14ef36
+--- /dev/null
++++ b/crates/zakuro/src/release.rs
+@@ -0,0 +1,143 @@
++//! the folders of the release (user 2026-12-21): the game's program at the top, its .3ds and update in roms\,
++//! the logs in logs\, the mod loader and the Steam script in tools\. A documents\ folder put there by hand makes the
++//! release portable: the saves, mods, settings and caches go in it instead of Documents, AppData and LocalAppData
++use std::path::{Path, PathBuf};
++
++/// the release's top folder: the program's own folder, or the one above when the program is in tools\.
++/// None outside a release (no roms\ there): a build run by hand or by the tests keeps the usual folders
++pub fn root() -> Option<PathBuf> {
++    let own = std::env::current_exe().ok()?.parent()?.to_owned();
++    let in_tools = own.file_name().is_some_and(|name| name.eq_ignore_ascii_case("tools"));
++    let root = if in_tools { own.parent()?.to_owned() } else { own };
++    root.join("roms").is_dir().then_some(root)
++}
++
++/// the release's documents\ when there is one: everything the game keeps goes in there
++pub fn portable_dir() -> Option<PathBuf> {
++    root().map(|root| root.join("documents")).filter(|dir| dir.is_dir())
++}
++
++/// the data folder of a release that is started w/o --data: documents\ when it is portable, else Documents\DbFusions
++pub fn data_dir() -> Option<PathBuf> {
++    root()?;
++    portable_dir().or_else(documents_data_dir)
++}
++
++/// the folder --data names, but documents\ when there is one and --data is just the usual folder: a Steam shortcut
++/// made before documents\ was put there still names that
++pub fn or_portable(named: PathBuf) -> PathBuf {
++    match portable_dir() {
++        Some(portable) if documents_data_dir().is_some_and(|usual| same_folder(&usual, &named)) => portable,
++        _ => named,
++    }
++}
++
++fn same_folder(one: &Path, other: &Path) -> bool {
++    let plain = |path: &Path| path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
++    plain(one) == plain(other)
++}
++
++/// the folders of a portable release's documents\, so an empty one is seen to be used from the first start
++/// (user 2026-12-21). user\ isn't among them: when it is missing, lib.rs bring_saves may fill it
++pub fn make_folders(data: &Path) {
++    if portable_dir().is_none_or(|portable| portable != data) {
++        return;
++    }
++    for name in ["mods", "cheats", "save_backups", "cache"] {
++        if let Err(error) = std::fs::create_dir_all(data.join(name)) {
++            log::warn!("could not make {}: {error}", data.join(name).display());
++        }
++    }
++}
++
++/// where a release writes zakuro.log, the folder beside the game
++pub fn logs_dir() -> Option<PathBuf> {
++    root().map(|root| root.join("logs"))
++}
++
++/// the game in roms\
++pub fn rom() -> Option<PathBuf> {
++    only_rom(&root()?.join("roms"))
++}
++
++/// the game in a folder: the American Dragon Ball Fusions, beside which the Japanese one may lie for its uncensored files
++/// (loader/original_files.rs), or else the only game there
++pub fn only_rom(folder: &Path) -> Option<PathBuf> {
++    let is_rom = |path: &PathBuf| {
++        let kind = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
++        ["3ds", "cci", "cxi"].contains(&kind.as_str())
++    };
++    let mut roms: Vec<PathBuf> = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(is_rom).collect();
++    roms.sort();
++    match roms.iter().position(|path| title_id(path) == Some(AMERICAN_FUSIONS)) {
++        Some(american) => Some(roms.swap_remove(american)),
++        None if roms.len() == 1 => roms.pop(),
++        None => None,
++    }
++}
++
++const AMERICAN_FUSIONS: u64 = 0x0004_0000_001A_A900;
++
++/// a game's id from its header: NCSD (.3ds, .cci) has it at 0x108, NCCH (.cxi) at 0x118
++fn title_id(rom: &Path) -> Option<u64> {
++    use std::io::Read;
++    let mut head = [0; 0x120];
++    std::fs::File::open(rom).ok()?.read_exact(&mut head).ok()?;
++    let at = match &head[0x100..0x104] {
++        b"NCSD" => 0x108,
++        b"NCCH" => 0x118,
++        _ => return None,
++    };
++    Some(u64::from_le_bytes(head[at..at + 8].try_into().ok()?))
++}
++
++/// Documents\DbFusions, the folder the game and the mod loader share when the release isn't portable
++#[cfg(windows)]
++pub fn documents_data_dir() -> Option<PathBuf> {
++    use std::os::windows::ffi::OsStringExt;
++    #[link(name = "shell32")]
++    extern "system" {
++        fn SHGetFolderPathW(window: *mut core::ffi::c_void, folder: i32, token: *mut core::ffi::c_void, flags: u32, path: *mut u16) -> i32;
++    }
++    const CSIDL_PERSONAL: i32 = 5; // Documents, also when it was moved (shlobj_core.h)
++    let mut path = [0u16; 260]; // MAX_PATH, what the function writes at most
++    let result = unsafe { SHGetFolderPathW(std::ptr::null_mut(), CSIDL_PERSONAL, std::ptr::null_mut(), 0, path.as_mut_ptr()) };
++    let length = path.iter().position(|&unit| unit == 0)?;
++    (result == 0 && length > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..length])).join("DbFusions"))
++}
++
++#[cfg(not(windows))]
++pub fn documents_data_dir() -> Option<PathBuf> {
++    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Documents/DbFusions"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_american_game_is_picked_from_several() {
++        let dir = std::env::temp_dir().join(format!("dbf_release_{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let write = |name: &str, id: u64| {
++            let mut head = vec![0; 0x200];
++            head[0x100..0x104].copy_from_slice(b"NCSD");
++            head[0x108..0x110].copy_from_slice(&id.to_le_bytes());
++            std::fs::write(dir.join(name), head).unwrap();
++        };
++        assert_eq!(only_rom(&dir), None);
++        write("a japan.3ds", 0x0004_0000_0019_6D00);
++        assert_eq!(only_rom(&dir), Some(dir.join("a japan.3ds")));
++        write("b other.3ds", 1);
++        assert_eq!(only_rom(&dir), None);
++        write("c usa.3ds", AMERICAN_FUSIONS);
++        assert_eq!(only_rom(&dir), Some(dir.join("c usa.3ds")));
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn the_usual_folder_is_known_however_it_is_written() {
++        assert!(same_folder(Path::new("C:\\Users\\a\\Documents\\DbFusions"), Path::new("c:/users/a/documents/dbfusions/")));
++        assert!(!same_folder(Path::new("C:\\a"), Path::new("C:\\b")));
++    }
++}
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 598c108..9e3b7e1 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -734,6 +734,10 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
+ 
+ /// the system's place for a program's settings
+ fn path() -> Option<PathBuf> {
++    // a portable release keeps them in its documents\ folder
++    if let Some(portable) = crate::release::portable_dir() {
++        return Some(portable.join("settings.toml"));
++    }
+     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+     let dir = if cfg!(windows) {
+         var("APPDATA")

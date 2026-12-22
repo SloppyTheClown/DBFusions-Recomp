@@ -1,0 +1,478 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 00:21:11 -0500
+Subject: [PATCH] Versions of the game
+
+---
+ crates/zakuro-core/src/lib.rs    |   1 +
+ crates/zakuro-core/src/loader.rs |   8 ++-
+ crates/zakuro-core/src/mods.rs   |   6 +-
+ crates/zakuro/src/lib.rs         | 101 ++++++++++++++++++++++---------
+ crates/zakuro/src/menus.rs       |  11 ++--
+ crates/zakuro/src/release.rs     |  53 +++++++++++-----
+ crates/zakuro/src/report.rs      |   5 +-
+ 7 files changed, 130 insertions(+), 55 deletions(-)
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index dc5bdfe..0fa03ee 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod cheats;
+ pub mod enhancements;
+ pub mod ex_save;
+ pub mod save_backups;
++pub mod version;
+ pub mod cro;
+ pub mod download_play;
+ pub mod hints;
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index 5cf9f0e..f501818 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -64,7 +64,8 @@ const OTHER_VERSION: usize = 2000;
+ /// and running the functions that happen to be the same hangs the game
+ fn other_version(title: &Title, made_for: &crate::recompiled::Linked) -> bool {
+     if made_for.program_id() != title.program_id() {
+-        return false;
++        // another region's release; a different game never gets this far
++        return crate::version::known(made_for.program_id()).is_some() && crate::version::known(title.program_id()).is_some();
+     }
+     let (Ok(code), Ok(mut library)) = (title.code(), crate::recompiled::Library::linked(made_for)) else { return false };
+     let changed = library.count_changed(&code, title.exheader.text.address);
+@@ -80,6 +81,7 @@ const STACK_TOP: u32 = SHARED_MEMORY_VADDR;
+ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<System, LoadError> {
+     let mut title = Title::load(path)?;
+     log::info!("loaded {}", title.describe());
++    crate::version::set_game(title.program_id());
+     let updated = config.update.as_ref().is_some_and(|update| attach_update(&mut title, update));
+     let other_version = config.made_for.as_ref().is_some_and(|made_for| other_version(&title, made_for));
+     if other_version {
+@@ -114,8 +116,8 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+     system.other_version = other_version;
+     if let Some(data_dir) = system.config.data_dir.as_ref().filter(|_| !other_version) {
+         let folder = crate::cheats::scripts::folder(data_dir, title.program_id());
+-        // the scripts built in are for Dragon Ball Fusions (USA)
+-        system.scripts = crate::cheats::scripts::Scripts::load(folder, title.program_id() == 0x0004_0000_001A_A900);
++        // the scripts built in are for Dragon Ball Fusions
++        system.scripts = crate::cheats::scripts::Scripts::load(folder, crate::version::known(title.program_id()).is_some());
+     }
+     let build = crate::enhancements::build(&title);
+     let on = system.config.enhancements.get(&title.program_id()).cloned().unwrap_or_default();
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 3adc50c..f350472 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -112,9 +112,6 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
+     lz77::decompress(&bytes).unwrap_or(bytes)
+ }
+ 
+-/// Dragon Ball Fusions (USA), whose censored files can come from the Japanese game beside it
+-const AMERICAN_FUSIONS: u64 = 0x0004_0000_001A_A900;
+-
+ /// lays the title's mods over it, logging what they changed
+ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     let Some(data_dir) = data_dir else {
+@@ -132,7 +129,8 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+         })
+     };
+     let mut files = packages::load(data_dir, title.program_id(), &read_game);
+-    if title.program_id() == AMERICAN_FUSIONS {
++    // what the other regions censored can come from the Japanese game beside theirs
++    if [crate::version::AMERICAN, crate::version::EUROPEAN].contains(&title.program_id()) {
+         files.extend(packages::original_files::beside(title.image().path(), &files));
+     }
+     if !dir.is_dir() && files.is_empty() {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 90cfef3..cde1fa0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -54,6 +54,8 @@ use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
+ use setup_screen::{Problem, SetupScreen};
+ use updater::Updater;
+ use zakuro_core::save_backups;
++/// for the program of another version of the game (recompiler/src/main.rs)
++pub use zakuro_core::version;
+ 
+ pub use zakuro_core::memory::Memory;
+ pub use zakuro_core::recompiled::Linked;
+@@ -128,11 +130,20 @@ pub struct OverlayText {
+ 
+ /// runs the emulator like the command line says, on recompiled code linked into the program when there's some
+ pub fn run(linked: Option<Linked>) {
+-    run_with(linked, None)
++    run_with(linked, None, None)
+ }
+ 
+-/// runs the emulator like run does, w/ an overlay over the game
+-pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>>) {
++/// makes the code linked into the program that of a version of the game (zakuro_core::version) and says where it is,
++/// None when the program doesn't have that version. Never while a game runs on the code of another
++pub type ForVersion = fn(&str) -> Option<Linked>;
++
++/// does the running game lack its update? the code for that version counts it as its own
++pub(crate) fn without_update(system: &System) -> bool {
++    system.title.as_ref().is_some_and(|title| zakuro_core::version::known(title.program_id()).is_some() && title.update().is_none())
++}
++
++/// runs the emulator like run does, w/ an overlay over the game. for_version is for a program w/ several versions of it
++pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
+ 
+     let mut options = match cli::parse() {
+@@ -195,6 +206,7 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         active: settings.clone(),
+         settings,
+         linked,
++        for_version,
+         overlay,
+         overlay_corner: None,
+         cutscene: None,
+@@ -203,6 +215,7 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+         setup: SetupScreen::default(),
++        checked: None,
+         updater: Updater::default(),
+         dropped: Vec::new(),
+         data_dir,
+@@ -502,6 +515,7 @@ struct App {
+     /// the settings in force, what the running game has of its own over the general ones, which is all there is w/o a game
+     active: Settings,
+     linked: Option<Linked>,
++    for_version: Option<ForVersion>,
+     /// what the program built on Zakuro shows over the game, and the line it keeps in the corner now
+     overlay: Option<Box<dyn GameOverlay>>,
+     overlay_corner: Option<String>,
+@@ -512,6 +526,8 @@ struct App {
+     library: Library,
+     /// what the window shows while no game runs
+     setup: SetupScreen,
++    /// the game file that was checked last and its whole update
++    checked: Option<(PathBuf, Option<PathBuf>)>,
+     updater: Updater,
+     /// the files dropped on the window since the last frame
+     dropped: Vec<PathBuf>,
+@@ -867,7 +883,7 @@ impl App {
+         if let Err(problem) = self.try_boot() {
+             log::warn!("no game: {problem}");
+             self.back_to_library();
+-            self.setup.problem = Some(problem);
++            self.setup.show(problem, self.options.rom.as_deref().map(Path::new));
+         }
+     }
+ 
+@@ -876,21 +892,28 @@ impl App {
+         let named = self.options.rom.clone().map(PathBuf::from);
+         let rom = named.clone().filter(|rom| rom.is_file()).or_else(release::rom).or(named);
+         let rom = rom.ok_or_else(|| if release::has_games() { Problem::Several } else { Problem::NoGame })?;
+-        if let Some(linked) = &self.linked {
+-            setup_screen::check(&rom, linked.program_id())?;
+-        }
+-        self.play(&rom).map_err(Problem::Failed)?;
+-        let windowed = self.options.headless.is_none();
+-        let without_update = self.game.as_ref().is_some_and(|game| game.system.other_version);
+-        if let Some(linked) = self.linked.filter(|_| without_update && windowed && !self.settings.play_without_update) {
+-            return Err(Problem::NoUpdate(setup_screen::update_trouble(&rom, linked.program_id())));
+-        }
+-        if !without_update && windowed && self.settings.play_without_update {
+-            // the update is there now, should it go missing the question is asked again
+-            self.settings.play_without_update = false;
+-            self.settings.save();
++        if self.linked.is_some() {
++            let game = setup_screen::check(&rom)?;
++            zakuro_core::version::set_game(game.id);
++            let update = setup_screen::update_beside(&rom, game);
++            if self.options.headless.is_none() {
++                match update {
++                    Err(trouble) if !self.settings.play_without_update => return Err(Problem::NoUpdate(trouble)),
++                    // the update is there now, should it go missing the question is asked again
++                    Ok(_) if self.settings.play_without_update => {
++                        self.settings.play_without_update = false;
++                        self.settings.save();
++                    }
++                    _ => {}
++                }
++                let updated_save = || self.data_dir.as_deref().is_some_and(save_backups::is_from_update);
++                if update.is_err() && updated_save() {
++                    return Err(Problem::UpdatedSave);
++                }
++            }
++            self.checked = Some((rom.clone(), update.ok()));
+         }
+-        Ok(())
++        self.play(&rom).map_err(Problem::Failed)
+     }
+ 
+     /// puts the downloaded release in place and starts it, the game goes first
+@@ -899,8 +922,7 @@ impl App {
+         if !self.updater.install() {
+             return self.boot();
+         }
+-        let program = release::root().map(|root| root.join(format!("DragonBallFusions{}", std::env::consts::EXE_SUFFIX)));
+-        if let Some(program) = program {
++        if let Some(program) = release::main_program() {
+             if let Err(error) = std::process::Command::new(&program).args(std::env::args_os().skip(1)).spawn() {
+                 log::error!("could not start {}: {error}", program.display());
+             }
+@@ -948,6 +970,21 @@ impl App {
+             config.dlc = dlc.into_iter().map(|dlc| dlc.path).collect();
+             config.dlp_child = dlp_child.map(|child| child.path);
+         }
++        // of several updates it's the one that was found to be whole
++        if let Some((_, update)) = self.checked.as_ref().filter(|(rom, _)| rom == path) {
++            config.update = update.clone();
++        }
++        // the code of the game's version takes the place of that of the one played before, which is gone (play)
++        let version = release::title_id(path).and_then(|id| zakuro_core::version::name_of(id, config.update.is_some()));
++        if let Some(linked) = version.and_then(|version| self.for_version?(&version)) {
++            self.linked = Some(linked);
++            config.linked = config.linked.and(self.linked);
++            config.made_for = self.linked;
++            // each version has mods of its own, w/ the player's choices still to be told
++            if let (Some(overlay), Some(dir)) = (&mut self.overlay, &self.data_dir) {
++                overlay.data_folder(dir);
++            }
++        }
+         // a recording starts the clock at a known time, for playing it back
+         let record = std::env::var_os("ZAKURO_RECORD").map(PathBuf::from);
+         let clock = zakuro_core::memory::config::host_clock();
+@@ -1430,14 +1467,20 @@ impl App {
+             }
+             Action::TryAgain => self.boot(),
+             Action::PlayWithoutUpdate => {
+-                // the updated game's save, should there be one, is safe before this version writes to it
+-                if let Some(data_dir) = &self.data_dir {
+-                    save_backups::before_game(&data_dir.join("user"));
+-                }
+                 self.settings.play_without_update = true;
+                 self.settings.save();
+                 self.boot();
+             }
++            Action::NewSave => {
++                let Some(data_dir) = &self.data_dir else { return };
++                match save_backups::put_away(data_dir) {
++                    Ok(folder) => {
++                        log::info!("save: moved to {}, the game starts a new one", folder.display());
++                        self.boot();
++                    }
++                    Err(error) => self.menus.message = Some(format!("The save couldn't be backed up, nothing was changed: {error}")),
++                }
++            }
+             Action::OpenSettings => self.menus.settings_open = true,
+             Action::ShowBackups => {
+                 if let Some(folder) = self.data_dir.as_deref().map(save_backups::folder) {
+@@ -1453,7 +1496,7 @@ impl App {
+             Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
+             Action::Recompile(games) => self.recompile(games, false),
+             Action::DownloadCompiler(games) => self.recompile(games, true),
+-            Action::Mods(zakuro_core::mods::packages::GAME) => {
++            Action::Mods(program_id) if program_id == zakuro_core::version::game() => {
+                 let rom = self.game.as_ref().map(|game| game.path.as_path());
+                 let opened = match &self.data_dir {
+                     Some(data_dir) => mod_loader::open(data_dir, rom),
+@@ -1943,7 +1986,7 @@ impl App {
+     fn state_path(&self, slot: u8) -> Option<PathBuf> {
+         let system = &self.game.as_ref()?.system;
+         // a state holds the game's code, so the game w/o its update has its own
+-        let version = if system.other_version { "_without_update" } else { "" };
++        let version = if without_update(system) { "_without_update" } else { "" };
+         let game = format!("{:016X}{version}", system.title.as_ref()?.program_id());
+         Some(self.data_dir.as_ref()?.join("states").join(game).join(format!("{slot}.state")))
+     }
+@@ -2014,7 +2057,7 @@ impl App {
+         let program_id = self.program_id();
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+-        let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.other_version));
++        let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, (without_update(&game.system), game.system.other_version)));
+         let fast = self.fast_forwarding;
+         let keyboard = self.game.as_ref().and_then(|game| game.system.keyboard_request().cloned());
+         let room = self.room.as_ref().filter(|_| self.menus.multiplayer_open).map(|connection| {
+@@ -2045,8 +2088,8 @@ impl App {
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+-                Some((name, fps, other_version)) => {
+-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *other_version, fast, own, updater, saved.as_deref()));
++                Some((name, fps, (without_update, other_version))) => {
++                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *without_update, *other_version, fast, own, updater, saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index e062754..b1b3549 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -30,6 +30,8 @@ pub enum Action {
+     ShowRoms,
+     /// start the game in roms\ again after something was missing
+     TryAgain,
++    /// moves the updated game's save to save_backups, for a new one
++    NewSave,
+     PlayWithoutUpdate,
+     OpenSettings,
+     /// show the folder w/ the copies of the save
+@@ -541,6 +543,7 @@ impl Menus {
+         name: &str,
+         program_id: Option<u64>,
+         fps: Option<f32>,
++        without_update: bool,
+         other_version: bool,
+         fast: bool,
+         own: bool,
+@@ -591,7 +594,7 @@ impl Menus {
+             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+             .show(&ctx, |ui| {
+                 ui.label(RichText::new(name).strong());
+-                if other_version {
++                if without_update {
+                     ui.label(RichText::new("without the update").weak());
+                 }
+                 ui.add_space(6.0);
+@@ -630,16 +633,16 @@ impl Menus {
+                 if let Some(program_id) = program_id.filter(|_| own && wide(ui, "Settings for this game")) {
+                     self.game_settings = Some((program_id, name.to_owned()));
+                 }
+-                // these know the updated game's code only
++                // these know the code of the version the program was made from only
+                 if !other_version && wide(ui, "Cheats") {
+                     self.cheats_open = true;
+                 }
+-                let has_mods = program_id == Some(zakuro_core::mods::packages::GAME) && !other_version;
++                let has_mods = program_id == Some(zakuro_core::version::game()) && !other_version;
+                 if has_mods && wide(ui, "Save Editor") {
+                     self.save_editor_wanted = true;
+                 }
+                 if has_mods && wide(ui, "Mods") {
+-                    actions.push(Action::Mods(zakuro_core::mods::packages::GAME));
++                    actions.push(Action::Mods(zakuro_core::version::game()));
+                 }
+                 if wide(ui, "Multiplayer") {
+                     self.multiplayer_open = true;
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+index 6e388ac..33842e8 100644
+--- a/crates/zakuro/src/release.rs
++++ b/crates/zakuro/src/release.rs
+@@ -3,14 +3,25 @@
+ //! release portable: the saves, mods, settings and caches go in it instead of Documents, AppData and LocalAppData
+ use std::path::{Path, PathBuf};
+ 
++use zakuro_core::version::GAMES;
++
+ /// what the program calls itself, in the title bar and its windows
+ pub const NAME: &str = "Dragon Ball Fusions Recompiled";
+ 
+-/// the program's own folder, or the one above when the program is in tools\
++/// the program's own folder, or the release's when the program is in tools\
+ fn top() -> Option<PathBuf> {
+     let own = std::env::current_exe().ok()?.parent()?.to_owned();
+-    let in_tools = own.file_name().is_some_and(|name| name.eq_ignore_ascii_case("tools"));
+-    if in_tools { Some(own.parent()?.to_owned()) } else { Some(own) }
++    Some(above_tools(&own).unwrap_or(own))
++}
++
++fn above_tools(own: &Path) -> Option<PathBuf> {
++    let tools = own.file_name()?.eq_ignore_ascii_case("tools");
++    Some(own.parent().filter(|_| tools)?.to_owned())
++}
++
++/// the game's program, the one the player starts
++pub fn main_program() -> Option<PathBuf> {
++    Some(top()?.join(format!("DragonBallFusions{}", std::env::consts::EXE_SUFFIX))).filter(|program| program.is_file())
+ }
+ 
+ /// the release's top folder. None outside a release (no roms\ there): a build run by hand or by the tests keeps the usual folders
+@@ -30,7 +41,7 @@ pub fn roms_dir() -> Option<PathBuf> {
+     }
+ }
+ 
+-/// are there games in roms\ at all? rom() gives none w/ several that aren't the American one too
++/// are there games in roms\ at all? rom() gives none w/ several too, when it can't tell which one is meant
+ pub fn has_games() -> bool {
+     root().is_some_and(|root| !roms(&root.join("roms")).is_empty())
+ }
+@@ -83,12 +94,13 @@ pub fn rom() -> Option<PathBuf> {
+     only_rom(&root()?.join("roms"))
+ }
+ 
+-/// the game in a folder: the American Dragon Ball Fusions, beside which the Japanese one may lie for its uncensored files
+-/// (loader/original_files.rs), or else the only game there
++/// the game in a folder: the American Dragon Ball Fusions or else the European one, beside which the Japanese one may lie
++/// for its uncensored files (loader/original_files.rs), then the Japanese one, or else the only game there
+ pub fn only_rom(folder: &Path) -> Option<PathBuf> {
+     let mut roms = roms(folder);
+-    match roms.iter().position(|path| title_id(path) == Some(AMERICAN_FUSIONS)) {
+-        Some(american) => Some(roms.swap_remove(american)),
++    let ids: Vec<_> = roms.iter().map(|path| title_id(path)).collect();
++    match GAMES.iter().find_map(|game| ids.iter().position(|&id| id == Some(game.id))) {
++        Some(ours) => Some(roms.swap_remove(ours)),
+         None if roms.len() == 1 => roms.pop(),
+         None => None,
+     }
+@@ -105,10 +117,8 @@ fn roms(folder: &Path) -> Vec<PathBuf> {
+     roms
+ }
+ 
+-const AMERICAN_FUSIONS: u64 = 0x0004_0000_001A_A900;
+-
+ /// a game's id from its header: NCSD (.3ds, .cci) has it at 0x108, NCCH (.cxi) at 0x118
+-fn title_id(rom: &Path) -> Option<u64> {
++pub fn title_id(rom: &Path) -> Option<u64> {
+     use std::io::Read;
+     let mut head = [0; 0x120];
+     std::fs::File::open(rom).ok()?.read_exact(&mut head).ok()?;
+@@ -145,7 +155,7 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn the_american_game_is_picked_from_several() {
++    fn the_players_game_is_picked_from_several() {
+         let dir = std::env::temp_dir().join(format!("dbf_release_{}", std::process::id()));
+         std::fs::create_dir_all(&dir).unwrap();
+         let write = |name: &str, id: u64| {
+@@ -158,12 +168,27 @@ mod tests {
+         write("a japan.3ds", 0x0004_0000_0019_6D00);
+         assert_eq!(only_rom(&dir), Some(dir.join("a japan.3ds")));
+         write("b other.3ds", 1);
++        assert_eq!(only_rom(&dir), Some(dir.join("a japan.3ds")));
++        write("c europe.3ds", zakuro_core::version::EUROPEAN);
++        assert_eq!(only_rom(&dir), Some(dir.join("c europe.3ds")));
++        write("d usa.3ds", zakuro_core::version::AMERICAN);
++        assert_eq!(only_rom(&dir), Some(dir.join("d usa.3ds")));
++        std::fs::remove_dir_all(&dir).unwrap();
++        std::fs::create_dir_all(&dir).unwrap();
++        write("one.3ds", 1);
++        assert_eq!(only_rom(&dir), Some(dir.join("one.3ds")));
++        write("two.3ds", 2);
+         assert_eq!(only_rom(&dir), None);
+-        write("c usa.3ds", AMERICAN_FUSIONS);
+-        assert_eq!(only_rom(&dir), Some(dir.join("c usa.3ds")));
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
++    #[test]
++    fn the_releases_folder_is_found_from_its_programs() {
++        let top = Path::new("games").join("fusions");
++        assert_eq!(above_tools(&top), None);
++        assert_eq!(above_tools(&top.join("Tools")), Some(top.clone()));
++    }
++
+     #[test]
+     fn the_usual_folder_is_known_however_it_is_written() {
+         assert!(same_folder(Path::new("C:\\Users\\a\\Documents\\DbFusions"), Path::new("c:/users/a/documents/dbfusions/")));
+diff --git a/crates/zakuro/src/report.rs b/crates/zakuro/src/report.rs
+index b2700af..1e1f90e 100644
+--- a/crates/zakuro/src/report.rs
++++ b/crates/zakuro/src/report.rs
+@@ -140,7 +140,10 @@ pub fn text(name: &str, system: &System) -> String {
+     field("GPU", &gpu);
+     field("Program version", crate::updater::VERSION.trim());
+     field("Zakuro version", concat!("v", env!("CARGO_PKG_VERSION")));
+-    field("Without the update", if system.other_version { "yes" } else { "no" });
++    field("Program for", zakuro_core::version::own());
++    field("Game", system.title.as_ref().and_then(|title| zakuro_core::version::known(title.program_id())).map_or("another", |game| game.region));
++    field("Without the update", if crate::without_update(system) { "yes" } else { "no" });
++    field("Without the translated code", if system.other_version { "yes" } else { "no" });
+     field("Recompiled", if system.recompiled.is_some() { "yes" } else { "no" });
+     field("Status", "");
+     field("What happens", "");

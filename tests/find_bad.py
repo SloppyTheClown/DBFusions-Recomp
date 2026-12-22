@@ -3,8 +3,10 @@
 Slices are positions in glue_functions[] (functions with calls), see FUSIONS_OVERRIDE_RANGE. A slice is bad when the game
 aborts or draws over 5% more or less than with the original code (a little varies by itself: our code costs other cycles). """
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import port_paths
 dll = sys.argv[1]
-work = pathlib.Path(os.environ.get('RECOMP_WORK', 'F:/Builds/FusionsRecomp'))
+work = port_paths.WORK
 tools = pathlib.Path(__file__).resolve().parent
 source = (work / 'mod_ov/mod.c').read_text(encoding='utf-8')
 table = re.search(r'const GlueFunction glue_functions\[\] = \{\n(.*?)\n\};', source, re.S)[1].splitlines()

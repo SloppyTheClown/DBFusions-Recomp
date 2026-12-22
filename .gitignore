@@ -39,6 +39,9 @@ target/
 *.lib
 *.log
 
+# your own folders (README.md, Building)
+local_settings.txt
+
 __pycache__/
 *.pyc
 .vscode/

@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 05:04:46 -0500
+Subject: [PATCH] Several games in the roms folder
+
+---
+ crates/zakuro/src/lib.rs      | 41 ++++++++++++++-----
+ crates/zakuro/src/menus.rs    | 30 ++++++++++++++
+ crates/zakuro/src/release.rs  | 76 +++++++++++++++++++++++++----------
+ crates/zakuro/src/settings.rs |  9 +++--
+ 4 files changed, 122 insertions(+), 34 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index cde1fa0..6436b31 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -883,14 +883,30 @@ impl App {
+         if let Err(problem) = self.try_boot() {
+             log::warn!("no game: {problem}");
+             self.back_to_library();
+-            self.setup.show(problem, self.options.rom.as_deref().map(Path::new));
++            let rom = self.rom();
++            self.setup.show(problem, rom.as_deref(), &self.menus.regions);
+         }
+     }
+ 
+-    fn try_boot(&mut self) -> Result<(), Problem> {
+-        // one that was named and isn't there any more (an old Steam shortcut) gives way to the one in roms\
++    /// the game to play: the one that was named, else the one in roms\. One named there (Add_To_Steam.bat did that before
++    /// there was a choice) gives way to the player's choice, one that isn't there any more to what is
++    fn rom(&self) -> Option<PathBuf> {
+         let named = self.options.rom.clone().map(PathBuf::from);
+-        let rom = named.clone().filter(|rom| rom.is_file()).or_else(release::rom).or(named);
++        let counts = |rom: &PathBuf| rom.is_file() && (self.options.headless.is_some() || !release::is_in_roms(rom));
++        named.clone().filter(counts).or_else(|| release::rom(self.settings.region.as_deref())).or(named)
++    }
++
++    fn try_boot(&mut self) -> Result<(), Problem> {
++        let rom = self.rom();
++        self.menus.regions.clear();
++        if let Some(folder) = rom.as_deref().filter(|rom| self.linked.is_some() && release::is_in_roms(rom)).and_then(Path::parent) {
++            let found = release::regions(folder);
++            self.menus.regions = found.iter().filter(|found| found.usable).map(|found| found.game.region).collect();
++            let was_chosen = found.iter().any(|found| Some(found.game.region) == self.settings.region.as_deref());
++            if self.options.headless.is_none() && found.len() > 1 && !self.menus.regions.is_empty() && !was_chosen {
++                return Err(Problem::Choose);
++            }
++        }
+         let rom = rom.ok_or_else(|| if release::has_games() { Problem::Several } else { Problem::NoGame })?;
+         if self.linked.is_some() {
+             let game = setup_screen::check(&rom)?;
+@@ -898,12 +914,9 @@ impl App {
+             let update = setup_screen::update_beside(&rom, game);
+             if self.options.headless.is_none() {
+                 match update {
+-                    Err(trouble) if !self.settings.play_without_update => return Err(Problem::NoUpdate(trouble)),
++                    Err(trouble) if !self.settings.without_update.contains(game.region) => return Err(Problem::NoUpdate(trouble)),
+                     // the update is there now, should it go missing the question is asked again
+-                    Ok(_) if self.settings.play_without_update => {
+-                        self.settings.play_without_update = false;
+-                        self.settings.save();
+-                    }
++                    Ok(_) if self.settings.without_update.remove(game.region) => self.settings.save(),
+                     _ => {}
+                 }
+                 let updated_save = || self.data_dir.as_deref().is_some_and(save_backups::is_from_update);
+@@ -1467,8 +1480,16 @@ impl App {
+             }
+             Action::TryAgain => self.boot(),
+             Action::PlayWithoutUpdate => {
+-                self.settings.play_without_update = true;
++                if let Some(game) = zakuro_core::version::known(zakuro_core::version::game()) {
++                    self.settings.without_update.insert(game.region.to_owned());
++                }
++                self.settings.save();
++                self.boot();
++            }
++            Action::PlayRegion(region) => {
++                self.settings.region = Some(region.to_owned());
+                 self.settings.save();
++                self.options.rom = None;
+                 self.boot();
+             }
+             Action::NewSave => {
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index b1b3549..346f697 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -33,6 +33,8 @@ pub enum Action {
+     /// moves the updated game's save to save_backups, for a new one
+     NewSave,
+     PlayWithoutUpdate,
++    /// play this region's game from roms\, from now on
++    PlayRegion(&'static str),
+     OpenSettings,
+     /// show the folder w/ the copies of the save
+     ShowBackups,
+@@ -101,6 +103,8 @@ pub struct Menus {
+     pub save_editor_wanted: bool,
+     pub save_editor: save_editor_window::SaveEditor,
+     pub settings_open: bool,
++    /// the regions whose game is in roms\ and can be played
++    pub regions: Vec<&'static str>,
+     /// the game whose own settings are open, its id and its name
+     pub game_settings: Option<(u64, String)>,
+     /// the binding waiting for a key, by its place in Keys::all_mut
+@@ -779,6 +783,31 @@ impl Menus {
+         actions
+     }
+ 
++    /// which of the games in roms\ is played, and what the Japanese one there gives to the others
++    fn which_game(&self, ui: &mut egui::Ui, settings: &mut Settings) {
++        use zakuro_core::version;
++        let originals = zakuro_core::mods::packages::original_files::state().filter(|_| version::game() != version::JAPANESE);
++        if self.regions.len() < 2 && originals.is_none() {
++            return;
++        }
++        ui.heading("Game");
++        if self.regions.len() > 1 {
++            let chosen = settings.region.clone().filter(|region| self.regions.contains(&region.as_str()));
++            egui::ComboBox::from_label("Dragon Ball Fusions to play").selected_text(chosen.as_deref().unwrap_or("not chosen yet")).show_ui(ui, |ui| {
++                for &region in &self.regions {
++                    if ui.selectable_label(chosen.as_deref() == Some(region), region).clicked() {
++                        settings.region = Some(region.to_owned());
++                    }
++                }
++            });
++            ui.label(RichText::new("Counts from the next start of the game. Each one has a save, mods and cheats of its own.").weak());
++        }
++        if let Some(originals) = originals {
++            ui.label(format!("Files for the uncensoring: {originals}"));
++        }
++        ui.separator();
++    }
++
+     /// the settings window, when open, own says the running game has settings of its own, which go over these
+     pub fn settings(&mut self, ctx: &egui::Context, settings: &mut Settings, own: bool) -> Vec<Action> {
+         let mut actions = Vec::new();
+@@ -796,6 +825,7 @@ impl Menus {
+                 if own {
+                     ui.label(RichText::new("This game has settings of its own, which go over these. They are in Settings for this game, in the menu.").weak());
+                 }
++                self.which_game(ui, settings);
+                 ui.heading("Saves");
+                 ui.horizontal(|ui| {
+                     ui.label("Automatic copies kept");
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+index 33842e8..4445ce7 100644
+--- a/crates/zakuro/src/release.rs
++++ b/crates/zakuro/src/release.rs
+@@ -3,7 +3,7 @@
+ //! release portable: the saves, mods, settings and caches go in it instead of Documents, AppData and LocalAppData
+ use std::path::{Path, PathBuf};
+ 
+-use zakuro_core::version::GAMES;
++use zakuro_core::version::{Game, GAMES};
+ 
+ /// what the program calls itself, in the title bar and its windows
+ pub const NAME: &str = "Dragon Ball Fusions Recompiled";
+@@ -41,7 +41,7 @@ pub fn roms_dir() -> Option<PathBuf> {
+     }
+ }
+ 
+-/// are there games in roms\ at all? rom() gives none w/ several too, when it can't tell which one is meant
++/// are there games in roms\ at all?
+ pub fn has_games() -> bool {
+     root().is_some_and(|root| !roms(&root.join("roms")).is_empty())
+ }
+@@ -89,21 +89,48 @@ pub fn logs_dir() -> Option<PathBuf> {
+     root().map(|root| root.join("logs"))
+ }
+ 
+-/// the game in roms\
+-pub fn rom() -> Option<PathBuf> {
+-    only_rom(&root()?.join("roms"))
++/// the game to play from roms\, by the player's choice of a region (Settings::region)
++pub fn rom(region: Option<&str>) -> Option<PathBuf> {
++    rom_in(&root()?.join("roms"), region)
+ }
+ 
+-/// the game in a folder: the American Dragon Ball Fusions or else the European one, beside which the Japanese one may lie
+-/// for its uncensored files (loader/original_files.rs), then the Japanese one, or else the only game there
+-pub fn only_rom(folder: &Path) -> Option<PathBuf> {
+-    let mut roms = roms(folder);
+-    let ids: Vec<_> = roms.iter().map(|path| title_id(path)).collect();
+-    match GAMES.iter().find_map(|game| ids.iter().position(|&id| id == Some(game.id))) {
+-        Some(ours) => Some(roms.swap_remove(ours)),
+-        None if roms.len() == 1 => roms.pop(),
+-        None => None,
++/// is it a file in roms\
++pub fn is_in_roms(rom: &Path) -> bool {
++    let folder = rom.parent().and_then(|folder| std::fs::canonicalize(folder).ok());
++    folder.is_some() && folder == root().and_then(|root| std::fs::canonicalize(root.join("roms")).ok())
++}
++
++/// one region's Dragon Ball Fusions in a folder
++pub struct Found {
++    pub game: &'static Game,
++    pub path: PathBuf,
++    /// false when there are only copies the game can't start from
++    pub usable: bool,
++}
++
++/// the regions whose game is in a folder, in the order of GAMES. Of several copies it's the first by name that can be
++/// used, so a damaged or encrypted one beside a good one does no harm
++pub fn regions(folder: &Path) -> Vec<Found> {
++    let roms: Vec<_> = roms(folder).into_iter().map(|path| (title_id(&path), path)).collect();
++    let of_region = |game: &'static Game| {
++        let mut copies: Vec<_> = roms.iter().filter(|(id, _)| *id == Some(game.id)).map(|(_, path)| path).collect();
++        let usable = copies.iter().position(|path| crate::setup_screen::check(path).is_ok());
++        (!copies.is_empty()).then(|| Found { game, path: copies.swap_remove(usable.unwrap_or(0)).clone(), usable: usable.is_some() })
++    };
++    GAMES.iter().filter_map(of_region).collect()
++}
++
++/// the game to play from a folder: the chosen region's, else the first of GAMES that is there (the Japanese one may lie
++/// beside another for its uncensored files, loader/original_files.rs), or else the only game there
++pub fn rom_in(folder: &Path, region: Option<&str>) -> Option<PathBuf> {
++    let mut found = regions(folder);
++    if found.is_empty() {
++        let mut others = roms(folder);
++        return others.pop().filter(|_| others.is_empty());
+     }
++    let chosen = found.iter().position(|found| Some(found.game.region) == region);
++    let usable = found.iter().position(|found| found.usable);
++    Some(found.swap_remove(chosen.or(usable).unwrap_or(0)).path)
+ }
+ 
+ /// the game files in a folder, by name
+@@ -164,21 +191,28 @@ mod tests {
+             head[0x108..0x110].copy_from_slice(&id.to_le_bytes());
+             std::fs::write(dir.join(name), head).unwrap();
+         };
+-        assert_eq!(only_rom(&dir), None);
++        assert_eq!(rom_in(&dir, None), None);
+         write("a japan.3ds", 0x0004_0000_0019_6D00);
+-        assert_eq!(only_rom(&dir), Some(dir.join("a japan.3ds")));
++        assert_eq!(rom_in(&dir, None), Some(dir.join("a japan.3ds")));
+         write("b other.3ds", 1);
+-        assert_eq!(only_rom(&dir), Some(dir.join("a japan.3ds")));
++        assert_eq!(rom_in(&dir, None), Some(dir.join("a japan.3ds")));
+         write("c europe.3ds", zakuro_core::version::EUROPEAN);
+-        assert_eq!(only_rom(&dir), Some(dir.join("c europe.3ds")));
++        assert_eq!(rom_in(&dir, None), Some(dir.join("c europe.3ds")));
+         write("d usa.3ds", zakuro_core::version::AMERICAN);
+-        assert_eq!(only_rom(&dir), Some(dir.join("d usa.3ds")));
++        assert_eq!(rom_in(&dir, None), Some(dir.join("d usa.3ds")));
++        assert_eq!(rom_in(&dir, Some("Japanese")), Some(dir.join("a japan.3ds")));
++        std::fs::remove_file(dir.join("a japan.3ds")).unwrap();
++        assert_eq!(rom_in(&dir, Some("Japanese")), Some(dir.join("d usa.3ds"))); // the chosen one is gone
++        write("e usa.3ds", zakuro_core::version::AMERICAN);
++        let found = regions(&dir);
++        assert_eq!(found.iter().map(|found| found.game.region).collect::<Vec<_>>(), ["American", "European"]);
++        assert!(found.iter().all(|found| !found.usable)); // they are headers and no more
+         std::fs::remove_dir_all(&dir).unwrap();
+         std::fs::create_dir_all(&dir).unwrap();
+         write("one.3ds", 1);
+-        assert_eq!(only_rom(&dir), Some(dir.join("one.3ds")));
++        assert_eq!(rom_in(&dir, None), Some(dir.join("one.3ds")));
+         write("two.3ds", 2);
+-        assert_eq!(only_rom(&dir), None);
++        assert_eq!(rom_in(&dir, None), None);
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index ae12148..1f876bb 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -571,8 +571,10 @@ pub struct Settings {
+     pub show_fps: bool,
+     /// how many automatic copies of the save are kept, 0 makes none
+     pub save_backups: u32,
+-    /// the player chose to play the game w/o its update
+-    pub play_without_update: bool,
++    /// which region's game to play when roms\ has several, as version::Game names it; None till the player was asked
++    pub region: Option<String>,
++    /// the regions whose game the player chose to play w/o its update
++    pub without_update: std::collections::BTreeSet<String>,
+     /// look for a newer release at the start
+     pub check_for_updates: bool,
+     /// a picture behind the library
+@@ -626,7 +628,8 @@ impl Default for Settings {
+             mute: false,
+             show_fps: true,
+             save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
+-            play_without_update: false,
++            region: None,
++            without_update: std::collections::BTreeSet::new(),
+             check_for_updates: true,
+             background: None,
+             background_opacity: 0.35,

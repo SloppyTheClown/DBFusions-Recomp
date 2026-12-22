@@ -6,7 +6,7 @@ of, where the rewards are granted, how to test it. All addresses are v2.2.0's. M
 ## What it does
 On a new save the update shows about 30 pages before the title screen (feature pages, "You got a reward!", "... has become
 your ally!"). Start during them asks "Skip notifications?", the same prompt as `../skip_cutscene/README.md`. Yes closes every page
-to the title screen; the rewards are still given. `DragonBallFusions_Original` does not have it.
+to the title screen; the rewards are still given. The game started with `FUSIONS_OVERRIDE=original` does not have it.
 
 ## The parts
 | File | Part |
@@ -14,7 +14,7 @@ to the title screen; the rewards are still given. `DragonBallFusions_Original` d
 | `mods/skip_notifications/skip_notifications.c` | hook in front of 0x370E50: are notifications on, and closing the top page |
 | `mods/skip_cutscene/skip_cutscene.c` | `fusions_cutscene_frame` returns what to ask about: 0 nothing, 1 cutscene, 2 notifications |
 | `recompiler/src/main.rs` (`CUTSCENES`) | the text for each, and `hurries` |
-| `runtime/fix_zakuro.py` | the prompt shows that text; `GameOverlay::hurries` runs the game uncapped and without sound |
+| `runtime/zakuro_patches/` 0003 and 0004 | the prompt shows that text; `GameOverlay::hurries` runs the game uncapped and without sound |
 
 The game runs all its own steps between the pages, so the skip alone takes about 14 s of page transitions (measured: title
 at frame 1900 from 1060). That is why the port fast-forwards while it lasts.

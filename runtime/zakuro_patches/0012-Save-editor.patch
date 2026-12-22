@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 21 Dec 2026 14:00:47 -0500
+Subject: [PATCH] Save editor
+
+---
+ crates/zakuro/src/lib.rs     | 63 ++++++++++++++++++++++++++++++++++--
+ crates/zakuro/src/menus.rs   | 10 ++++++
+ crates/zakuro/src/present.rs | 19 ++++++++++-
+ 3 files changed, 89 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 51d8a87..2d9ba73 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -4,6 +4,7 @@
+ mod audio;
+ mod camera;
+ mod cli;
++mod editor_window;
+ mod gamepad;
+ mod gui;
+ mod input;
+@@ -179,6 +180,7 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         waiting: Vec::new(),
+         download_compiler: false,
+         gui: None,
++        save_editor: None,
+         backend: None,
+         window: None,
+         audio: None,
+@@ -460,6 +462,8 @@ struct App {
+     /// what the program built on Zakuro shows over the game, and the line it keeps in the corner now
+     overlay: Option<Box<dyn GameOverlay>>,
+     overlay_corner: Option<String>,
++    /// the Save Editor in a window of its own
++    save_editor: Option<editor_window::EditorWindow>,
+     data_dir: Option<PathBuf>,
+     game: Option<Running>,
+     library: Library,
+@@ -638,7 +642,14 @@ impl ApplicationHandler for App {
+         }
+     }
+ 
+-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
++    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        if self.save_editor.as_ref().is_some_and(|editor| editor.id() == id) {
++            return self.save_editor_event(event_loop, &event);
++        }
++        if self.window.as_ref().is_some_and(|window| window.id() != id) {
++            // the last events of a window that was closed
++            return;
++        }
+         // Tab is fast forward while a game runs, not a key for moving the UI's focus around
+         let (tab, repeat) = match &event {
+             WindowEvent::KeyboardInput { event, .. } => (event.physical_key == PhysicalKey::Code(KeyCode::Tab), event.repeat),
+@@ -689,7 +700,8 @@ impl ApplicationHandler for App {
+         }
+     }
+ 
+-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
++    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
++        self.tend_save_editor(event_loop);
+         if let Some(window) = &self.window {
+             window.request_redraw();
+         }
+@@ -697,6 +709,47 @@ impl ApplicationHandler for App {
+ }
+ 
+ impl App {
++    /// opens the Save Editor's window when it's asked for, closes it with the game
++    fn tend_save_editor(&mut self, event_loop: &ActiveEventLoop) {
++        let wanted = std::mem::take(&mut self.menus.save_editor_wanted);
++        if self.game.is_none() {
++            self.close_save_editor();
++        } else if let Some(editor) = &self.save_editor {
++            if wanted {
++                editor.to_front();
++            }
++            editor.redraw_when_due();
++        } else if wanted {
++            let renderer = match &self.backend {
++                Some(Backend::Vulkan(_)) => RendererKind::Vulkan,
++                _ => RendererKind::OpenGl,
++            };
++            match editor_window::EditorWindow::open(event_loop, renderer) {
++                Ok(editor) => self.save_editor = Some(editor),
++                Err(error) => self.menus.message = Some(format!("The Save Editor's window couldn't be opened: {error}")),
++            }
++        }
++    }
++
++    fn close_save_editor(&mut self) {
++        if self.save_editor.take().is_some() {
++            self.menus.save_editor.closed();
++        }
++    }
++
++    fn save_editor_event(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
++        let (Some(editor), Some(game)) = (&mut self.save_editor, &self.game) else { return };
++        if editor.event(event) {
++            return self.close_save_editor();
++        }
++        if matches!(event, WindowEvent::RedrawRequested) {
++            // it reads the names of things from the files of the game it was started from
++            for request in editor.draw(&mut self.menus.save_editor, &game.system.scripts, &game.path) {
++                self.act(Action::SaveEditor(request), event_loop);
++            }
++        }
++    }
++
+     /// the id of the running game, none w/o one or w/ the test pattern
+     fn program_id(&self) -> Option<u64> {
+         Some(self.game.as_ref()?.system.title.as_ref()?.program_id())
+@@ -1391,6 +1444,12 @@ impl App {
+                     self.menus.script_action(&mut game.system.scripts, action);
+                 }
+             }
++            Action::SaveEditor(request) => {
++                if let Some(game) = &mut self.game {
++                    game.system.scripts.editor_request(request);
++                    zakuro_core::cheats::scripts::serve_editor_now(&mut game.system);
++                }
++            }
+             Action::CheatsFolder => {
+                 if let Some(folder) = self.game.as_ref().map(|game| game.system.scripts.folder.clone()) {
+                     match std::fs::create_dir_all(&folder) {
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index ca9be6f..c65c505 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -10,6 +10,8 @@ use zakuro_core::services::keyboard::Request;
+ 
+ #[path = "cheat_window.rs"]
+ pub mod cheat_window;
++#[path = "save_editor_window.rs"]
++pub mod save_editor_window;
+ 
+ use crate::library::{Game, Library, ICON_SIZE};
+ use crate::recompile::{Job, Stage, Wanted};
+@@ -62,6 +64,8 @@ pub enum Action {
+     Cheat(usize, bool),
+     /// what was clicked about the running game's cheats
+     Script(cheat_window::ScriptAction),
++    /// ask the running game's scripts for what the Save Editor window needs
++    SaveEditor(zakuro_core::cheats::scripts::EditorRequest),
+     /// show the cheats folder (no judgment)
+     CheatsFolder,
+ }
+@@ -76,6 +80,9 @@ pub struct Menus {
+     /// the cheats window, and the script being written in it
+     pub cheats_open: bool,
+     editor: Option<cheat_window::Editor>,
++    /// the Save Editor (Dragon Ball Fusions only): its window is to open or come to the front, and what it keeps
++    pub save_editor_wanted: bool,
++    pub save_editor: save_editor_window::SaveEditor,
+     pub settings_open: bool,
+     /// the game whose own settings are open, its id and its name
+     pub game_settings: Option<(u64, String)>,
+@@ -607,6 +614,9 @@ impl Menus {
+                 if wide(ui, "Cheats") {
+                     self.cheats_open = true;
+                 }
++                if program_id == Some(zakuro_core::mods::packages::GAME) && wide(ui, "Save Editor") {
++                    self.save_editor_wanted = true;
++                }
+                 if program_id == Some(zakuro_core::mods::packages::GAME) && wide(ui, "Mods") {
+                     actions.push(Action::Mods(zakuro_core::mods::packages::GAME));
+                 }
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 9f021d9..1838961 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -14,7 +14,7 @@ use zakuro_gpu::backend::gl::GlPresenter;
+ use zakuro_gpu::backend::vulkan::VulkanPresenter;
+ use zakuro_gpu::{Overlay, PresentError, Presenter, RendererKind, ScreenImage, ScreenLayout, ScreenOrientation, SharedDevice};
+ 
+-// exactly one backend exists per process, so the size of the largest variant isn't worth an extra allocation to avoid
++// a backend exists per window, one or two of them, so the size of the largest variant isn't worth an extra allocation to avoid
+ #[allow(clippy::large_enum_variant)]
+ pub enum Backend {
+     OpenGl {
+@@ -61,6 +61,8 @@ impl Backend {
+                 context,
+                 surface,
+             } => {
++                // another window's context may be the current one
++                let _ = context.make_current(surface);
+                 presenter.resize(width, height);
+                 surface.resize(
+                     context,
+@@ -73,6 +75,20 @@ impl Backend {
+         }
+     }
+ 
++    /// makes this window's OpenGL context the current one, for a program with more than one window
++    pub fn make_current(&self) {
++        if let Backend::OpenGl { context, surface, .. } = self {
++            let _ = context.make_current(surface);
++        }
++    }
++
++    /// a second window doesn't wait for the display, the game's does already
++    pub fn dont_wait(&self) {
++        if let Backend::OpenGl { context, surface, .. } = self {
++            let _ = surface.set_swap_interval(context, SwapInterval::DontWait);
++        }
++    }
++
+     /// does showing a frame wait for the display, the OpenGL swap waits for vblank
+     pub fn waits_for_display(&self) -> bool {
+         match self {
+@@ -143,6 +159,7 @@ impl Backend {
+                 context,
+                 surface,
+             } => {
++                context.make_current(surface).map_err(|e| PresentError::Backend(e.to_string()))?;
+                 presenter.present(top, bottom, right, overlay)?;
+                 surface
+                     .swap_buffers(context)

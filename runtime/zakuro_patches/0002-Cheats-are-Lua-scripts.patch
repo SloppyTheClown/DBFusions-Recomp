@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 18 Dec 2026 19:45:55 -0500
+Subject: [PATCH] Cheats are Lua scripts
+
+runtime/scripts.rs and cheat_window.rs take the place of codes for fixed addresses. Zakuro's own code engine
+only runs its enhancements now.
+---
+ crates/zakuro-core/Cargo.toml    |  1 +
+ crates/zakuro-core/src/cheats.rs |  8 +++-
+ crates/zakuro-core/src/lib.rs    |  5 ++-
+ crates/zakuro-core/src/loader.rs |  9 ++---
+ crates/zakuro/src/lib.rs         | 61 ++++++----------------------
+ crates/zakuro/src/menus.rs       | 69 ++++----------------------------
+ 6 files changed, 36 insertions(+), 117 deletions(-)
+
+diff --git a/crates/zakuro-core/Cargo.toml b/crates/zakuro-core/Cargo.toml
+index 36dd150..ff9e77b 100644
+--- a/crates/zakuro-core/Cargo.toml
++++ b/crates/zakuro-core/Cargo.toml
+@@ -24,6 +24,7 @@ bitflags.workspace = true
+ recomp-abi.workspace = true
+ rayon.workspace = true
+ ab_glyph = "0.2"
++mlua = { version = "=0.11.6", features = ["lua54", "vendored"] }
+ 
+ [dev-dependencies]
+ env_logger = "0.11"
+diff --git a/crates/zakuro-core/src/cheats.rs b/crates/zakuro-core/src/cheats.rs
+index 1916d1a..656a7e7 100644
+--- a/crates/zakuro-core/src/cheats.rs
++++ b/crates/zakuro-core/src/cheats.rs
+@@ -11,6 +11,9 @@ use zakuro_cpu::Bus;
+ 
+ use crate::System;
+ 
++#[path = "scripts.rs"]
++pub mod scripts;
++
+ /// one cheat, its name, whether it's on, and its code
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct Cheat {
+@@ -202,7 +205,7 @@ impl CodeRanges {
+ /// a cheat that changes code gets its recompiled bits rechecked,
+ /// so the interpreter runs the funcs it changed and recompiled code those put back
+ pub fn run(system: &mut System) {
+-    if !system.cheats.iter().any(|cheat| cheat.enabled || !cheat.overwrote.is_empty()) {
++    if !system.scripts.any_on() && !system.cheats.iter().any(|cheat| cheat.enabled || !cheat.overwrote.is_empty()) {
+         return;
+     }
+     let mut ranges = CodeRanges::of(system);
+@@ -226,6 +229,9 @@ pub fn run(system: &mut System) {
+             }
+         }
+     }
++    let mut scripts = std::mem::take(&mut system.scripts);
++    scripts.run(system, &mut ranges);
++    system.scripts = scripts;
+     if let Some(library) = system.recompiled.as_mut() {
+         if ranges.text_changed && !library.checks_itself() {
+             log::warn!("cheats changed the game's code, which its recompiled code, made by an older 3dsrecomp, can't tell, recompiling the game again makes them work");
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 5f4504b..4fb504e 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -150,8 +150,10 @@ pub struct System {
+     pub title: Option<Title>,
+     /// the title's DLC
+     pub dlc: Vec<zakuro_fs::Dlc>,
+-    /// the title's cheats, from its file in the data folder
++    /// Zakuro's enhancements for the title
+     pub cheats: Vec<cheats::Cheat>,
++    /// the title's cheats
++    pub scripts: cheats::scripts::Scripts,
+     pub config: Config,
+ 
+     pub exited: bool,
+@@ -257,6 +259,7 @@ impl System {
+             title: None,
+             dlc: Vec::new(),
+             cheats: Vec::new(),
++            scripts: Default::default(),
+             config,
+             exited: false,
+             broke: false,
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index b06a27c..90cbe69 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -88,12 +88,9 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+     let mut system = System::new(config);
+     system.dlc = dlc;
+     if let Some(data_dir) = &system.config.data_dir {
+-        let path = crate::cheats::path(data_dir, title.program_id());
+-        system.cheats = crate::cheats::load(&path);
+-        let on = system.cheats.iter().filter(|cheat| cheat.enabled).count();
+-        if !system.cheats.is_empty() {
+-            log::info!("{} cheats in {}, {on} of them on", system.cheats.len(), path.display());
+-        }
++        let folder = crate::cheats::scripts::folder(data_dir, title.program_id());
++        // the scripts built in are for Dragon Ball Fusions (USA)
++        system.scripts = crate::cheats::scripts::Scripts::load(folder, title.program_id() == 0x0004_0000_001A_A900);
+     }
+     let build = crate::enhancements::build(&title);
+     let on = system.config.enhancements.get(&title.program_id()).cloned().unwrap_or_default();
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 301e984..3a1a5c9 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1278,43 +1278,21 @@ impl App {
+                 let Some(cheat) = game.system.cheats.get_mut(index) else { return };
+                 cheat.enabled = on;
+                 log::info!("{} {} {}", if cheat.builtin { "enhancement" } else { "cheat" }, cheat.name, if on { "on" } else { "off" });
+-                if cheat.builtin {
+-                    // an enhancement stays on for the game in the settings
+-                    let names = self.settings.enhancements.entry(format!("{program_id:016X}")).or_default();
+-                    names.retain(|name| *name != cheat.name);
+-                    if on {
+-                        names.push(cheat.name.clone());
+-                    }
+-                    self.settings.save();
+-                } else {
+-                    self.save_cheats();
++                // an enhancement stays on for the game in the settings
++                let names = self.settings.enhancements.entry(format!("{program_id:016X}")).or_default();
++                names.retain(|name| *name != cheat.name);
++                if on {
++                    names.push(cheat.name.clone());
+                 }
++                self.settings.save();
+             }
+-            Action::AddCheat(name, code) => {
+-                let lines: Vec<String> = code.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+-                if lines.iter().any(|line| !zakuro_core::cheats::is_code(line)) {
+-                    self.menus.message = Some("Some of those lines aren't codes like 00000000 00000000, the cheat skips them.".into());
+-                }
++            Action::Script(action) => {
+                 if let Some(game) = &mut self.game {
+-                    let name = match name.trim() {
+-                        "" => format!("Cheat {}", game.system.cheats.len() + 1),
+-                        name => name.to_owned(),
+-                    };
+-                    let mut cheat = zakuro_core::cheats::Cheat::new(&name, lines, Vec::new());
+-                    cheat.enabled = true;
+-                    game.system.cheats.push(cheat);
+-                }
+-                self.save_cheats();
+-            }
+-            Action::ReloadCheats => {
+-                if let (Some(path), Some(game)) = (self.cheats_path(), &mut self.game) {
+-                    let enhancements: Vec<_> = game.system.cheats.drain(..).filter(|cheat| cheat.builtin).collect();
+-                    game.system.cheats = zakuro_core::cheats::load(&path);
+-                    game.system.cheats.extend(enhancements);
++                    self.menus.script_action(&mut game.system.scripts, action);
+                 }
+             }
+             Action::CheatsFolder => {
+-                if let Some(folder) = self.cheats_path().and_then(|path| path.parent().map(Path::to_owned)) {
++                if let Some(folder) = self.game.as_ref().map(|game| game.system.scripts.folder.clone()) {
+                     match std::fs::create_dir_all(&folder) {
+                         Ok(()) => show_folder(&folder),
+                         Err(error) => self.menus.message = Some(format!("The cheats folder can't be made: {error}")),
+@@ -1658,20 +1636,6 @@ impl App {
+         self.next_frame = Instant::now();
+     }
+ 
+-    /// the file of the running game's cheats
+-    fn cheats_path(&self) -> Option<PathBuf> {
+-        let program_id = self.game.as_ref()?.system.title.as_ref()?.program_id();
+-        Some(zakuro_core::cheats::path(self.data_dir.as_ref()?, program_id))
+-    }
+-
+-    /// writes the running game's cheats to their file
+-    fn save_cheats(&mut self) {
+-        let (Some(path), Some(game)) = (self.cheats_path(), &self.game) else { return };
+-        if let Err(error) = zakuro_core::cheats::save(&path, &game.system.cheats) {
+-            self.menus.message = Some(format!("The cheats can't be saved: {error}"));
+-        }
+-    }
+-
+     /// the menus, and the actions they asked for, done
+     fn interface(&mut self, event_loop: &ActiveEventLoop) -> Overlay {
+         // when the chosen slot was saved to, while the menu shows it
+@@ -1698,7 +1662,8 @@ impl App {
+             }
+         });
+         let cheats = self.game.as_ref().filter(|_| self.menus.cheats_open).map(|game| {
+-            game.system.cheats.iter().map(|cheat| (cheat.name.clone(), cheat.enabled, cheat.notes.join("\n"), cheat.builtin)).collect::<Vec<_>>()
++            let enhancements = game.system.cheats.iter().enumerate().map(|(index, cheat)| (index, cheat.name.clone(), cheat.enabled, cheat.notes.join("\n")));
++            (enhancements.collect::<Vec<_>>(), &game.system.scripts)
+         });
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+@@ -1719,8 +1684,8 @@ impl App {
+             if menus.multiplayer_open {
+                 actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref()));
+             }
+-            if let Some(cheats) = &cheats {
+-                actions.extend(menus.cheats(ui.ctx(), cheats));
++            if let Some((enhancements, scripts)) = &cheats {
++                actions.extend(menus.cheats(ui.ctx(), enhancements, scripts));
+             }
+             if let Some(request) = &keyboard {
+                 actions.extend(menus.keyboard(ui.ctx(), request));
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index d3478f8..e5a8cb7 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -8,6 +8,9 @@ use egui::{Align, Color32, Layout, RichText, Vec2};
+ use winit::keyboard::KeyCode;
+ use zakuro_core::services::keyboard::Request;
+ 
++#[path = "cheat_window.rs"]
++pub mod cheat_window;
++
+ use crate::library::{Game, Library, ICON_SIZE};
+ use crate::recompile::{Job, Stage, Wanted};
+ use crate::gamepad::button_name;
+@@ -55,12 +58,10 @@ pub enum Action {
+     Settings,
+     /// close the game's keyboard w/ this text and the button pressed
+     Keyboard(String, usize),
+-    /// turn the running game's cheat at this index on or off
++    /// turn the running game's enhancement at this index on or off
+     Cheat(usize, bool),
+-    /// add a cheat, its name and its code, to the running game
+-    AddCheat(String, String),
+-    /// read the running game's cheats from their file again
+-    ReloadCheats,
++    /// what was clicked about the running game's cheats
++    Script(cheat_window::ScriptAction),
+     /// show the cheats folder (no judgment)
+     CheatsFolder,
+ }
+@@ -69,10 +70,9 @@ pub enum Action {
+ pub struct Menus {
+     /// the menu over a running game
+     pub menu_open: bool,
+-    /// the cheats window, and the cheat being written in it
++    /// the cheats window, and the script being written in it
+     pub cheats_open: bool,
+-    cheat_name: String,
+-    cheat_code: String,
++    editor: Option<cheat_window::Editor>,
+     pub settings_open: bool,
+     /// the game whose own settings are open, its id and its name
+     pub game_settings: Option<(u64, String)>,
+@@ -511,59 +511,6 @@ impl Menus {
+         actions
+     }
+ 
+-    /// the cheats window over a game, when open, its cheats by name, if each is on, and their notes
+-    pub fn cheats(&mut self, ctx: &egui::Context, cheats: &[(String, bool, String, bool)]) -> Vec<Action> {
+-        let mut actions = Vec::new();
+-        let mut open = self.cheats_open;
+-        egui::Window::new("Cheats").open(&mut open).default_width(380.0).show(ctx, |ui| {
+-            let mut checkbox = |ui: &mut egui::Ui, index: usize, name: &str, enabled: bool, notes: &str| {
+-                let mut on = enabled;
+-                let mut response = ui.checkbox(&mut on, name);
+-                if !notes.is_empty() {
+-                    response = response.on_hover_text(notes);
+-                }
+-                if response.changed() {
+-                    actions.push(Action::Cheat(index, on));
+-                }
+-            };
+-            // Zakuro's own, tested on this build of the game
+-            if cheats.iter().any(|cheat| cheat.3) {
+-                ui.label(RichText::new("Enhancements").strong());
+-                for (index, (name, enabled, notes, _)) in cheats.iter().enumerate().filter(|(_, cheat)| cheat.3) {
+-                    checkbox(ui, index, name, *enabled, "");
+-                    // what it does to the game and who made it, in sight b4 it gets turned on
+-                    ui.indent(index, |ui| ui.label(RichText::new(notes).weak().small()));
+-                }
+-                ui.separator();
+-            }
+-            if !cheats.iter().any(|cheat| !cheat.3) {
+-                ui.label(RichText::new("No cheats yet. Add one below, or put the cheat file Citra or Azahar has for this game in the cheats folder.").weak());
+-            }
+-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+-                for (index, (name, enabled, notes, _)) in cheats.iter().enumerate().filter(|(_, cheat)| !cheat.3) {
+-                    checkbox(ui, index, name, *enabled, notes);
+-                }
+-            });
+-            ui.separator();
+-            ui.label("Add a cheat");
+-            ui.add(egui::TextEdit::singleline(&mut self.cheat_name).hint_text("Name"));
+-            ui.add(egui::TextEdit::multiline(&mut self.cheat_code).hint_text("00000000 00000000").desired_rows(4).font(egui::TextStyle::Monospace));
+-            ui.horizontal(|ui| {
+-                if ui.button("Add").clicked() && !self.cheat_code.trim().is_empty() {
+-                    actions.push(Action::AddCheat(std::mem::take(&mut self.cheat_name), std::mem::take(&mut self.cheat_code)));
+-                }
+-                if ui.button("Reload").on_hover_text("Read the cheats again from their file, after changing it.").clicked() {
+-                    actions.push(Action::ReloadCheats);
+-                }
+-                if ui.button("Open the cheats folder").clicked() {
+-                    actions.push(Action::CheatsFolder);
+-                }
+-            });
+-        });
+-        self.cheats_open = open;
+-        actions
+-    }
+-
+     /// the multiplayer window, when open, the room the player's in, or joining one and opening one
+     pub fn multiplayer(&mut self, ctx: &egui::Context, settings: &mut Settings, room: Option<&RoomView>) -> Vec<Action> {
+         let mut actions = Vec::new();

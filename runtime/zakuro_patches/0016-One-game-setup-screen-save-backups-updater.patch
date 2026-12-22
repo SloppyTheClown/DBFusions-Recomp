@@ -1,0 +1,881 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 21 Dec 2026 21:47:29 -0500
+Subject: [PATCH] One game, setup screen, save backups, updater
+
+---
+ crates/zakuro/Cargo.toml      |   2 +
+ crates/zakuro/src/cli.rs      |   7 +-
+ crates/zakuro/src/lib.rs      | 193 +++++++++++++++++++++++++---------
+ crates/zakuro/src/menus.rs    | 102 +++++++++---------
+ crates/zakuro/src/release.rs  |  51 +++++++--
+ crates/zakuro/src/report.rs   |   2 +
+ crates/zakuro/src/settings.rs |  24 ++++-
+ crates/zakuro/src/zig.rs      |  23 +++-
+ 8 files changed, 283 insertions(+), 121 deletions(-)
+
+diff --git a/crates/zakuro/Cargo.toml b/crates/zakuro/Cargo.toml
+index d03c9ab..d5e0779 100644
+--- a/crates/zakuro/Cargo.toml
++++ b/crates/zakuro/Cargo.toml
+@@ -33,6 +33,8 @@ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"]
+ image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+ recomp3ds = { git = "https://github.com/fearkov/3dsrecomp" }
+ sha2 = "0.10"
++serde_json = "1"
++zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2"] }
+ gilrs = { version = "0.11.2", features = ["serde-serialize"] }
+ 
+ [dev-dependencies]
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index 58d33b0..5829e9c 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -4,7 +4,7 @@ use zakuro_gpu::RendererKind;
+ 
+ #[derive(Debug, Clone)]
+ pub struct Options {
+-    /// the game to start, none to open the library
++    /// the game to start, none for the one in roms\
+     pub rom: Option<String>,
+     /// the settings' choice when not given
+     pub renderer: Option<RendererKind>,
+@@ -47,8 +47,9 @@ zakuro - a high-level-emulation Nintendo 3DS emulator
+ 
+ usage: zakuro [rom.3ds|.cxi] [options]
+ 
+-Without a game it opens the library, the games in a folder you pick. The
+-options below override the settings for this run.
++Without a game it plays the one in the roms folder beside the program, or
++says what is missing there. The options below override the settings for
++this run.
+ 
+ options:
+   --renderer <vulkan|gl|software>  presentation backend (default: vulkan,
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index c2b32fe..90cfef3 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -8,6 +8,7 @@ mod editor_window;
+ mod gamepad;
+ mod gui;
+ mod input;
++#[allow(dead_code)] // the window with the games isn't shown, this program is for one
+ mod library;
+ mod menus;
+ mod microphone;
+@@ -19,10 +20,13 @@ mod mod_window;
+ mod photo_maker;
+ mod present;
+ mod pro_controller;
++#[allow(dead_code)]
+ mod recompile;
+ pub mod release;
+ mod report;
+ mod settings;
++mod setup_screen;
++mod updater;
+ mod window_icon;
+ mod zig;
+ 
+@@ -47,6 +51,9 @@ use menus::{Action, Menus};
+ use present::Backend;
+ use recompile::{Job, Stage, Toolchain, Wanted};
+ use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
++use setup_screen::{Problem, SetupScreen};
++use updater::Updater;
++use zakuro_core::save_backups;
+ 
+ pub use zakuro_core::memory::Memory;
+ pub use zakuro_core::recompiled::Linked;
+@@ -135,15 +142,17 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+             std::process::exit(2);
+         }
+     };
+-    // a release started w/o a game (from Steam or a double click) plays the one in its roms\ folder
+-    if options.rom.is_none() && !options.test_pattern {
+-        options.rom = release::rom().map(|rom| rom.to_string_lossy().into_owned());
++    // started w/o a game (from Steam or a double click) it plays the one in roms\, a folder that is there
++    // from the first start, as that is what tells a release's folder too
++    if linked.is_some() && options.rom.is_none() && !options.test_pattern && options.headless.is_none() && !options.take_pictures {
++        release::roms_dir();
+     }
+     // a portable release keeps the GPU's pipeline cache in its documents\ too (zakuro-gpu reads this)
+     if let Some(portable) = release::portable_dir() {
+         std::env::set_var("ZAKURO_CACHE_DIR", portable.join("cache"));
+     }
+     let mut settings = Settings::load();
++    save_backups::keep(settings.save_backups);
+     // the console's own number, made the first time and kept, it tells this one apart from others over local wireless
+     if settings.console_id == 0 {
+         use std::hash::{BuildHasher, Hasher};
+@@ -193,6 +202,9 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
++        setup: SetupScreen::default(),
++        updater: Updater::default(),
++        dropped: Vec::new(),
+         data_dir,
+         game: None,
+         menus: {
+@@ -262,8 +274,9 @@ pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>
+         return;
+     }
+ 
+-    if let Some(folder) = app.settings.games.clone() {
+-        app.library.scan(&folder);
++    updater::clean_up();
++    if app.settings.check_for_updates && release::root().is_some() {
++        app.updater.check(false);
+     }
+     app.audio = if app.options.mute {
+         None
+@@ -497,6 +510,11 @@ struct App {
+     data_dir: Option<PathBuf>,
+     game: Option<Running>,
+     library: Library,
++    /// what the window shows while no game runs
++    setup: SetupScreen,
++    updater: Updater,
++    /// the files dropped on the window since the last frame
++    dropped: Vec<PathBuf>,
+     menus: Menus,
+     jobs: Vec<Job>,
+     /// the games waiting for their turn to recompile, the next one first
+@@ -631,7 +649,7 @@ impl ApplicationHandler for App {
+         }
+ 
+         let size = self.window_size();
+-        let mut attributes = Window::default_attributes().with_title("Zakuro").with_inner_size(size).with_window_icon(window_icon::window_icon());
++        let mut attributes = Window::default_attributes().with_title(release::NAME).with_inner_size(size).with_window_icon(window_icon::window_icon());
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+         }
+@@ -695,6 +713,8 @@ impl ApplicationHandler for App {
+         };
+         match event {
+             WindowEvent::CloseRequested => event_loop.exit(),
++            // one event for each file, they are taken together at the next frame
++            WindowEvent::DroppedFile(path) => self.dropped.push(path),
+             // keys let go while another window has the keyboard never come
+             WindowEvent::Focused(true) => self.focused = true,
+             WindowEvent::Focused(false) => {
+@@ -794,6 +814,7 @@ impl App {
+             language: settings.language.code(),
+             recompiled: self.options.recompiled.clone().filter(|_| !interpret).map(Into::into),
+             linked: self.linked.filter(|_| !interpret),
++            made_for: self.linked,
+             find_recompiled: !interpret,
+             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
+             texture_packs: settings.texture_packs,
+@@ -819,9 +840,10 @@ impl App {
+             let system = paint_test_pattern(self.config(&self.settings));
+             self.game = Some(Running::new(system, PathBuf::new(), "test pattern".to_owned()));
+             self.paused = true;
+-        } else if let Some(rom) = self.options.rom.clone() {
+-            if let Err(error) = self.play(Path::new(&rom)) {
+-                eprintln!("zakuro: {error}");
++        } else {
++            self.boot();
++            if let Some(problem) = self.setup.problem.as_ref().filter(|_| self.options.headless.is_some()) {
++                eprintln!("zakuro: {problem}");
+                 std::process::exit(1);
+             }
+             if let (Some(file), Some(game)) = (self.options.state_load.clone(), &mut self.game) {
+@@ -839,6 +861,53 @@ impl App {
+         }
+     }
+ 
++    /// starts the player's game, or shows what is wrong w/ their files
++    fn boot(&mut self) {
++        self.setup.problem = None;
++        if let Err(problem) = self.try_boot() {
++            log::warn!("no game: {problem}");
++            self.back_to_library();
++            self.setup.problem = Some(problem);
++        }
++    }
++
++    fn try_boot(&mut self) -> Result<(), Problem> {
++        // one that was named and isn't there any more (an old Steam shortcut) gives way to the one in roms\
++        let named = self.options.rom.clone().map(PathBuf::from);
++        let rom = named.clone().filter(|rom| rom.is_file()).or_else(release::rom).or(named);
++        let rom = rom.ok_or_else(|| if release::has_games() { Problem::Several } else { Problem::NoGame })?;
++        if let Some(linked) = &self.linked {
++            setup_screen::check(&rom, linked.program_id())?;
++        }
++        self.play(&rom).map_err(Problem::Failed)?;
++        let windowed = self.options.headless.is_none();
++        let without_update = self.game.as_ref().is_some_and(|game| game.system.other_version);
++        if let Some(linked) = self.linked.filter(|_| without_update && windowed && !self.settings.play_without_update) {
++            return Err(Problem::NoUpdate(setup_screen::update_trouble(&rom, linked.program_id())));
++        }
++        if !without_update && windowed && self.settings.play_without_update {
++            // the update is there now, should it go missing the question is asked again
++            self.settings.play_without_update = false;
++            self.settings.save();
++        }
++        Ok(())
++    }
++
++    /// puts the downloaded release in place and starts it, the game goes first
++    fn install_update(&mut self, event_loop: &ActiveEventLoop) {
++        self.back_to_library();
++        if !self.updater.install() {
++            return self.boot();
++        }
++        let program = release::root().map(|root| root.join(format!("DragonBallFusions{}", std::env::consts::EXE_SUFFIX)));
++        if let Some(program) = program {
++            if let Err(error) = std::process::Command::new(&program).args(std::env::args_os().skip(1)).spawn() {
++                log::error!("could not start {}: {error}", program.display());
++            }
++        }
++        event_loop.exit();
++    }
++
+     /// starts the game at path in place of any other, w/ what it has of its own in the settings
+     fn play(&mut self, path: &Path) -> Result<(), String> {
+         // the old game and what it holds on the GPU go first, its sound too, and the overlay's line about it
+@@ -896,7 +965,6 @@ impl App {
+             None => None,
+         };
+         let system = loader::load(path, config).map_err(|error| format!("could not open {}, {error}", path.display()))?;
+-        let outdated = system.recompiled.as_ref().is_some_and(|code| code.outdated());
+         // the settings ask for the 3D on the GPU but Vulkan didn't start, only the log said so while the game ran slow
+         let in_software = system.config.hardware_renderer && !system.gpu.draws_on_gpu();
+         let name = self
+@@ -919,21 +987,8 @@ impl App {
+                 Err(error) => log::warn!("could not record to {}, {error}", record.display()),
+             }
+         }
+-        // both can be true, and the GPU's is what explains a slow game
+-        let notes: Vec<String> = [
+-            in_software.then(|| GPU_FALLBACK.to_owned()),
+-            outdated.then(|| {
+-                format!(
+-                    "{} was recompiled by an older version of Zakuro. Recompile it again from the library to get the newest improvements.",
+-                    game.name
+-                )
+-            }),
+-        ]
+-        .into_iter()
+-        .flatten()
+-        .collect();
+-        if !notes.is_empty() {
+-            self.menus.message = Some(notes.join("\n\n"));
++        if in_software {
++            self.menus.message = Some(GPU_FALLBACK.to_owned());
+         }
+         self.game = Some(game);
+         // the new game's cameras see what the settings say, and it plays in the room the player's in
+@@ -952,6 +1007,7 @@ impl App {
+         Ok(())
+     }
+ 
++    /// leaves the game, setup_screen.rs says why from then on
+     fn back_to_library(&mut self) {
+         self.game = None;
+         self.overlay_corner = None;
+@@ -1141,6 +1197,7 @@ impl App {
+     /// saves the settings and puts to use what can change right away
+     fn apply_settings(&mut self) {
+         self.settings.save();
++        save_backups::keep(self.settings.save_backups);
+         self.active = self.settings.for_game(self.program_id());
+         if let Some(game) = &mut self.game {
+             if game.system.gpu.interpolates() != self.active.frame_interpolation {
+@@ -1359,6 +1416,41 @@ impl App {
+                     self.menus.message = Some(error);
+                 }
+             }
++            Action::AddFiles => {
++                let picked = rfd::FileDialog::new()
++                    .set_title("Your copy of Dragon Ball Fusions and its update")
++                    .add_filter("3DS games and updates", &["3ds", "cci", "cxi", "cia"])
++                    .pick_files();
++                self.setup.add(picked.unwrap_or_default());
++            }
++            Action::ShowRoms => {
++                if let Some(folder) = release::roms_dir() {
++                    show_folder(&folder);
++                }
++            }
++            Action::TryAgain => self.boot(),
++            Action::PlayWithoutUpdate => {
++                // the updated game's save, should there be one, is safe before this version writes to it
++                if let Some(data_dir) = &self.data_dir {
++                    save_backups::before_game(&data_dir.join("user"));
++                }
++                self.settings.play_without_update = true;
++                self.settings.save();
++                self.boot();
++            }
++            Action::OpenSettings => self.menus.settings_open = true,
++            Action::ShowBackups => {
++                if let Some(folder) = self.data_dir.as_deref().map(save_backups::folder) {
++                    match std::fs::create_dir_all(&folder) {
++                        Ok(()) => show_folder(&folder),
++                        Err(error) => self.menus.message = Some(format!("The folder for the copies can't be made: {error}")),
++                    }
++                }
++            }
++            Action::CheckUpdates => self.updater.check(true),
++            Action::DownloadUpdate => self.updater.download(),
++            Action::InstallUpdate => self.install_update(event_loop),
++            Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
+             Action::Recompile(games) => self.recompile(games, false),
+             Action::DownloadCompiler(games) => self.recompile(games, true),
+             Action::Mods(zakuro_core::mods::packages::GAME) => {
+@@ -1441,10 +1533,8 @@ impl App {
+                 self.keyboard.release();
+             }
+             Action::Reset => {
+-                if let Some(path) = self.game.as_ref().map(|game| game.path.clone()) {
+-                    if let Err(error) = self.play(&path) {
+-                        self.menus.message = Some(error);
+-                    }
++                if self.game.is_some() {
++                    self.boot();
+                 }
+             }
+             Action::Library => self.back_to_library(),
+@@ -1556,6 +1646,16 @@ impl App {
+             self.next_frame = now;
+         }
+         self.library.poll();
++        self.updater.poll();
++        let dropped = std::mem::take(&mut self.dropped);
++        if self.game.is_none() {
++            self.setup.add(dropped);
++        }
++        if self.setup.added() {
++            // from now on it's the one in roms\
++            self.options.rom = None;
++            self.boot();
++        }
+         self.poll_jobs();
+         self.poll_gamepads();
+         self.ask_to_skip();
+@@ -1638,13 +1738,6 @@ impl App {
+                     game.fps
+                 );
+             }
+-            if let Some(window) = &self.window {
+-                let title = match &self.game {
+-                    Some(game) => format!("Zakuro - {} - {}", game.name, game.system.status_line()),
+-                    None => "Zakuro".to_owned(),
+-                };
+-                window.set_title(&title);
+-            }
+             let underruns = self.audio.as_ref().map_or(0, |audio| audio.take_underruns());
+             if underruns > 0 && playing {
+                 log::warn!("the sound ran dry {underruns} times, the emulation is falling behind");
+@@ -1684,7 +1777,8 @@ impl App {
+         game.system.set_input(input);
+         let outcome = game.system.run_frame();
+         // the overlay reads the game the program was built on, not another one its library opened
+-        let ours = self.linked.as_ref().is_none_or(|linked| game.system.title.as_ref().is_some_and(|title| title.program_id() == linked.program_id()));
++        let ours = !game.system.other_version
++            && self.linked.as_ref().is_none_or(|linked| game.system.title.as_ref().is_some_and(|title| title.program_id() == linked.program_id()));
+         if let Some(overlay) = self.overlay.as_mut().filter(|_| ours) {
+             let text = overlay.frame(&mut game.system.memory);
+             self.overlay_corner = text.corner;
+@@ -1718,6 +1812,7 @@ impl App {
+             FrameOutcome::Exited => {
+                 log::info!("the title exited");
+                 self.back_to_library();
++                self.setup.problem = Some(Problem::Stopped(None));
+             }
+             FrameOutcome::Faulted => {
+                 log::error!("the title stopped on a fault");
+@@ -1727,8 +1822,9 @@ impl App {
+                 }
+                 let message = format!("The game stopped on a fault. {errors}");
+                 self.menus.report = Some((message.clone(), report::text(&game.name, &game.system)));
+-                self.menus.message = Some(message);
++                self.menus.message = Some(message.clone());
+                 self.back_to_library();
++                self.setup.problem = Some(Problem::Stopped(Some(message)));
+             }
+         }
+     }
+@@ -1845,8 +1941,11 @@ impl App {
+ 
+     /// the file of a slot of the running game's save states
+     fn state_path(&self, slot: u8) -> Option<PathBuf> {
+-        let program_id = self.game.as_ref()?.system.title.as_ref()?.program_id();
+-        Some(self.data_dir.as_ref()?.join("states").join(format!("{program_id:016X}")).join(format!("{slot}.state")))
++        let system = &self.game.as_ref()?.system;
++        // a state holds the game's code, so the game w/o its update has its own
++        let version = if system.other_version { "_without_update" } else { "" };
++        let game = format!("{:016X}{version}", system.title.as_ref()?.program_id());
++        Some(self.data_dir.as_ref()?.join("states").join(game).join(format!("{slot}.state")))
+     }
+ 
+     /// saves the running game's state to the slot chosen
+@@ -1915,7 +2014,7 @@ impl App {
+         let program_id = self.program_id();
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+-        let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
++        let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.other_version));
+         let fast = self.fast_forwarding;
+         let keyboard = self.game.as_ref().and_then(|game| game.system.keyboard_request().cloned());
+         let room = self.room.as_ref().filter(|_| self.menus.multiplayer_open).map(|connection| {
+@@ -1941,21 +2040,21 @@ impl App {
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+         let colours_at = bottom.map_or((0.0, 0.0, size.width as f32, size.height as f32), |screen| (screen.x, screen.y, screen.width, screen.height));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+-        let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
++        let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
++        let own = program_id.is_some_and(|id| settings.has_own(id));
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+-                Some((name, fps, recompiled)) => {
+-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));
++                Some((name, fps, other_version)) => {
++                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *other_version, fast, own, updater, saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+                     menus.search_box(ui.ctx(), search_at);
+                     menus.colours.ui(ui.ctx(), colours_at);
+                 }
+-                None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),
++                None => actions.extend(setup.ui(ui)),
+             }
+-            let own = program_id.is_some_and(|id| settings.has_own(id));
+             actions.extend(menus.settings(ui.ctx(), settings, own));
+             actions.extend(menus.game_settings(ui.ctx(), settings));
+             if menus.multiplayer_open {
+@@ -1967,7 +2066,7 @@ impl App {
+             if let Some(request) = &keyboard {
+                 actions.extend(menus.keyboard(ui.ctx(), request));
+             }
+-            actions.extend(menus.compiler_offer(ui.ctx()));
++            actions.extend(updater.window(ui.ctx()));
+             menus.skip_question(ui.ctx());
+             menus.message(ui.ctx());
+         });
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index c65c505..e062754 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -22,8 +22,23 @@ use crate::settings::{
+ 
+ /// what the user asked for
+ #[derive(Debug, Clone, PartialEq)]
++#[allow(dead_code)] // the library's are left in, though nothing shows it
+ pub enum Action {
+     Play(PathBuf),
++    /// pick game files to copy into roms\, or show that folder
++    AddFiles,
++    ShowRoms,
++    /// start the game in roms\ again after something was missing
++    TryAgain,
++    PlayWithoutUpdate,
++    OpenSettings,
++    /// show the folder w/ the copies of the save
++    ShowBackups,
++    /// look for a newer release, download the one found, put it in place, or show them all in the browser
++    CheckUpdates,
++    DownloadUpdate,
++    InstallUpdate,
++    ShowReleases,
+     /// recompile these games of the library, one after another
+     Recompile(Vec<Wanted>),
+     /// download a compiler, then recompile these games of the library w/ it
+@@ -339,6 +354,7 @@ impl Menus {
+     }
+ 
+     /// the library, filling the window, waiting are the games waiting for their turn to recompile
++    #[allow(dead_code)] // setup_screen.rs is shown instead, this program is for one game
+     pub fn library(&mut self, ui: &mut egui::Ui, library: &Library, settings: &Settings, jobs: &[Job], waiting: &[Wanted]) -> Vec<Action> {
+         let mut actions = Vec::new();
+         if library.changed {
+@@ -525,10 +541,10 @@ impl Menus {
+         name: &str,
+         program_id: Option<u64>,
+         fps: Option<f32>,
+-        recompiled: bool,
++        other_version: bool,
+         fast: bool,
+-        jobs: &[Job],
+-        waiting: usize,
++        own: bool,
++        updater: &mut crate::updater::Updater,
+         saved: Option<&str>,
+     ) -> Vec<Action> {
+         let mut actions = Vec::new();
+@@ -575,7 +591,9 @@ impl Menus {
+             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+             .show(&ctx, |ui| {
+                 ui.label(RichText::new(name).strong());
+-                ui.label(RichText::new(if recompiled { "running its recompiled code" } else { "interpreted" }).weak());
++                if other_version {
++                    ui.label(RichText::new("without the update").weak());
++                }
+                 ui.add_space(6.0);
+                 let wide = |ui: &mut egui::Ui, text: &str| ui.add_sized([200.0, 28.0], egui::Button::new(text)).clicked();
+                 if wide(ui, "Resume") {
+@@ -608,16 +626,19 @@ impl Menus {
+                 if wide(ui, "Settings") {
+                     self.settings_open = true;
+                 }
+-                if let Some(program_id) = program_id.filter(|_| wide(ui, "Settings for this game")) {
++                // w/ one game the settings are its settings, only someone who made these before still sees them
++                if let Some(program_id) = program_id.filter(|_| own && wide(ui, "Settings for this game")) {
+                     self.game_settings = Some((program_id, name.to_owned()));
+                 }
+-                if wide(ui, "Cheats") {
++                // these know the updated game's code only
++                if !other_version && wide(ui, "Cheats") {
+                     self.cheats_open = true;
+                 }
+-                if program_id == Some(zakuro_core::mods::packages::GAME) && wide(ui, "Save Editor") {
++                let has_mods = program_id == Some(zakuro_core::mods::packages::GAME) && !other_version;
++                if has_mods && wide(ui, "Save Editor") {
+                     self.save_editor_wanted = true;
+                 }
+-                if program_id == Some(zakuro_core::mods::packages::GAME) && wide(ui, "Mods") {
++                if has_mods && wide(ui, "Mods") {
+                     actions.push(Action::Mods(zakuro_core::mods::packages::GAME));
+                 }
+                 if wide(ui, "Multiplayer") {
+@@ -633,20 +654,10 @@ impl Menus {
+                 if wide(ui, "Copy info for a report") {
+                     actions.push(Action::CopyReport);
+                 }
+-                if wide(ui, "Back to the library") {
+-                    actions.push(Action::Library);
+-                }
++                updater.button(ui);
+                 if wide(ui, "Quit") {
+                     actions.push(Action::Quit);
+                 }
+-                for job in jobs.iter().filter(|job| !job.stage().finished()) {
+-                    ui.separator();
+-                    ui.label(&job.name);
+-                    progress(ui, job);
+-                }
+-                if waiting > 0 {
+-                    ui.label(RichText::new(format!("{waiting} more waiting to recompile")).weak());
+-                }
+             });
+         actions
+     }
+@@ -745,7 +756,7 @@ impl Menus {
+                     ui.label(RichText::new("Open a room").strong());
+                     ui.horizontal(|ui| {
+                         ui.label("Name");
+-                        ui.add(egui::TextEdit::singleline(&mut settings.room_name).hint_text("Zakuro"));
++                        ui.add(egui::TextEdit::singleline(&mut settings.room_name).hint_text("Dragon Ball Fusions"));
+                     });
+                     ui.horizontal(|ui| {
+                         ui.label("Port");
+@@ -782,14 +793,24 @@ impl Menus {
+                 if own {
+                     ui.label(RichText::new("This game has settings of its own, which go over these. They are in Settings for this game, in the menu.").weak());
+                 }
+-                ui.heading("Games");
++                ui.heading("Saves");
+                 ui.horizontal(|ui| {
+-                    match &settings.games {
+-                        Some(folder) => ui.label(folder.display().to_string()),
+-                        None => ui.label(RichText::new("none").weak()),
+-                    };
+-                    if ui.button("Choose…").clicked() {
+-                        actions.push(Action::ChooseFolder);
++                    ui.label("Automatic copies kept");
++                    ui.add(egui::DragValue::new(&mut settings.save_backups).range(0..=zakuro_core::save_backups::MOST_KEPT));
++                    if ui.button("Open the folder").clicked() {
++                        actions.push(Action::ShowBackups);
++                    }
++                })
++                .response
++                .on_hover_text("A copy is made each time the game or the Save Editor changes the save. The oldest ones go first. 0 turns it off.");
++
++                ui.separator();
++                ui.heading("Updates");
++                ui.label(format!("This is version {}.", crate::updater::VERSION.trim()));
++                ui.horizontal(|ui| {
++                    ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
++                    if ui.button("Look now").clicked() {
++                        actions.push(Action::CheckUpdates);
+                     }
+                 });
+ 
+@@ -826,7 +847,7 @@ impl Menus {
+                 ui.label(
+                     RichText::new("F9 switches them while playing, F10 between the top and the bottom screen alone.").weak(),
+                 );
+-                ui.label(RichText::new("The presenter changes the next time Zakuro starts, the 3D with the next game.").weak());
++                ui.label(RichText::new("The presenter changes the next time the program starts, the 3D after Reset.").weak());
+ 
+                 ui.separator();
+                 ui.heading("Emulation");
+@@ -858,7 +879,7 @@ impl Menus {
+                 .response
+                 .on_hover_text("What the console's microphone hears. The computer's microphone is open only while a game listens, which some do all the time, Super Mario 3D Land among them. Holding M blows into it either way, for games that ask you to.");
+                 code(ui, &mut settings.recompiled);
+-                ui.label(RichText::new("It changes with the next game started, or Reset.").weak());
++                ui.label(RichText::new("It changes after Reset.").weak());
+ 
+                 ui.separator();
+                 ui.heading("Sound");
+@@ -868,26 +889,6 @@ impl Menus {
+                 ui.separator();
+                 ui.heading("Interface");
+                 ui.checkbox(&mut settings.show_fps, "Show the frame rate");
+-                ui.horizontal(|ui| {
+-                    ui.label("Library background");
+-                    match &settings.background {
+-                        Some(path) => ui.label(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
+-                        None => ui.label(RichText::new("none").weak()),
+-                    };
+-                    if ui.button("Choose…").clicked() {
+-                        actions.push(Action::ChooseBackground);
+-                    }
+-                    if settings.background.is_some() && ui.button("Remove").clicked() {
+-                        settings.background = None;
+-                    }
+-                });
+-                ui.add_enabled(
+-                    settings.background.is_some(),
+-                    egui::Slider::new(&mut settings.background_opacity, 0.0..=1.0)
+-                        .text("Opacity")
+-                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
+-                );
+-
+ 
+                 ui.separator();
+                 ui.heading("Controls");
+@@ -1041,6 +1042,7 @@ impl Menus {
+     }
+ 
+     /// asks whether to download a compiler, since there's none to recompile w/
++    #[allow(dead_code)]
+     pub fn compiler_offer(&mut self, ctx: &egui::Context) -> Option<Action> {
+         let games = self.compiler_offer.clone()?;
+         let size = crate::zig::download_size().map_or_else(String::new, |size| format!(", {} MB to download and around 400 MB once unpacked", size / 1_000_000));
+@@ -1070,7 +1072,7 @@ impl Menus {
+         let Some(text) = self.message.clone() else { return };
+         // a line of recompiles that all fail makes it long, and it scrolls to keep the OK that closes it on the screen
+         let room = (ctx.content_rect().height() - 120.0).max(60.0);
+-        egui::Window::new("Zakuro")
++        egui::Window::new(crate::release::NAME)
+             .id(egui::Id::new("message"))
+             .collapsible(false)
+             .resizable(false)
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+index c14ef36..6e388ac 100644
+--- a/crates/zakuro/src/release.rs
++++ b/crates/zakuro/src/release.rs
+@@ -3,13 +3,36 @@
+ //! release portable: the saves, mods, settings and caches go in it instead of Documents, AppData and LocalAppData
+ use std::path::{Path, PathBuf};
+ 
+-/// the release's top folder: the program's own folder, or the one above when the program is in tools\.
+-/// None outside a release (no roms\ there): a build run by hand or by the tests keeps the usual folders
+-pub fn root() -> Option<PathBuf> {
++/// what the program calls itself, in the title bar and its windows
++pub const NAME: &str = "Dragon Ball Fusions Recompiled";
++
++/// the program's own folder, or the one above when the program is in tools\
++fn top() -> Option<PathBuf> {
+     let own = std::env::current_exe().ok()?.parent()?.to_owned();
+     let in_tools = own.file_name().is_some_and(|name| name.eq_ignore_ascii_case("tools"));
+-    let root = if in_tools { own.parent()?.to_owned() } else { own };
+-    root.join("roms").is_dir().then_some(root)
++    if in_tools { Some(own.parent()?.to_owned()) } else { Some(own) }
++}
++
++/// the release's top folder. None outside a release (no roms\ there): a build run by hand or by the tests keeps the usual folders
++pub fn root() -> Option<PathBuf> {
++    top().filter(|top| top.join("roms").is_dir())
++}
++
++/// the folder for the player's game and update, made when it isn't there
++pub fn roms_dir() -> Option<PathBuf> {
++    let folder = top()?.join("roms");
++    match std::fs::create_dir_all(&folder) {
++        Ok(()) => Some(folder),
++        Err(error) => {
++            log::warn!("could not make {}: {error}", folder.display());
++            None
++        }
++    }
++}
++
++/// are there games in roms\ at all? rom() gives none w/ several that aren't the American one too
++pub fn has_games() -> bool {
++    root().is_some_and(|root| !roms(&root.join("roms")).is_empty())
+ }
+ 
+ /// the release's documents\ when there is one: everything the game keeps goes in there
+@@ -63,12 +86,7 @@ pub fn rom() -> Option<PathBuf> {
+ /// the game in a folder: the American Dragon Ball Fusions, beside which the Japanese one may lie for its uncensored files
+ /// (loader/original_files.rs), or else the only game there
+ pub fn only_rom(folder: &Path) -> Option<PathBuf> {
+-    let is_rom = |path: &PathBuf| {
+-        let kind = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+-        ["3ds", "cci", "cxi"].contains(&kind.as_str())
+-    };
+-    let mut roms: Vec<PathBuf> = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(is_rom).collect();
+-    roms.sort();
++    let mut roms = roms(folder);
+     match roms.iter().position(|path| title_id(path) == Some(AMERICAN_FUSIONS)) {
+         Some(american) => Some(roms.swap_remove(american)),
+         None if roms.len() == 1 => roms.pop(),
+@@ -76,6 +94,17 @@ pub fn only_rom(folder: &Path) -> Option<PathBuf> {
+     }
+ }
+ 
++/// the game files in a folder, by name
++fn roms(folder: &Path) -> Vec<PathBuf> {
++    let is_rom = |path: &PathBuf| {
++        let kind = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
++        ["3ds", "cci", "cxi"].contains(&kind.as_str())
++    };
++    let mut roms: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(is_rom).collect();
++    roms.sort();
++    roms
++}
++
+ const AMERICAN_FUSIONS: u64 = 0x0004_0000_001A_A900;
+ 
+ /// a game's id from its header: NCSD (.3ds, .cci) has it at 0x108, NCCH (.cxi) at 0x118
+diff --git a/crates/zakuro/src/report.rs b/crates/zakuro/src/report.rs
+index becb927..b2700af 100644
+--- a/crates/zakuro/src/report.rs
++++ b/crates/zakuro/src/report.rs
+@@ -138,7 +138,9 @@ pub fn text(name: &str, system: &System) -> String {
+     field("OS", &os());
+     field("CPU", &cpu());
+     field("GPU", &gpu);
++    field("Program version", crate::updater::VERSION.trim());
+     field("Zakuro version", concat!("v", env!("CARGO_PKG_VERSION")));
++    field("Without the update", if system.other_version { "yes" } else { "no" });
+     field("Recompiled", if system.recompiled.is_some() { "yes" } else { "no" });
+     field("Status", "");
+     field("What happens", "");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 9e3b7e1..ae12148 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -565,7 +565,16 @@ pub struct Settings {
+     /// 0 to 1
+     pub volume: f32,
+     pub mute: bool,
++    /// on by default since the alpha. Files written before that have show_fps = false w/o anyone having chosen it,
++    /// so it goes by another name now
++    #[serde(rename = "show_frame_rate")]
+     pub show_fps: bool,
++    /// how many automatic copies of the save are kept, 0 makes none
++    pub save_backups: u32,
++    /// the player chose to play the game w/o its update
++    pub play_without_update: bool,
++    /// look for a newer release at the start
++    pub check_for_updates: bool,
+     /// a picture behind the library
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+@@ -615,7 +624,10 @@ impl Default for Settings {
+             swap_eyes: false,
+             volume: 1.0,
+             mute: false,
+-            show_fps: false,
++            show_fps: true,
++            save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
++            play_without_update: false,
++            check_for_updates: true,
+             background: None,
+             background_opacity: 0.35,
+             keys: Keys::default(),
+@@ -756,7 +768,7 @@ mod tests {
+     #[test]
+     fn settings_come_back_as_they_were_saved() {
+         let mut settings =
+-            Settings { games: Some("/games".into()), show_fps: true, layout: Screens::TopOnly, language: Language::German, ..Settings::default() };
++            Settings { games: Some("/games".into()), show_fps: false, layout: Screens::TopOnly, language: Language::German, ..Settings::default() };
+         settings.keys.a = KeyCode::KeyK;
+         settings.pad.a = Button::South;
+         let text = toml::to_string_pretty(&settings).unwrap();
+@@ -765,7 +777,9 @@ mod tests {
+ 
+     #[test]
+     fn a_value_this_build_does_not_know_keeps_the_others() {
+-        let settings: Settings = toml::from_str("show_fps = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();
++        let settings: Settings = toml::from_str("show_fps = false\nmute = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();
++        assert!(settings.mute);
++        // the old name's value was never chosen by anyone
+         assert!(settings.show_fps);
+         assert_eq!(settings.layout, Screens::default());
+         assert_eq!(settings.filter, Filter::default());
+@@ -773,8 +787,8 @@ mod tests {
+ 
+     #[test]
+     fn missing_fields_take_their_defaults() {
+-        let settings: Settings = toml::from_str("show_fps = true\n[keys]\na = \"KeyK\"\n").unwrap();
+-        assert!(settings.show_fps);
++        let settings: Settings = toml::from_str("mute = true\n[keys]\na = \"KeyK\"\n").unwrap();
++        assert!(settings.mute);
+         assert_eq!(settings.keys.a, KeyCode::KeyK);
+         assert_eq!(settings.keys.b, Keys::default().b);
+         assert_eq!(settings.scale, 2);
+diff --git a/crates/zakuro/src/zig.rs b/crates/zakuro/src/zig.rs
+index 5199c13..b4135ba 100644
+--- a/crates/zakuro/src/zig.rs
++++ b/crates/zakuro/src/zig.rs
+@@ -62,15 +62,15 @@ pub fn installed(tools: &Path) -> Option<Compiler> {
+ 
+ /// the program downloads go thru, curl, which Linux, macOS and Windows 10+ mostly have, or else wget, some Linux systems have that instead
+ #[derive(Debug, Clone, Copy, PartialEq)]
+-enum Fetcher {
++pub(crate) enum Fetcher {
+     Curl,
+     Wget,
+ }
+ 
+ impl Fetcher {
+-    fn find() -> Option<Fetcher> {
++    pub(crate) fn find() -> Option<Fetcher> {
+         let runs = |program: &str| {
+-            Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
++            quiet(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+         };
+         [Fetcher::Curl, Fetcher::Wget].into_iter().find(|fetcher| runs(fetcher.program()))
+     }
+@@ -83,8 +83,8 @@ impl Fetcher {
+     }
+ 
+     /// a command downloading url to path, or to its output w/o one, giving up after seconds
+-    fn command(self, url: &str, path: Option<&Path>, seconds: u32) -> Command {
+-        let mut command = Command::new(self.program());
++    pub(crate) fn command(self, url: &str, path: Option<&Path>, seconds: u32) -> Command {
++        let mut command = quiet(self.program());
+         match self {
+             Fetcher::Curl => {
+                 command.args(["-fL", "--silent", "--show-error", "--connect-timeout", "20", "--max-time", &seconds.to_string()]);
+@@ -106,6 +106,19 @@ impl Fetcher {
+     }
+ }
+ 
++/// a command that opens no console window of its own over the game
++fn quiet(program: &str) -> Command {
++    #[allow(unused_mut)]
++    let mut command = Command::new(program);
++    #[cfg(windows)]
++    {
++        use std::os::windows::process::CommandExt;
++        const CREATE_NO_WINDOW: u32 = 0x0800_0000; // winbase.h
++        command.creation_flags(CREATE_NO_WINDOW);
++    }
++    command
++}
++
+ /// can Zakuro download Zig here, having curl or wget to do it
+ pub fn can_download() -> bool {
+     Fetcher::find().is_some()

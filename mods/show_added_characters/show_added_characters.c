@@ -1,0 +1,67 @@
+/* Mod: characters a mod package adds can be looked at in the Character List from the start, without having them.
+ *
+ * The game leaves a character from index 0x3FC on out of the list, and darkens every other card, until the player has the
+ * character or has done the EX fusion that makes it. Added characters are all behind that index, so they were nowhere.
+ * 0x591654 answers "has that fusion been done" and only the lists and cards call it (README.md); the rules for fusions call
+ * 0x591660 behind it. So this says yes for added characters there: they are shown, and nobody has them because of it.
+ * Nothing is written, not in memory and not in the save. Addresses are v2.2.0's.
+ *
+ *   FUSIONS_OVERRIDE=original   the mod stays out of the way */
+#include <stdlib.h>
+#include <string.h>
+#include "overrides.h"
+
+enum {
+    CHARACTERS_TABLE = 0x78,    /* 0x5904F0: the records, rows of base_param.bin */
+    RECORD_SIZE = 0x54,
+    RECORD_ID = 0x00,
+    RECORD_NUMBER = 0x4C,       /* halfword, "No.%03u" on the card */
+    NO_NUMBER = 0xFFFF,         /* the game's fillers have this; the list leaves those out itself (0x381398) */
+    ID_MASK = 0xFFFFFF,         /* as 0x591654 does it */
+
+    /* loader/characters.rs puts new characters in the places of the fillers: index 1034 on, with ids in this range, in
+     * which the game has no character of its own (loader/ex_save.rs, MOD_IDS) */
+    FIRST_FILLER = 1034,
+    FIRST_ADDED_ID = 0x4580,
+    LAST_ADDED_ID = 0x8FFF,
+
+    /* 0x58FE3C: cmp r1, #limit. 0x440, more in a code.bin of mods/character_limit, which moves it in all functions */
+    LIMIT_INSTRUCTION = 0x58FE3C,
+    LIMIT_INSTRUCTION_CMP_R1 = 0xE3510,
+    LIMIT_MOST = 4096,
+};
+
+int fusions_feature_off(const char *name); /* mods/features */
+static int enabled(void) {
+    static int known = -1;
+    if (known < 0) {
+        const char *code = getenv("FUSIONS_OVERRIDE");
+        known = !(code && !strcmp(code, "original"));
+    }
+    return known && !fusions_feature_off("added_characters");
+}
+
+static uint32_t character_limit(Context *ctx) {
+    uint32_t instruction = mem_read32(ctx, LIMIT_INSTRUCTION), value = instruction & 0xFF, turn = (instruction >> 8 & 15) * 2;
+    if (turn) value = value >> turn | value << (32 - turn);
+    return instruction >> 12 == LIMIT_INSTRUCTION_CMP_R1 && value <= LIMIT_MOST ? value : 0;
+}
+
+static int is_added(Context *ctx, uint32_t characters, uint32_t id) {
+    if (id < FIRST_ADDED_ID || id > LAST_ADDED_ID) return 0;
+    uint32_t table = mem_read32(ctx, characters + CHARACTERS_TABLE), limit = character_limit(ctx);
+    for (uint32_t index = FIRST_FILLER; table && index < limit; index++) {
+        uint32_t record = table + index * RECORD_SIZE;
+        if (mem_read32(ctx, record + RECORD_ID) == id) return mem_read16(ctx, record + RECORD_NUMBER) != NO_NUMBER;
+    }
+    return 0;
+}
+
+/* f(character manager, id): 1 if the EX fusion with this result has been done */
+RECOMP_OVERRIDE(0x00591654) {
+    if (enabled() && is_added(ctx, ctx->r[0], ctx->r[1] & ID_MASK)) {
+        ctx->r[0] = 1;
+        RETURN_TO(ctx->r[14]);
+    }
+    TAIL_CALL(RECOMP_ORIGINAL(0x00591654));
+}

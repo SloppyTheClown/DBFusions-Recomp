@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sat, 19 Dec 2026 05:56:04 -0500
+Subject: [PATCH] Data folder for the overlay
+
+---
+ crates/zakuro/src/lib.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index ed4ebef..a73d011 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -48,6 +48,9 @@ use crate::settings::Orientation;
+ /// a line kept in a corner and a notice shown for a moment
+ /// a recompiled game can show what the game keeps hidden this way (its alignment, a timer) w/o drawing into the game's own screens
+ pub trait GameOverlay {
++    /// called once before the rest: the folder the settings and saves are in, for something of its own to keep
++    fn data_folder(&mut self, _folder: &std::path::Path) {}
++
+     /// called after each frame the game runs, w/ its memory
+     fn frame(&mut self, memory: &mut Memory) -> OverlayText;
+ 
+@@ -100,7 +103,7 @@ pub fn run(linked: Option<Linked>) {
+ }
+ 
+ /// runs the emulator like run does, w/ an overlay over the game
+-pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
++pub fn run_with(linked: Option<Linked>, mut overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
+ 
+     let options = match cli::parse() {
+@@ -124,6 +127,9 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+     if let Some(dir) = &data_dir {
+         report::to_file(dir);
+         bring_saves(dir);
++        if let Some(overlay) = &mut overlay {
++            overlay.data_folder(dir);
++        }
+     }
+ 
+     let mut app = App {

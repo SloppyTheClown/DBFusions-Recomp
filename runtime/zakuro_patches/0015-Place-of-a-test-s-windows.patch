@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 21 Dec 2026 21:47:29 -0500
+Subject: [PATCH] Place of a test's windows
+
+---
+ crates/zakuro/src/present.rs | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 1838961..cab29a5 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -27,12 +27,35 @@ pub enum Backend {
+     None,
+ }
+ 
++/// where the tests want the windows, as x,y in pixels. They don't take the focus then, so somebody can go on working beside them
++const TEST_WINDOW: &str = "FUSIONS_TEST_WINDOW";
++
++fn for_a_test(attributes: WindowAttributes) -> WindowAttributes {
++    let place = std::env::var(TEST_WINDOW).ok().and_then(|place| {
++        let (x, y) = place.split_once(',')?;
++        Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
++    });
++    match place {
++        Some((x, y)) => attributes.with_active(false).with_position(winit::dpi::PhysicalPosition::new(x, y)),
++        None => attributes,
++    }
++}
++
++/// Shows a window again and gives it the keyboard. A test's window is only shown.
++pub fn bring_to_front(window: &Window) {
++    window.set_minimized(false);
++    if std::env::var_os(TEST_WINDOW).is_none() {
++        window.focus_window();
++    }
++}
++
+ impl Backend {
+     pub fn create(
+         event_loop: &ActiveEventLoop,
+         attributes: WindowAttributes,
+         kind: RendererKind,
+     ) -> Result<(Window, Backend), String> {
++        let attributes = for_a_test(attributes);
+         match kind {
+             RendererKind::OpenGl => create_opengl(event_loop, attributes),
+             RendererKind::Vulkan => create_vulkan(event_loop, attributes),

@@ -1,6 +1,6 @@
 # modes.sh <dll> <name> <mode[:stop]>...   runs the game to the first field once per mode, then sums the statistics
 #   mode: original | check | ours | sabotage; :stop = force a stop in every <stop>th call of a callee
-#   e.g. bash modes.sh F:/out/00040000001AA900.dll wide original check ours ours:3 sabotage
+#   e.g. bash modes.sh <folder>/00040000001AA900.dll wide original check ours ours:3 sabotage
 # Statistics per function: $RECOMP_WORK/stats_<name>_<mode><stop>.txt. Settings: test_env.sh.
 . "$(dirname "${BASH_SOURCE[0]}")/../scripts/test_env.sh"
 mkdir -p "$RECOMP_WORK"; dll=${1:?dll}; name=${2:?name}; shift 2; stats=()

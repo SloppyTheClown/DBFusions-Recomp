@@ -1,0 +1,17 @@
+version	v2.2.0 USA	there	bytes	why
+1.0.0	5E46F4	5261C0	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+eu-1.0.0	5E46F4	5DD524	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+eu-2.2.0	5E46F4	5E46EC	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+jp-1.0.0	5E46F4	5DB1BC	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+jp-2.0.0	5E46F4	5EA510	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+jp-2.1.0	5E46F4	5EC544	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+jp-2.2.0	5E46F4	5F78D8	1	the limit table, by its contents 400 400 400 400 / 0x4000 ...: only compared as a whole, nothing points at it
+1.0.0	541CF8	4BAE48	8	ldr r0,[r0,#8] and falls into the search for a part; that search is there twice, this is the one with the ldr
+eu-1.0.0	541CF8	5485E4	8	ldr r0,[r0,#8] and falls into the search for a part; that search is there twice, this is the one with the ldr
+jp-1.0.0	541CF8	548820	8	ldr r0,[r0,#8] and falls into the search for a part; that search is there twice, this is the one with the ldr
+1.0.0	368FDC	2E4028	4	slot 13 of the step menu's vtable (6D8548 / 60BA48)
+1.0.0	36B440	2E64D0	4	only the end of a range of callers: right after the piece from 36A578 / 2E5608
+1.0.0	59D17C	4FE500	4	any lone bx lr that nothing refers to
+1.0.0	6FDD25	630CE1	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version
+eu-1.0.0	6FDD25	6F6D05	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version
+jp-1.0.0	6FDD25	6F5CB5	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version

@@ -1,6 +1,6 @@
 """Build changed game files (one test set per folder) and start the PC port with them.
 
-Usage: python mods/character_limit/mod_files.py build             make all sets in F:/dbf_assets/mods/<set>/
+Usage: python mods/character_limit/mod_files.py build             make all sets in <assets>/mods/<set>/
        python mods/character_limit/mod_files.py boot <set> [n]    run the port without a window for n frames (default 3000), with the
                                              set's save and without one; exit 1 if the game crashes
        python mods/character_limit/mod_files.py play <set>        start the game with that set
@@ -12,14 +12,16 @@ Sets:
   ex_fusion   one more EX fusion: Krillin + Yamcha = Rappa (no retail fusion uses that pair)
   limit_800   base_param with 2048 records, a 2048-entry save array, the special entries' icons under
               their new numbers, and the code.bin of build_code.py 0x800;
-              starts without a save, old saves do not fit
+              a save of the normal game can be put in, the port converts it
 
-A set is a complete data folder for the port (its --data option): mods and save together. So the player's own
-folder, Documents/DbFusions, is never read or written. "build" keeps a save that a set already has.
+A set is a complete data folder for the port (its --data option): mods and save together. The player's own folder,
+Documents/DbFusions, is never written. "boot" and "play" first bring its mod packages, their order and slots.json into the set, so
+install, enable and move them there as for the normal game (modkit/modpack.py). "build" keeps a save that a set already has.
 Output is game data: never commit it.
 """
 import datetime
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -41,13 +43,17 @@ SOURCE = port_paths.ROMS / 'extracted' / '2.2.0' / 'romfs' / 'DOF_patch.cpk'    
 OUTPUT = port_paths.ASSETS / 'mods'
 GAME = port_paths.RELEASE / 'game'
 # The build without our functions: what is seen then comes from the changed files and code.bin alone.
-PORT = GAME / 'DragonBallFusions_Original.exe'
+PORT = GAME / 'DragonBallFusions.exe'
+GAME_CODE_ONLY = {**os.environ, 'FUSIONS_OVERRIDE': 'original'}  # the sets run without our functions (glue/glue_runtime.h)
 ROM = GAME / 'Dragon Ball Fusions (USA) (Decrypted).3ds'
 TITLE = '00040000001AA900'
 # Zakuro's mods.rs: <data>/mods/<title id>/romfs replaces files of the game and of its update, exefs/code.bin the code.
 CPK_IN_SET = Path('mods') / TITLE / 'romfs' / 'DOF_patch.cpk'
 CODE_IN_SET = Path('mods') / TITLE / 'exefs' / 'code.bin'
 SAVE_IN_SET = Path('user') / 'savedata'
+# The player's packages, and in the set the names of the zips that were brought from there.
+PLAYER_MODS = Path(os.environ.get('DBF_PLAYER_DATA') or Path.home() / 'Documents' / 'DbFusions') / 'mods'
+ORDER, BROUGHT, SLOTS = 'mods.json', 'from_player.json', 'slots.json'
 # boot: two runs at once in the interpreter took about 0.014 s per frame (2026-12-18); twice that and more is a hang.
 HANG_SECONDS, HANG_SECONDS_PER_FRAME = 30, 0.03
 # A copy of the old test save: 277 characters, Krillin and Yamcha among them. Made 2026-12-18 from the Azahar test.
@@ -235,7 +241,8 @@ def build_exe(name):
     log.parent.mkdir(parents=True, exist_ok=True)
     sha1 = code_sha1(folder)
     settings = {key: value for key, value in os.environ.items() if key != 'RECOMP_OVERRIDES'}
-    settings.update(RECOMP_PORT=PORT_FOLDER.as_posix(), GAME_CODE=(folder / CODE_IN_SET).as_posix())
+    settings.update(RECOMP_PORT=PORT_FOLDER.as_posix(), GAME_CODE=(folder / CODE_IN_SET).as_posix(),
+                    PORT_VERSIONS='2.2.0')  # the changed code.bin is this version's
     with log.open('wb') as output:
         done = subprocess.run([str(bash), PORT_SCRIPT.as_posix()], env=settings, stdout=output, stderr=output)
     built = PORT_FOLDER / 'target' / 'release' / 'dragon-ball-fusions.exe'
@@ -274,12 +281,36 @@ def command_line(name, *options, data=None):
     return [*program, '--data', str(data or folder), *options, str(ROM)]
 
 
+def bring_packages(name):
+    """The set's mods folder gets the player's zips and mods.json; zips that are gone there go here too. Zips put into
+    the set by hand stay."""
+    source, target = PLAYER_MODS, OUTPUT / name / 'mods'
+    list_file = target / BROUGHT
+    before = json.loads(list_file.read_text(encoding='utf-8')) if list_file.is_file() else []
+    zips = sorted(p for p in source.glob('*') if p.suffix.lower() == '.zip' and p.is_file()) if source.is_dir() else []
+    for old in set(before) - {p.name for p in zips}:
+        (target / Path(old).name).unlink(missing_ok=True)
+    for path in zips:
+        there = target / path.name
+        if not there.is_file() or (there.stat().st_size, int(there.stat().st_mtime)) != (path.stat().st_size, int(path.stat().st_mtime)):
+            shutil.copy2(path, there)
+    if (source / ORDER).is_file():
+        shutil.copy2(source / ORDER, target / ORDER)
+    # the numbers of new parts: the same as in the player's game as long as the set has given out none itself
+    slots, own_slots = source.parent / SLOTS, target.parent / SLOTS
+    if slots.is_file() and not own_slots.is_file():
+        shutil.copy2(slots, own_slots)
+    list_file.write_text(json.dumps([p.name for p in zips], indent=2), encoding='utf-8')
+    print(f'{name}: {len(zips)} mod packages from {source}')
+
+
 def boot(name, frames):
     """Headless runs. They show that the files load and nothing crashes, not that the screens are right.
 
     Loading a save runs code that a first start does not (limit_800 crashed only there), so both are tried.
     Each run gets a copy of the set, which leaves the set's own save alone."""
     command_line(name)      # complains if something is missing
+    bring_packages(name)
     runs = ['new save'] + (['with save'] if (OUTPUT / name / SAVE_IN_SET).is_dir() else [])
     with tempfile.TemporaryDirectory(dir=OUTPUT) as scratch, ThreadPoolExecutor() as pool:
         crashed = [run for run, bad in zip(runs, pool.map(
@@ -297,7 +328,7 @@ def boot_once(name, run, frames, folder):
         shutil.copytree(OUTPUT / name / SAVE_IN_SET, folder / SAVE_IN_SET)
     command = command_line(name, '--mute', '--headless', str(frames), data=folder)
     try:
-        done = subprocess.run(command, cwd=GAME, capture_output=True, text=True, encoding='utf-8', errors='replace',
+        done = subprocess.run(command, cwd=GAME, env=GAME_CODE_ONLY, capture_output=True, text=True, encoding='utf-8', errors='replace',
                               timeout=HANG_SECONDS + frames * HANG_SECONDS_PER_FRAME)
     except subprocess.TimeoutExpired:       # run() has ended the port
         print(f'{name}, {run}: HANGS, stopped')
@@ -331,7 +362,9 @@ def main():
     elif command == 'boot' and len(rest) in (1, 2):
         boot(rest[0], int(rest[1]) if len(rest) == 2 else 3000)
     elif command == 'play' and len(rest) == 1:
-        subprocess.Popen(command_line(rest[0]), cwd=GAME)
+        command = command_line(rest[0])
+        bring_packages(rest[0])
+        subprocess.Popen(command, cwd=GAME, env=GAME_CODE_ONLY)
     elif command == 'exe' and len(rest) == 1:
         build_exe(rest[0])
     elif command == 'new-save' and len(rest) == 1:

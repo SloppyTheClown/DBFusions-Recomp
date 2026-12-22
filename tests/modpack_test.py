@@ -3,7 +3,7 @@ byte, what modkit/cpk_pack.py writes for the same files.
 
 Usage: python tests/modpack_test.py [package.zip ...]     about a minute; the packages are tested together, in this order
 Needs the example dump_romfs_file (cargo build --release -p zakuro-core --example dump_romfs_file --target-dir
-F:/Builds/FusionsRecomp/t_zakuro_port in the Zakuro copy). Works in F:/dbf_assets/modpacks/test, which it empties.
+<RECOMP_WORK>/t_zakuro_port in the Zakuro copy). Works in <assets>/modpacks/test, which it empties.
 """
 import hashlib
 import json
@@ -16,13 +16,15 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from port_paths import ASSETS, GAME as ROM, GAME_UPDATE as UPDATE, WORK as BUILDS  # noqa: E402
+from port_paths import ASSETS, GAME, GAME_UPDATE as UPDATE, WORK as BUILDS  # noqa: E402
 import modpack  # noqa: E402
 from cpk import Cpk  # noqa: E402
 from cpk_pack import replace  # noqa: E402
 
 DUMP = BUILDS / 't_zakuro_port/release/examples/dump_romfs_file.exe'
 WORK = ASSETS / 'modpacks/test'
+# the copy scripts/port.sh plays from: next to a Japanese game the port would add that one's uncensored files
+ROM = BUILDS / 'play/game' / GAME.name
 BASE, PATCH = modpack.GAME_CPKS
 failures = []
 
@@ -51,9 +53,9 @@ def package(path, number, contents, stored=False, version='1.0.0', **changes):
             archive.writestr(f'files/{place}', content)
 
 
-def dump(folder):
+def dump(folder, update=UPDATE):
     """What the port makes of a data folder: its log. The two CPKs go into folder/out."""
-    done = subprocess.run([str(DUMP), str(ROM), str(UPDATE), str(folder), str(folder / 'out')], capture_output=True, text=True,
+    done = subprocess.run([str(DUMP), str(ROM), str(update), str(folder), str(folder / 'out')], capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=120, env={**os.environ, 'RUST_LOG': 'info'})
     log = re.sub(r'\x1b\[[0-9;]*m', '', done.stdout + done.stderr)
     (folder / 'log.txt').write_text(log, encoding='utf-8')
@@ -69,7 +71,7 @@ def expected(folder):
     for entry in library.entries:
         if entry['enabled'] and entry['id'] in library.packages:
             mod = library.packages[entry['id']]
-            for item in mod.items:
+            for item in (item for item in mod.items if item['type'] == 'file'):
                 name = names.setdefault(item['path'].upper(), item['path'])
                 files[name] = (mod.read(item), item['place'])
     return files
@@ -80,10 +82,10 @@ def digest(path):
         return hashlib.file_digest(file, 'sha256').digest()
 
 
-def same_as_packed(folder, name):
-    """Byte for byte against cpk_pack.py."""
-    files = expected(folder)
-    for source, takes_new in ((BASE, False), (PATCH, True)):
+def same_as_packed(folder, name, files=None, cpks=((BASE, False), (PATCH, True))):
+    """Byte for byte against cpk_pack.py. files: as expected() gives them; cpks: (the CPK, whether it gets the new files)"""
+    files = files or expected(folder)
+    for source, takes_new in cpks:
         has = {path.upper(): path for path in Cpk(source).files}
         replaced = {has[path.upper()]: content for path, (content, _) in files.items() if path.upper() in has}
         added = {path: content for path, (content, how) in files.items() if takes_new and how == 'new' and path.upper() not in has}
@@ -95,6 +97,9 @@ def main():
     for needed in (DUMP, ROM, UPDATE, BASE, PATCH, *map(Path, sys.argv[1:])):
         if not needed.is_file():
             raise SystemExit(f'error: {needed} not found\n{__doc__}')
+    for path in sys.argv[1:]:
+        if any(item['type'] != 'file' for item in modpack.Package(path).items):
+            raise SystemExit(f'error: {path} has more than files, use modpack_parts_test.py for it')
     if WORK.exists():
         shutil.rmtree(WORK)
     in_base, in_patch = set(Cpk(BASE).files), set(Cpk(PATCH).files)
@@ -131,6 +136,11 @@ def main():
     verdict('a replaced file is the same in both CPKs', read[BASE.name].read(both[0]) == read[PATCH.name].read(both[0]) == b'x' * 100001)
     verdict('a missing file is reported', 'has no chara/nothing_here.bin to replace' in log)
     verdict('the old version is reported', 'b_old.zip is left out' in log)
+
+    # without the update the new files go into the game's own CPK
+    log = dump(folder, update='-')
+    same_as_packed(folder, 'without the update', cpks=((BASE, True),))
+    verdict('without the update new files are in the game', 'chara/face/face_zz9.jtex to replace' not in log)
 
     # the other one wins when the first is off
     order[1]['enabled'] = False

@@ -102,6 +102,77 @@ def main():
     refused('a wrong command', 'sort', data, says='invalid choice')
     refused('not a package', 'check', work / 'evil.zip', says='no mod.json')
 
+    # parts, looks and rows: packages written by hand, as another tool could make them
+    def package(name, *items):
+        with zipfile.ZipFile(work / name, 'w') as archive:
+            archive.writestr('mod.json', json.dumps({'format': 1, 'id': 'parts-test', 'name': 'Parts', 'version': '1.0.0', 'game': '2.2.0',
+                                                     'items': list(items)}))
+            archive.writestr('a.jmdl', b'model')
+            archive.writestr('me.avt', bytes(552))
+            archive.writestr('tex1_8x8_0123456789ABCDEF_5.png', b'picture')
+        return work / name
+    part = {'key': 'hair', 'type': 'part', 'kind': 'hair', 'file': 'a.jmdl', 'name': 'hair_424a'}
+    either = {**part, 'replace': 'hair_001a'}
+    look = {'key': 'look', 'type': 'look', 'character': '025a', 'parts': {'hair': '@hair', 'item': 'none'}}
+    person = {'key': 'person', 'type': 'character', 'like': '0x250', 'name': 'Somebody'}
+    fused = {'key': 'fused', 'type': 'ex_fusion', 'result': '@person', 'first': '0x250', 'second': 608, 'skill': 1, 'rank': 'S', 'energy': {'red': 3}}
+    row = {'key': 'row', 'type': 'rows', 'table': 'x', 'rows': [{'id': 5, 'fields': [{'at': 8, 'type': 'u16', 'value': 1}]}]}
+    for name, says, items in (
+            ('a look with a part that is not in the package', '"parts" is', [look]),
+            ('a part of no known kind', '"kind" is', [{**part, 'kind': 'tail'}]),
+            ('a hair with the name of a body', 'not the name of a hair', [{**part, 'name': 'body_23_l0_f_a_0'}]),
+            ('a part that replaces nothing named', 'nothing to "replace"', [{**part, 'place': 'replace'}]),
+            ('clothing in the creation screen', 'only hair and faces', [{'key': 'b', 'type': 'part', 'kind': 'body', 'file': 'a.jmdl', 'creation': {}}]),
+            ('a model that is missing', 'is not in the package', [{**part, 'file': 'b.jmdl'}]),
+            ('a row field over the id', 'a field is', [{**row, 'rows': [{'id': 5, 'fields': [{'at': 0, 'type': 'u16', 'value': 1}]}]}]),
+            ('a key that is there twice', 'twice', [part, part]),
+            ('a character like one and in place of one', 'either "like" or', [{**person, 'replace': '0x250'}]),
+            ('a new character without a name', 'needs a "name"', [{'key': 'p', 'type': 'character', 'like': '0x250'}]),
+            ('a character like one of the package', 'id of a character of the game', [person, {**person, 'key': 'q', 'like': '@person'}]),
+            ('a changed character that is listed or not', '"listed" is', [{'key': 'p', 'type': 'character', 'replace': '0x250', 'listed': False}]),
+            ('a character that changes nothing', 'changes nothing', [{'key': 'p', 'type': 'character', 'replace': '0x250'}]),
+            ('a look in the wrong size', 'is not a look', [{**person, 'look': {'file': 'a.jmdl'}}]),
+            ('an avatar in the wrong size', 'is not an avatar', [{'key': 'a', 'type': 'avatar', 'name': 'Me', 'file': 'a.jmdl'}]),
+            ('a feature the port does not have', '"feature" is', [{'key': 'f', 'type': 'feature', 'feature': 'flying'}]),
+            ('an icon that is missing', 'is not in the package', [{**person, 'icon': 'b.jtex'}]),
+            ('a fusion of a character that is not in the package', '"result", "first"', [fused]),
+            ('a fusion with an unknown rank', '"rank" is', [person, {**fused, 'rank': 'SS'}]),
+            ('a fusion with an unknown energy', '"energy" is', [person, {**fused, 'energy': {'pink': 3}}]),
+            ('a fusion with seven conditions', '1 to 6', [person, {**fused, 'conditions': [{'type': 'first_level', 'value': 1}] * 7}]),
+            ('a fusion with an unknown condition', 'a condition is', [person, {**fused, 'conditions': [{'type': 'moon', 'value': 1}]}])):
+        refused(name, 'check', package('bad.zip', *items), says=says)
+    works('an avatar, a texture and a feature', 'check', package('extras.zip', {'key': 'a', 'type': 'avatar', 'name': 'Me', 'file': 'me.avt'},
+          {'key': 't', 'type': 'texture', 'file': 'tex1_8x8_0123456789ABCDEF_5.png'}, {'key': 'f', 'type': 'feature', 'feature': 'character_search'}))
+    works('a part, a look and a row', 'check', package('good.zip', either, look, row))
+    text = works('a character and its fusion', 'check', package('people.zip', person, {**person, 'key': 'other'}, fused,
+                                                                 {'key': 'change', 'type': 'character', 'replace': 592, 'icon': 'a.jmdl'}))
+    verdict('they are told about', '0x250 and 0x260 become @person' in text and 'changes to 0x250' in text, text)
+    people = work / 'people'
+    people.mkdir()
+    works('a character without a number yet', 'install', people, work / 'people.zip', says='numbered at the next start')
+    (people / 'slots.json').write_text(json.dumps({'format': 1, 'parts': [], 'characters': [
+        {'mod': 'parts-test', 'key': 'person', 'name': 'Parts', 'id': '0x4600'}], 'fusions': [
+        {'mod': 'parts-test', 'key': 'fused', 'name': 'Parts', 'hero': False}]}), encoding='utf-8')
+    works('its Character List number', 'list', people, says='person: character 0x4600, No. 1026')
+    same_pair = package('pair.zip', {**fused, 'result': '0x4040', 'first': '0x260', 'second': '0x250'})
+    with zipfile.ZipFile(same_pair) as archive:
+        instructions = json.loads(archive.read('mod.json')) | {'id': 'pair-test', 'name': 'Pair'}
+    with zipfile.ZipFile(same_pair, 'w') as archive:
+        archive.writestr('mod.json', json.dumps(instructions))
+    works('two mods with a fusion of the same two', 'install', people, same_pair, says='conflict: the EX fusion of 0x250 and 0x260')
+    again = work / 'people_project'
+    works('a project from a package with characters', 'new', again, '--from', work / 'people.zip')
+    works('it can be packed', 'pack', again, work / 'people_out')
+    parts = work / 'parts'
+    parts.mkdir()
+    works('install a mod with a part', 'install', parts, work / 'good.zip')
+    works('its part in place of the game\'s', 'place', parts, 'Parts', 'hair', 'replace')
+    saved = json.loads((parts / 'mods/mods.json').read_text(encoding='utf-8'))['mods'][0]
+    verdict('the choice is kept in mods.json', saved.get('place') == {'hair': 'replace'}, saved)
+    refused('place for a part that is not there', 'place', parts, 'Parts', 'tail', 'new', says='tail')
+    works('install a part that can only be new', 'install', parts, package('only.zip', part), says='')
+    refused('it can\'t replace', 'place', parts, 'Parts', 'hair', 'replace', says='replace')
+
     shutil.rmtree(work)
     print(f'{len(failures)} failed' if failures else 'all passed')
     raise SystemExit(bool(failures))

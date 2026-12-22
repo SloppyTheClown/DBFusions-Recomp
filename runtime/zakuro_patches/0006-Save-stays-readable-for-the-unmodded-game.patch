@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 18 Dec 2026 20:54:06 -0500
+Subject: [PATCH] Save stays readable for the unmodded game
+
+system, game, character and network.jprm only get what the unmodded game knows, the rest goes to ex.jprm next to them.
+The game works on a copy in user/savedata_work; ex_save.rs (an own file, loader/) has all of it, this only calls it.
+---
+ crates/zakuro-core/src/lib.rs         |  1 +
+ crates/zakuro-core/src/services/fs.rs | 17 +++++++++++++++--
+ crates/zakuro-core/src/state/mod.rs   |  3 +++
+ 3 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 4fb504e..096b955 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -3,6 +3,7 @@
+ pub mod camera;
+ pub mod cheats;
+ pub mod enhancements;
++pub mod ex_save;
+ pub mod cro;
+ pub mod download_play;
+ pub mod hints;
+diff --git a/crates/zakuro-core/src/services/fs.rs b/crates/zakuro-core/src/services/fs.rs
+index 0e0f752..fb0ca26 100644
+--- a/crates/zakuro-core/src/services/fs.rs
++++ b/crates/zakuro-core/src/services/fs.rs
+@@ -195,6 +195,9 @@ pub struct FsState {
+     /// where the writable archives live on the host, this run's
+     #[serde(skip)]
+     pub user_dir: PathBuf,
++    /// the save kept in a form the unmodded game can read, this run's
++    #[serde(skip)]
++    pub ex_save: crate::ex_save::Session,
+     pub archives: HashMap<u64, OpenArchive>,
+     pub next_archive: u64,
+     /// the files, a save state keeps them apart (see SavedFile)
+@@ -212,6 +215,7 @@ impl Default for FsState {
+     fn default() -> Self {
+         FsState {
+             user_dir: PathBuf::from("user"),
++            ex_save: Default::default(),
+             archives: HashMap::new(),
+             next_archive: 0,
+             files: HashMap::new(),
+@@ -287,7 +291,7 @@ fn host_archive_for(system: &System, archive_id: u32, path: &[u8]) -> Option<Hos
+             .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+     };
+     match archive_id {
+-        ARCHIVE_SAVEDATA => Some(HostArchive::save_data(base, system.kernel.program_id)),
++        ARCHIVE_SAVEDATA => Some(crate::ex_save::archive(system)),
+         // path, media type, then the 64 bit extra data id
+         ARCHIVE_EXTDATA | ARCHIVE_SHARED_EXTDATA => {
+             let id = word(4) as u64 | ((word(8) as u64) << 32);
+@@ -353,6 +357,10 @@ fn archive_of(system: &System, handle: u64) -> Result<HostArchive, ResultCode> {
+ 
+ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> bool {
+     let command = header.command_id();
++    // the commands that may name the save w/o having it open
++    if matches!(command, 0x0803 | 0x080C | 0x080F | 0x0845 | 0x084C) {
++        crate::ex_save::prepare(system);
++    }
+     match command {
+         // initialize / InitializeWithSdkVersion
+         0x0801 | 0x0861 => {
+@@ -545,6 +553,9 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+         // ControlArchive(archive handle, action, input size, output size, <input>, <output>)
+         // the one action titles use commits save data, host files do that on every write anyway
+         0x080D => {
++            let archive = read_u64(system, buffer, 1);
++            log::debug!("fs: control archive {archive}");
++            crate::ex_save::publish(system, Some(archive));
+             let descriptors: Vec<u32> = (6..10).map(|i| buffer.get(&mut system.memory, i)).collect();
+             buffer.set(&mut system.memory, 0, Header::new(command, 1, 4).0);
+             buffer.set(&mut system.memory, 1, 0);
+@@ -557,6 +568,8 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+         // CloseArchive
+         0x080E => {
+             let archive = read_u64(system, buffer, 1);
++            log::debug!("fs: close archive {archive}");
++            crate::ex_save::publish(system, Some(archive));
+             system.services.fs.archives.remove(&archive);
+             buffer.reply(&mut system.memory, command, &[]);
+             true
+@@ -570,7 +583,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) ->
+                 files: buffer.get(&mut system.memory, 3),
+                 duplicate_data: buffer.get(&mut system.memory, 6) & 0xFF != 0,
+             };
+-            let archive = HostArchive::save_data(&system.services.fs.user_dir, system.kernel.program_id);
++            let archive = crate::ex_save::archive(system);
+             let result = archive.format(info);
+             reply_result(system, buffer, command, result);
+             true
+diff --git a/crates/zakuro-core/src/state/mod.rs b/crates/zakuro-core/src/state/mod.rs
+index 50cfbc3..7668e16 100644
+--- a/crates/zakuro-core/src/state/mod.rs
++++ b/crates/zakuro-core/src/state/mod.rs
+@@ -186,9 +186,12 @@ impl System {
+         self.cpu = saved.cpu;
+         self.kernel = saved.kernel;
+         let user_dir = std::mem::take(&mut self.services.fs.user_dir);
++        let ex_save = std::mem::take(&mut self.services.fs.ex_save);
+         self.services = saved.services;
+         self.services.fs.user_dir = user_dir;
++        self.services.fs.ex_save = ex_save;
+         self.services.fs.files = files;
++        crate::ex_save::after_state_load(self);
+         // the computer's camera on while the state has a camera capturing
+         crate::services::cam::capturing(self);
+         // and the microphone while it has a title sampling

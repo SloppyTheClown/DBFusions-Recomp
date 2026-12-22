@@ -7,13 +7,13 @@ how to test it, what is not covered. All addresses are v2.2.0's. Made 2026-12-18
 Start during a dialogue or a story animation pauses the game and asks "Skip cutscene?" (Yes / No). Left/right (D-pad,
 stick) choose, A confirms, B / Start / Escape go on watching, the mouse works too. Yes skips to the end of the cutscene,
 including its following parts. Choices are still the player's: the skip stops there and goes on behind the answer.
-`DragonBallFusions_Original` (FUSIONS_OVERRIDE=original) does not have it.
+The game started with `FUSIONS_OVERRIDE=original` does not have it.
 
 ## The parts
 | File | Part |
 |---|---|
 | `mods/skip_cutscene/skip_cutscene.c` | hooks in front of 0x37A028 and 0x499828: what is on, and the skip itself |
-| `runtime/fix_zakuro.py` | the question, its buttons, the pause; two new `GameOverlay` methods |
+| `runtime/zakuro_patches/0003-Ask-to-skip-cutscenes.patch` | the question, its buttons, the pause; two new `GameOverlay` methods |
 | `recompiler/src/main.rs` (`CUTSCENES`) | connects the two in the generated program |
 | `scripts/port.sh` | always compiles `mods/*.c` in, beside the functions of RECOMP_OVERRIDES |
 

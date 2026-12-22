@@ -7,7 +7,7 @@ set -e
 here=$(cygpath -m "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")
 . "$here/test_env.sh"
 release=$FUSIONS_ROOT/_Releases/DragonBallFusions_ModTest
-export RECOMP_PORT=$RECOMP_WORK/port_mod
+export RECOMP_PORT=$RECOMP_WORK/port_mod PORT_VERSIONS=2.2.0
 built=$RECOMP_PORT/target/release/dragon-ball-fusions.exe
 mkdir -p "$release" "$RECOMP_WORK/mod_ov"
 if [ "$1" != --files ]; then

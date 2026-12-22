@@ -1,0 +1,4 @@
+# a patch with CRLF line ends doesn't apply
+*.patch text eol=lf
+# bash doesn't take them either
+*.sh text eol=lf

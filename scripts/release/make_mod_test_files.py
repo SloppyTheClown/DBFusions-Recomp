@@ -12,7 +12,7 @@ rem Starts the test build with the mod-related functions. Other arguments go to 
 rem It plays on a copy of your save, made the first time: Documents\DbFusions_ModTest. Documents\DbFusions is only read.
 setlocal
 set "EXE=%~dp0DragonBallFusions_ModTest.exe"
-set "ROM=%~dp0..\DragonBallFusions\game\Dragon Ball Fusions (USA) (Decrypted).3ds"
+set "ROM=%~dp0..\DragonBallFusions\roms\Dragon Ball Fusions (USA) (Decrypted).3ds"
 if not exist "%EXE%" goto missing
 if not exist "%ROM%" goto missing
 set "DOCS="
@@ -32,6 +32,10 @@ if errorlevel 8 (
     exit /b 1
 )
 :start
+rem Mods that were added since: the packages, their order and the numbers of new parts
+rem unless the test has its own (its save refers to them). The test save stays as it is.
+if exist "%DOCS%\DbFusions\mods" robocopy "%DOCS%\DbFusions\mods" "%DOCS%\DbFusions_ModTest\mods" *.zip mods.json /NFL /NDL /NJH /NJS /NP >nul
+if exist "%DOCS%\DbFusions\slots.json" if not exist "%DOCS%\DbFusions_ModTest\slots.json" copy "%DOCS%\DbFusions\slots.json" "%DOCS%\DbFusions_ModTest\slots.json" >nul
 start "" /D "%~dp0" "%EXE%" --data "%DOCS%\DbFusions_ModTest" %* "%ROM%"
 exit /b 0
 
@@ -46,6 +50,8 @@ Built {datetime.datetime.now():%Y-%m-%d %H:%M}. {count - compared} of our functi
 fusions, saves, QR codes, creation and menus. They are not all byte-matched; most only behaved like the original in our tester.
 
 Start it with Play_Mod_Test.bat. It plays on a copy of your save (Documents\\DbFusions_ModTest), made at the first start.
+Mod packages you add
+to the normal build come along at every start; one you remove there has to be removed here too.
 Delete that folder to take a fresh copy. The normal build and its save are not touched.
 If something looks wrong, try the same thing in the normal build to see whether the game itself does it.
 """

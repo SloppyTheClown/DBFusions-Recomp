@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 15:18:16 -0500
+Subject: [PATCH] Check the files without starting the game
+
+---
+ crates/zakuro/src/lib.rs   | 28 +++++++++++++++++++++-------
+ crates/zakuro/src/menus.rs |  6 ++++--
+ 2 files changed, 25 insertions(+), 9 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6436b31..70cc02c 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -880,14 +880,26 @@ impl App {
+     /// starts the player's game, or shows what is wrong w/ their files
+     fn boot(&mut self) {
+         self.setup.problem = None;
+-        if let Err(problem) = self.try_boot() {
++        if let Err(problem) = self.find_game().and_then(|rom| self.play(&rom).map_err(Problem::Failed)) {
+             log::warn!("no game: {problem}");
+             self.back_to_library();
+-            let rom = self.rom();
+-            self.setup.show(problem, rom.as_deref(), &self.menus.regions);
++            self.show_setup(problem);
+         }
+     }
+ 
++    /// looks at the player's files again and shows the result. A game that can be played waits for its button: more files
++    /// may be on their way, and it may not be the one the player is after
++    fn check_files(&mut self) {
++        let found = self.find_game().err().unwrap_or(Problem::Ready);
++        log::info!("files checked: {found}");
++        self.show_setup(found);
++    }
++
++    fn show_setup(&mut self, problem: Problem) {
++        let rom = self.rom();
++        self.setup.show(problem, rom.as_deref(), &self.menus.regions);
++    }
++
+     /// the game to play: the one that was named, else the one in roms\. One named there (Add_To_Steam.bat did that before
+     /// there was a choice) gives way to the player's choice, one that isn't there any more to what is
+     fn rom(&self) -> Option<PathBuf> {
+@@ -896,7 +908,8 @@ impl App {
+         named.clone().filter(counts).or_else(|| release::rom(self.settings.region.as_deref())).or(named)
+     }
+ 
+-    fn try_boot(&mut self) -> Result<(), Problem> {
++    /// the game that can be played, or what keeps it from being played
++    fn find_game(&mut self) -> Result<PathBuf, Problem> {
+         let rom = self.rom();
+         self.menus.regions.clear();
+         if let Some(folder) = rom.as_deref().filter(|rom| self.linked.is_some() && release::is_in_roms(rom)).and_then(Path::parent) {
+@@ -926,7 +939,7 @@ impl App {
+             }
+             self.checked = Some((rom.clone(), update.ok()));
+         }
+-        self.play(&rom).map_err(Problem::Failed)
++        Ok(rom)
+     }
+ 
+     /// puts the downloaded release in place and starts it, the game goes first
+@@ -1478,7 +1491,8 @@ impl App {
+                     show_folder(&folder);
+                 }
+             }
+-            Action::TryAgain => self.boot(),
++            Action::CheckFiles => self.check_files(),
++            Action::Start => self.boot(),
+             Action::PlayWithoutUpdate => {
+                 if let Some(game) = zakuro_core::version::known(zakuro_core::version::game()) {
+                     self.settings.without_update.insert(game.region.to_owned());
+@@ -1718,7 +1732,7 @@ impl App {
+         if self.setup.added() {
+             // from now on it's the one in roms\
+             self.options.rom = None;
+-            self.boot();
++            self.check_files();
+         }
+         self.poll_jobs();
+         self.poll_gamepads();
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 346f697..08b7e92 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -28,8 +28,10 @@ pub enum Action {
+     /// pick game files to copy into roms\, or show that folder
+     AddFiles,
+     ShowRoms,
+-    /// start the game in roms\ again after something was missing
+-    TryAgain,
++    /// look at the files in roms\ again, w/o starting the game
++    CheckFiles,
++    /// start the game in roms\
++    Start,
+     /// moves the updated game's save to save_backups, for a new one
+     NewSave,
+     PlayWithoutUpdate,

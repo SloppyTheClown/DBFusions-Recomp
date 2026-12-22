@@ -1,0 +1,45 @@
+name: Something goes wrong
+description: A crash, a wrong picture or sound, something slow, or something that doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing. **Don't attach or link ROMs, updates or other game files.**
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Name characters by their number in the Character List, if it is about them.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      placeholder: |
+        1. Load the save, open the Pause Menu
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: info
+    attributes:
+      label: Info for the report
+      description: In the game press Escape and choose "Copy info for a report", then paste it here. If the game doesn't start, name your Windows version and graphics card.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag logs\zakuro.log here. After a crash and a new start it is zakuro.previous.log.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: It also happens without mods and cheats, or the report names those that are on.
+        - label: Nothing here contains game files.
+          required: true

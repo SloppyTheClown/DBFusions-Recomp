@@ -86,6 +86,7 @@ static struct {
     unsigned lines;
 } notes = { 0, 0, -1, 0 };
 
+int fusions_feature_off(const char *name); /* mods/features */
 static int enabled(void) {
     static int known = -1;
     if (known < 0) {
@@ -93,7 +94,7 @@ static int enabled(void) {
         known = !(code && !strcmp(code, "original"));
         if (wanted) notes.until_auto = atoi(wanted); /* 0 for "auto" */
     }
-    return known;
+    return known && !fusions_feature_off("skip_notifications");
 }
 
 #define LOG(...) do { \

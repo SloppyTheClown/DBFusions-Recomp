@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 21 Dec 2026 21:47:29 -0500
+Subject: [PATCH] Another version of the game runs without the translated code
+
+---
+ crates/zakuro-core/src/lib.rs        |  8 +++++++
+ crates/zakuro-core/src/loader.rs     | 31 +++++++++++++++++++++++++---
+ crates/zakuro-core/src/recompiled.rs | 10 +++++++++
+ 3 files changed, 46 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 096b955..dc5bdfe 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -4,6 +4,7 @@ pub mod camera;
+ pub mod cheats;
+ pub mod enhancements;
+ pub mod ex_save;
++pub mod save_backups;
+ pub mod cro;
+ pub mod download_play;
+ pub mod hints;
+@@ -47,6 +48,8 @@ pub struct Config {
+     pub recompiled: Option<std::path::PathBuf>,
+     /// recompiled code linked into the program, beats a lib
+     pub linked: Option<recompiled::Linked>,
++    /// the code linked in even when the interpreter is to run everything, it tells which version of the game this is
++    pub made_for: Option<recompiled::Linked>,
+     /// w/ no lib given, run whatever `3dsrecomp build` installed for the title, if anything
+     pub find_recompiled: bool,
+     /// where saves and dumped system files live, the cwd when none
+@@ -92,6 +95,7 @@ impl Default for Config {
+             slider_3d: 0.0,
+             recompiled: None,
+             linked: None,
++            made_for: None,
+             find_recompiled: false,
+             data_dir: None,
+             hardware_renderer: false,
+@@ -156,6 +160,9 @@ pub struct System {
+     /// the title's cheats
+     pub scripts: cheats::scripts::Scripts,
+     pub config: Config,
++    /// the game is another version than the code linked in was made from (the game without its update),
++    /// it runs in the interpreter without mods, cheats and what else needs to know its code
++    pub other_version: bool,
+ 
+     pub exited: bool,
+     pub broke: bool,
+@@ -262,6 +269,7 @@ impl System {
+             cheats: Vec::new(),
+             scripts: Default::default(),
+             config,
++            other_version: false,
+             exited: false,
+             broke: false,
+             debug_output: String::new(),
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index 90cbe69..5cf9f0e 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -56,6 +56,24 @@ fn load_dlc(title: &Title, paths: &[std::path::PathBuf]) -> Vec<zakuro_fs::Dlc>
+     found
+ }
+ 
++/// this many changed functions make it another version of the game: without its update Dragon Ball Fusions has
++/// 21430 that aren't those of v2.2.0, a patched ROM changes a few hundred at most
++const OTHER_VERSION: usize = 2000;
++
++/// is the title another version than the code linked in was made from? its functions and data are at other addresses then,
++/// and running the functions that happen to be the same hangs the game
++fn other_version(title: &Title, made_for: &crate::recompiled::Linked) -> bool {
++    if made_for.program_id() != title.program_id() {
++        return false;
++    }
++    let (Ok(code), Ok(mut library)) = (title.code(), crate::recompiled::Library::linked(made_for)) else { return false };
++    let changed = library.count_changed(&code, title.exheader.text.address);
++    if changed > OTHER_VERSION {
++        log::warn!("this is another version of the game than the program was made for ({changed} functions differ), it runs in the interpreter, without mods and cheats");
++    }
++    changed > OTHER_VERSION
++}
++
+ /// the main thread's stack ends where the shared memory region starts, like the retail kernel does
+ const STACK_TOP: u32 = SHARED_MEMORY_VADDR;
+ 
+@@ -63,7 +81,13 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+     let mut title = Title::load(path)?;
+     log::info!("loaded {}", title.describe());
+     let updated = config.update.as_ref().is_some_and(|update| attach_update(&mut title, update));
+-    crate::mods::lay(&mut title, config.data_dir.as_deref());
++    let other_version = config.made_for.as_ref().is_some_and(|made_for| other_version(&title, made_for));
++    if other_version {
++        config.linked = None;
++        config.find_recompiled = false;
++    } else {
++        crate::mods::lay(&mut title, config.data_dir.as_deref());
++    }
+     let dlc = load_dlc(&title, &config.dlc);
+ 
+     let exheader = &title.exheader;
+@@ -87,7 +111,8 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+ 
+     let mut system = System::new(config);
+     system.dlc = dlc;
+-    if let Some(data_dir) = &system.config.data_dir {
++    system.other_version = other_version;
++    if let Some(data_dir) = system.config.data_dir.as_ref().filter(|_| !other_version) {
+         let folder = crate::cheats::scripts::folder(data_dir, title.program_id());
+         // the scripts built in are for Dragon Ball Fusions (USA)
+         system.scripts = crate::cheats::scripts::Scripts::load(folder, title.program_id() == 0x0004_0000_001A_A900);
+@@ -336,7 +361,7 @@ fn map_special_pages(system: &mut System, app_bytes: u32) {
+ 
+ /// maps the code segments, says whether a mod changed them
+ fn map_code(system: &mut System, title: &Title) -> Result<bool, LoadError> {
+-    let (code, modded) = crate::mods::code(title, system.config.data_dir.as_deref())?;
++    let (code, modded) = crate::mods::code(title, system.config.data_dir.as_deref().filter(|_| !system.other_version))?;
+     let exheader = &title.exheader;
+ 
+     let segments = [
+diff --git a/crates/zakuro-core/src/recompiled.rs b/crates/zakuro-core/src/recompiled.rs
+index 514e86f..12aa153 100644
+--- a/crates/zakuro-core/src/recompiled.rs
++++ b/crates/zakuro-core/src/recompiled.rs
+@@ -501,6 +501,16 @@ impl Library {
+         self.lookup(address).is_some()
+     }
+ 
++    /// how many of the exe's funcs aren't in code, the exe's image with its first byte at start
++    /// the marks this leaves are for that code, check has to come after it
++    pub fn count_changed(&mut self, code: &[u8], start: u32) -> usize {
++        self.code.check(0, 0, |address, bytes| {
++            let from = (address.wrapping_sub(start) as usize).min(code.len());
++            let held = bytes.len().min(code.len() - from);
++            bytes[..held].copy_from_slice(&code[from..from + held]);
++        })
++    }
++
+     /// marks the exe's funcs whose code in memory isn't what they were recompiled from (a mod or another game version does that)
+     /// so the interpreter runs them, returns how many
+     pub fn check(&mut self, memory: &mut Memory) -> usize {

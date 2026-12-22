@@ -7,6 +7,12 @@ Make a package (a "project" is a folder of yours with project.json and the mod's
   python modkit/modpack.py convert <download: zip, rar, 7z or folder> <project> [--variant <folder in it>] [--allow-new]
                                         [same options as new]              a project from a mod as it is on the web;
                                         into an existing project: its files are replaced, its id stays, --version must be higher
+      for a character made of new parts (loose models and a 288-byte look):
+                                        --part <part name>=<file>  for each part, the name the mod's page or look gives it, as in
+                                                                   --part "hair_424a=Kulilin hat.jmdl"; a face's _em and _mm come along
+                                        --look <character's look>=<file>   as in --look 074a=Cellin.bin
+                                        --tables <root.jarc, or a zip with one>   where the mod's parts have their rows, such as the
+                                                                   Model Parts Expansion; without it they get the usual ones
   python modkit/modpack.py pack <project> <folder for the zip>
   python modkit/modpack.py check <package.zip>
 
@@ -15,7 +21,8 @@ Use packages (<data> is the port's data folder, the one given with --data; norma
   python modkit/modpack.py remove <data> <mod>                              <mod>: its name, or the start of its id
   python modkit/modpack.py enable|disable <data> <mod>
   python modkit/modpack.py move <data> <mod> up|down|top|bottom             a mod further down wins
-  python modkit/modpack.py list <data>                                      order, versions, conflicts
+  python modkit/modpack.py place <data> <mod> <part's key> new|replace      for a part that can replace one of the game's
+  python modkit/modpack.py list <data>                                      order, versions, conflicts, the numbers of new things
 
 A mod's id is made once, with its project, and stays the same in every version: that is how an update is known.
 Keep the project folder, or start again from your last package with --from. The format: docs/mod-packages.md.
@@ -35,6 +42,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jarc_pack  # noqa: E402
+import part_id  # noqa: E402
 from cpk import Cpk  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -49,6 +58,23 @@ TEXTS = ('name', 'author', 'packed_by', 'source', 'credits', 'description')
 MAX_FILE = 256 << 20                    # same as MAX_FILE in loader/packages.rs
 MAX_DOWNLOAD = 2 << 30                  # unpacked size of a download; the largest seen, a texture pack, has less
 TAR = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / 'tar.exe'     # bsdtar: opens zip, rar and 7z
+SLOTS = 'slots.json'                    # in the data folder: the numbers the game gave to new parts, characters and fusions (loader/parts.rs)
+PART_KINDS = ('body', 'leg', 'head', 'hair', 'face')
+LOOK_PARTS = (*PART_KINDS, 'exfp', 'item')      # the order of a look's part ids, at LOOK_PARTS_AT
+LOOK_SIZE, LOOK_PARTS_AT = 0x120, 0xF8
+PART_ROW = 0x1C                         # a row of part_*.bin: the id, then these "fields"
+# the fields most of the game's rows have, as usual_fields in parts.rs
+USUAL_FIELDS = {kind: '0000000000010000' + '00' * 12 + last for kind, last in (('body', '06000000'), ('leg', 'ffffffff'))} \
+    | dict.fromkeys(('head', 'hair', 'face'), '00000000' + '00' + '01' * 10 + '00' * 5 + 'ffffffff')
+FACE_FILES = {'file': '', 'em': '_em', 'mm': '_mm'}     # a face's textures: item field, how the file name ends
+BASE_TABLE, BASE_ROW = 'chara/param/base_param.bin', 0x54      # the characters
+CHARACTER_TEXTS = ('name', 'full_name', 'description')
+RANKS = ('C', 'B', 'A', 'S', 'G')
+ENERGIES = ('red', 'blue', 'purple', 'yellow', 'green')
+MOST_CONDITIONS = 6
+# of an EX fusion, as ConditionKind in loader/characters.rs
+CONDITIONS = ('first_level', 'second_level', 'story_event', 'sub_event', 'defeated', 'first_fused_with', 'second_fused_with',
+              'first_knows', 'second_knows', 'allies_over', 'title', 'history_seen', 'has_ally')
 IGNORED = {'thumbs.db', 'desktop.ini', '.ds_store'}
 
 
@@ -71,9 +97,191 @@ def game_path(path):
         and all(part not in ('', '.', '..') for part in parts)
 
 
+def item_files(item):
+    """{field: name in the zip}; the look of a character is the field look.file"""
+    files = {field: item[field] for field in ('file', 'em', 'mm', 'icon') if field in item}
+    if item.get('type') == 'character' and isinstance(item.get('look'), dict) and 'file' in item['look']:
+        files['look.file'] = item['look']['file']
+    return files
+
+
+def is_part(name, kinds=LOOK_PARTS):
+    """Is it the name of a part, as part_id in parts.rs takes it."""
+    try:
+        return name.split('_')[0] in kinds and part_id.name(part_id.number(name)) is not None
+    except (ValueError, IndexError):
+        return False
+
+
+def is_id(value, keys):
+    """What resolve in parts.rs takes."""
+    return isinstance(value, str) and (value[1:] in keys if value.startswith('@') else
+                                       bool(re.fullmatch('0x[0-9A-Fa-f]{1,8}', value)) or is_part(value, part_id.KINDS[1:]))
+
+
+class Keys(set):
+    """The keys "@" can name: the package's own, and "<id>/<key>" of the mods it needs, where nobody knows the keys here."""
+    def __init__(self, own, needed):
+        super().__init__(own)
+        self.needed = needed
+
+    def __contains__(self, key):
+        mod, slash, other = key.partition('/')
+        return super().__contains__(key) or bool(slash and other) and mod in self.needed
+
+
+def is_number(value, keys):
+    """What whole in parts.rs takes for a u32."""
+    return type(value) is int and -(1 << 31) <= value < 1 << 32 or is_id(value, keys)
+
+
+def character_number(character):
+    """The Character List number of a new character from its id: the game's fillers count in tens, those of a raised limit in sixteens."""
+    number = int(character, 16)
+    return int(character[2:]) // 10 + 566 if number < 0x5200 else 1078 + (number - 0x5200) // 16
+
+
+# what an item has: {type: (needed fields, others)}
+ITEMS = {'file': ({'path', 'file', 'place'}, set()),
+         'part': ({'kind', 'file'}, {'em', 'mm', 'name', 'fields', 'place', 'replace', 'creation'}),
+         'look': ({'character'}, {'file', 'parts'}),
+         'rows': ({'table', 'rows'}, set()),
+         'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves'}),
+         'ex_fusion': ({'result', 'first', 'second'}, {'skill', 'rank', 'energy', 'conditions'}),
+         'avatar': ({'name', 'file'}, set()),
+         'texture': ({'file'}, set()),
+         'feature': ({'feature'}, set())}
+# the port's own additions a mod can need, same as in loader/features.rs
+FEATURES = ('skip_cutscenes', 'skip_notifications', 'character_search', 'added_characters',
+            'custom_colours', 'body_types', 'pose_options')
+MOST_MOVES = 16                         # the pairs in a row of chara_ex_skill_learn_param, same as in loader/characters.rs
+AVATAR_SIZE = 552                       # a created character in the save, same as in loader/avatars.rs
+NOT_TEXTS = {'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace'}
+
+
+def check_parts(parts, keys, stop):
+    if not isinstance(parts, dict) or set(parts) - set(LOOK_PARTS) or not all(part == 'none' or is_id(part, keys) for part in parts.values()):
+        stop('"parts" is {kind of part: a part, "@" and the key of one of the package, or "none"}')
+
+
+def check_fields(fields, keys, stop):
+    if not isinstance(fields, list):
+        stop('"fields" is a list')
+    for field in fields:
+        if not isinstance(field, dict) or set(field) != {'at', 'type', 'value'} or type(field['at']) is not int or field['at'] < 4 \
+                or field['type'] not in ('u8', 'u16', 'u32', 'f32') \
+                or not (type(field['value']) is int or (type(field['value']) is float if field['type'] == 'f32' else is_id(field['value'], keys))):
+            stop('a field is {"at": place after the id, "type": u8, u16, u32 or f32, "value": ...}')
+
+
+def check_character(item, keys, stop):
+    if ('like' in item) == ('replace' in item):
+        stop('a character has either "like" or "replace"')
+    if not is_number(item.get('like', item.get('replace')), set()):
+        stop('"like" and "replace" are the id of a character of the game, such as "0x250"')
+    if 'name' not in item and ('like' in item or 'full_name' in item):
+        stop('it needs a "name"')
+    if any('\0' in item.get(field, '') for field in CHARACTER_TEXTS):
+        stop('a text with a zero in it')
+    if 'listed' in item and (type(item['listed']) is not bool or 'replace' in item):
+        stop('"listed" is true or false, and only for a new character')
+    if 'look' in item:
+        look = item['look']
+        if not isinstance(look, dict) or set(look) - {'file', 'parts'} or not isinstance(look.get('file', ''), str):
+            stop('"look" is {"file": a look, "parts": {...}}')
+        check_parts(look.get('parts', {}), keys, stop)
+    check_fields(item.get('fields', []), keys, stop)
+    moves = item.get('moves', [])
+    if not isinstance(moves, list) or len(moves) > MOST_MOVES or not all(
+            isinstance(move, dict) and set(move) == {'move', 'level'} and is_number(move['move'], set())
+            and type(move['level']) is int and move['level'] >= 0 for move in moves):
+        stop(f'"moves" is a list of at most {MOST_MOVES} {{"move": a general move id, "level": the level it is learned at}}')
+    if set(item) == {'key', 'type', 'replace'}:
+        stop('it changes nothing')
+
+
+def check_fusion(item, keys, stop):
+    if not all(is_number(item[field], keys) for field in ('result', 'first', 'second', 'skill') if field in item):
+        stop('"result", "first", "second" and "skill" are ids, or "@" and the key of a character of the package')
+    if item.get('rank', 'C') not in RANKS:
+        stop(f'"rank" is one of {", ".join(RANKS)}')
+    energy = item.get('energy', {})
+    if not isinstance(energy, dict) or set(energy) - set(ENERGIES) or not all(type(value) is int and 0 <= value < 1 << 16 for value in energy.values()):
+        stop(f'"energy" is numbers for {", ".join(ENERGIES)}')
+    conditions = item.get('conditions', [{'type': CONDITIONS[0], 'value': 1}])
+    if not isinstance(conditions, list) or not 1 <= len(conditions) <= MOST_CONDITIONS:
+        stop(f'"conditions" is a list of 1 to {MOST_CONDITIONS}')
+    for condition in conditions:
+        if not isinstance(condition, dict) or set(condition) != {'type', 'value'} or condition['type'] not in CONDITIONS \
+                or not is_number(condition['value'], keys):
+            stop(f'a condition is {{"type": one of {", ".join(CONDITIONS)}, "value": ...}}')
+
+
+def texture_name(file):
+    """The name Zakuro knows a texture by, None for another file."""
+    name = file.rsplit('/', 1)[-1]
+    return name if game_path(name) and name.startswith('tex1_') and name.endswith('.png') else None
+
+
+def check_item(item, part_keys):
+    """Stops on an item the game would refuse, as far as it can be told without the game's tables. part_keys: those "@" can name."""
+    def stop(reason):
+        raise PackError(f'{reason}: {json.dumps(item)[:200]}')
+    needed, others = ITEMS.get(item.get('type') if isinstance(item, dict) and isinstance(item.get('type'), str) else None, (None, None))
+    if needed is None:
+        stop('an item of a kind this tool does not know')
+    has = set(item) - {'key', 'type'}
+    if 'key' not in item or needed - has or has - needed - others:
+        stop('an item with missing or unknown fields')
+    # a part's fields and what it replaces are texts, a character's are not
+    other = NOT_TEXTS - {'fields', 'replace'} if item['type'] == 'part' else NOT_TEXTS
+    if any(not isinstance(value, str) for field, value in item.items() if field not in other):
+        stop('a field that has to be a text')
+    if item.get('place', 'new') not in ('replace', 'new'):
+        stop('"place" is new or replace')
+    if item['type'] == 'file' and not game_path(item['path']):
+        raise PackError(f'{item["path"]!r} is not a path in the game\'s files')
+    if item['type'] == 'part':
+        kind = item['kind']
+        if kind not in PART_KINDS:
+            stop(f'"kind" is one of {", ".join(PART_KINDS)}')
+        if any(field in item and not is_part(item[field], (kind,)) for field in ('name', 'replace')):
+            stop(f'not the name of a {kind}')
+        if kind != 'face' and ('em' in item or 'mm' in item):
+            stop('only a face has em and mm')
+        if not re.fullmatch('[0-9A-Fa-f]{48}', item.get('fields', '0' * 48)):
+            stop('"fields" are 48 hex digits')
+        if item.get('place') == 'replace' and 'replace' not in item:
+            stop('it says nothing to "replace"')
+        if 'creation' in item:
+            creation = item['creation']
+            if kind not in ('hair', 'face'):
+                stop('only hair and faces can be listed in the creation screen yet')
+            if not isinstance(creation, dict) or set(creation) - {'like'} or not is_part(creation.get('like', f'{kind}_001a'), (kind,)):
+                stop('"creation" is {} or {"like": a part of the game}')
+    if item['type'] == 'texture' and not texture_name(item['file']):
+        stop('a texture is called tex1_....png')
+    if item['type'] == 'feature' and item['feature'] not in FEATURES:
+        stop(f'"feature" is one of {", ".join(FEATURES)}')
+    if item['type'] == 'look':
+        check_parts(item.get('parts', {}), part_keys, stop)
+        if not item.get('parts') and 'file' not in item:
+            stop('it changes nothing')
+    if item['type'] == 'rows':
+        for row in item['rows'] if isinstance(item['rows'], list) else [None]:
+            if not isinstance(row, dict) or set(row) != {'id', 'fields'} or not isinstance(row['fields'], list) \
+                    or not (type(row['id']) is int or is_id(row['id'], part_keys)):
+                stop('"rows" is [{"id": ..., "fields": [...]}]')
+            check_fields(row['fields'], part_keys, stop)
+    if item['type'] == 'character':
+        check_character(item, part_keys, stop)
+    if item['type'] == 'ex_fusion':
+        check_fusion(item, part_keys, stop)
+
+
 def validate(instructions, files):
     """Stops on anything the game would refuse. files: names in the zip."""
-    known = {'format', 'id', 'version', 'game', 'items', *TEXTS}
+    known = {'format', 'id', 'version', 'game', 'items', 'needs', *TEXTS}
     if instructions.get('format') != FORMAT:
         raise PackError(f'format {instructions.get("format")!r}, this tool knows {FORMAT}')
     if unknown := set(instructions) - known:
@@ -88,20 +296,84 @@ def validate(instructions, files):
         raise PackError(f'it is for version {instructions.get("game")!r} of the game, not {GAME}')
     if not isinstance(instructions.get('items'), list):
         raise PackError('mod.json has no items')
+    needs = instructions.get('needs', [])
+    for need in needs if isinstance(needs, list) else [None]:
+        if not isinstance(need, dict) or not {'id', 'name'} <= set(need) <= {'id', 'name', 'version', 'source'} \
+                or not all(isinstance(value, str) for value in need.values()):
+            raise PackError('"needs" is [{"id": "<the other mod\'s id>", "name": "...", "version": "1.0.0", "source": "..."}], '
+                            'without version and source if you like')
+        version_of(need.get('version', '1.0.0'))
     keys, paths = set(), set()
+    part_keys = Keys((str(item.get('key')) for item in instructions['items']
+                      if isinstance(item, dict) and item.get('type') in ('part', 'character')), {need['id'] for need in needs})
     for item in instructions['items']:
-        if not isinstance(item, dict) or set(item) != {'key', 'type', 'path', 'file', 'place'} \
-                or item['type'] != 'file' or item['place'] not in ('replace', 'new') \
-                or not all(isinstance(value, str) for value in item.values()):
-            raise PackError(f'an item of a kind this tool does not know: {json.dumps(item)[:200]}')
-        if not game_path(item['path']):
-            raise PackError(f'{item["path"]!r} is not a path in the game\'s files')
-        if item['file'] not in files:
-            raise PackError(f'{item["file"]} is not in the package')
-        if item['key'] in keys or item['path'].upper() in paths:
-            raise PackError(f'{item["key"]} ({item["path"]}) is in mod.json twice')
+        check_item(item, part_keys)
+        for file in item_files(item).values():
+            if file not in files:
+                raise PackError(f'{file} is not in the package')
+        if item['key'] in keys or item.get('path', '').upper() in paths:
+            raise PackError(f'{item["key"]} ({item.get("path", item["type"])}) is in mod.json twice')
         keys.add(item['key'])
-        paths.add(item['path'].upper())
+        if 'path' in item:
+            paths.add(item['path'].upper())
+
+
+def describe(item):
+    """An item in a few words."""
+    if item['type'] == 'file':
+        return f'{item["place"]:8}{item["path"]}'
+    if item['type'] == 'part':
+        instead = f', can replace {item["replace"]}' if 'replace' in item else ''
+        return f'part    {item["key"]}: a {item["kind"]}{instead}{", in the creation screen" if "creation" in item else ""}'
+    if item['type'] == 'look':
+        return f'look    {item["character"]}'
+    if item['type'] == 'character':
+        return f'person  {item["key"]}: {item.get("name", "")}{" for" if "name" in item else "changes to"} {number_text(item["replace"])}' \
+            if 'replace' in item else f'person  {item["key"]}: {item["name"]}, like {number_text(item["like"])}'
+    if item['type'] == 'ex_fusion':
+        return f'fusion  {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} become {number_text(item["result"])}'
+    if item['type'] == 'avatar':
+        return f'avatar  {item["key"]}: {item["name"]}'
+    if item['type'] == 'texture':
+        return f'texture {texture_name(item["file"])}'
+    if item['type'] == 'feature':
+        return f'needs   {item["feature"]}'
+    return f'rows    {len(item["rows"])} of {item["table"]}'
+
+
+def number_text(value):
+    """An id the same way however the package writes it."""
+    if isinstance(value, str) and not value.startswith('0x'):
+        return value
+    return f'{int(value, 16) if isinstance(value, str) else value:#x}'
+
+
+def claims(item, place=None):
+    """What an item changes that another mod could change too. place: the player's choice for a part."""
+    if item['type'] == 'file':
+        return [item['path'].upper()]
+    if item['type'] == 'part':
+        return [item['replace']] if 'replace' in item and (place or item.get('place', 'new')) == 'replace' else []
+    if item['type'] == 'look':
+        return [f'the look {item["character"]}']
+    if item['type'] == 'texture':
+        return [f'the texture {texture_name(item["file"])}']
+    if item['type'] in ('avatar', 'feature'):
+        return []
+    if item['type'] == 'ex_fusion':
+        pair = sorted((number_text(item['first']), number_text(item['second'])))
+        return [] if any(name.startswith('@') for name in pair) else [f'the EX fusion of {pair[0]} and {pair[1]}']
+    if item['type'] == 'character':
+        if 'replace' not in item:
+            return []
+        who = number_text(item['replace'])
+        return [f'the {field.replace("_", " ")} of character {who}' for field in ('name', 'description', 'icon', 'look') if field in item] \
+            + [field_claim(BASE_TABLE, who, field) for field in item.get('fields', [])]
+    return [field_claim(item['table'], row['id'], field) for row in item['rows'] for field in row['fields']]
+
+
+def field_claim(table, row, field):
+    return f'{table}, row {number_text(row)}, field {field["at"]:#x}'
 
 
 class Package:
@@ -120,8 +392,13 @@ class Package:
                 validate(self.instructions, sizes)
                 self.crcs = {entry.filename: entry.CRC for entry in archive.infolist()}
                 for item in self.instructions['items']:
-                    if sizes[item['file']] > MAX_FILE:
-                        raise PackError(f'{item["file"]} is too large')
+                    for field, file in item_files(item).items():
+                        if sizes[file] > MAX_FILE:
+                            raise PackError(f'{file} is too large')
+                        if (item['type'] == 'look' or field == 'look.file') and sizes[file] != LOOK_SIZE:
+                            raise PackError(f'{file} is not a look, it has {sizes[file]} bytes')
+                        if item['type'] == 'avatar' and sizes[file] != AVATAR_SIZE:
+                            raise PackError(f'{file} is not an avatar, it has {sizes[file]} bytes instead of {AVATAR_SIZE}')
         except (zipfile.BadZipFile, ValueError, OSError, NotImplementedError) as error:
             raise PackError(f'{self.path}: {error}') from error
         except PackError as error:
@@ -137,13 +414,14 @@ class Package:
             if bad := archive.testzip():
                 raise PackError(f'{self.path}: {bad} is damaged')
 
-    def read(self, item):
+    def read(self, item, field='file'):
         with zipfile.ZipFile(self.path) as archive:
-            return archive.read(item['file'])
+            return archive.read(item_files(item)[field])
 
     def content(self):
         """What makes two packages the same: the instructions and what is in the files."""
-        listed = [(item['key'], item['path'].upper(), item['place'], self.crcs[item['file']]) for item in self.items]
+        listed = [json.dumps(item | {field: self.crcs[file] for field, file in item_files(item).items()}, sort_keys=True)
+                  for item in self.items]
         return sorted(listed), {name: self.instructions.get(name, '') for name in TEXTS}
 
 
@@ -216,11 +494,12 @@ def new(options):
     if options.from_package:
         earlier = Package(options.from_package)
         for item in earlier.items:
-            if not game_path(item['file']):
-                raise PackError(f'{item["file"]}: not a plain path')
-            target = folder / item['file']
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(earlier.read(item))
+            for field, file in item_files(item).items():
+                if not game_path(file):
+                    raise PackError(f'{file}: not a plain path')
+                target = folder / file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(earlier.read(item, field))
     folder.mkdir(parents=True, exist_ok=True)
     save_project(folder, project)
     print(f'{folder}: {project["name"]}, id {project["id"]}, {len(project["items"])} files')
@@ -299,6 +578,93 @@ def key_for(path, taken):
     return key
 
 
+def named(values, what):
+    """{name: file} from the options --part and --look"""
+    found = {}
+    for value in values or []:
+        name, equals, file = value.partition('=')
+        if not equals or not name or not file or name in found:
+            raise PackError(f'--{what} {value!r}: expected --{what} <name>=<file>, each name once')
+        found[name] = file.replace('\\', '/')
+    return found
+
+
+def part_rows(source):
+    """{part id: its fields in hex} in the part tables of a root.jarc, or of the only one in a zip."""
+    if source.suffix.lower() == '.zip':
+        with zipfile.ZipFile(source) as archive:
+            inside_it = [name for name in archive.namelist() if PurePosixPath(name).name.lower() == 'root.jarc']
+            if len(inside_it) != 1:
+                raise PackError(f'{source} has {len(inside_it)} files root.jarc, not one: unpack the right one')
+            root = archive.read(inside_it[0])
+    else:
+        root = source.read_bytes()
+    rows = {}
+    for kind in PART_KINDS:
+        try:
+            table = jarc_pack.read_path(root, f'chara/param/part_{kind}.bin')
+        except (jarc_pack.JarcError, ValueError, IndexError) as error:
+            raise PackError(f'{source}: {error}') from error
+        for at in range(0, len(table) - PART_ROW + 1, PART_ROW):
+            rows[int.from_bytes(table[at:at + 4], 'little')] = table[at + 4:at + PART_ROW].hex()
+    return rows
+
+
+def character_items(files, options, old_items):
+    """(items, {name in the project: file}, files used) for --part and --look. files: {path in the download: file}"""
+    def only(wanted):
+        found = [file for path, file in files.items() if path.upper() == wanted.upper() or path.upper().endswith('/' + wanted.upper())]
+        if len(found) != 1:
+            raise PackError(f'the download has {len(found)} files {wanted}, not one')
+        return found[0]
+    items, sources, notes = [], {}, []
+    rows = part_rows(options.tables) if options.tables else None
+    old_parts = {item.get('name'): item for item in old_items if item['type'] == 'part'}
+    old_looks = {item['character']: item for item in old_items if item['type'] == 'look'}
+    keys = {}
+    for name, wanted in named(options.part, 'part').items():
+        kind = name.split('_')[0]
+        if not is_part(name, PART_KINDS):
+            raise PackError(f'--part {name}: not the name of a part, such as hair_424a or body_25_a0_m_c_0')
+        file = only(wanted)
+        old = old_parts.get(name, {})
+        # the author's other choices (replace, creation, place) stay as they were
+        item = {'key': name, 'type': 'part', 'kind': kind} | {field: value for field, value in old.items() if field not in ('file', 'em', 'mm')}
+        item['name'] = name
+        for field, ending in FACE_FILES.items() if kind == 'face' else [('file', '')]:
+            source = file.with_stem(file.stem + ending)
+            if source in files.values():
+                item[field] = f'parts/{name}{ending}{file.suffix.lower()}'
+                sources[item[field]] = source
+        fields = rows.get(part_id.number(name)) if rows else None
+        if rows and not fields:
+            notes.append(f'{name} is not in {options.tables.name}, it gets the usual row')
+        if fields and fields != USUAL_FIELDS[kind]:
+            item['fields'] = fields
+        keys[part_id.number(name)] = item['key']
+        items.append(item)
+    used_parts = set()
+    for character, wanted in named(options.look, 'look').items():
+        file = only(wanted)
+        look = file.read_bytes()
+        if len(look) != LOOK_SIZE:
+            raise PackError(f'{wanted} is not a look, it has {len(look)} bytes')
+        item = {'key': old_looks.get(character, {}).get('key', f'look_{character}'), 'type': 'look', 'character': character,
+                'file': f'looks/{character}.bin', 'parts': {}}
+        sources[item['file']] = file
+        for index, kind in enumerate(LOOK_PARTS):
+            part = int.from_bytes(look[LOOK_PARTS_AT + index * 4:][:4], 'little')
+            if part in keys:
+                item['parts'][kind] = '@' + keys[part]
+                used_parts.add(part)
+            elif part_id.valid(part) and not part_id.wildcard(part):
+                notes.append(f'the look {character} has the {kind} {part_id.name(part)}, which is not in the package: it must be one of the game\'s')
+        items.append(item)
+    if options.look:
+        notes += [f'no look uses {part_id.name(part)}' for part in keys if part not in used_parts]
+    return items, sources, notes
+
+
 def convert(options):
     folder = options.project
     if not options.download.exists():
@@ -313,7 +679,10 @@ def convert(options):
         if download.is_file():
             unpack(download, Path(temporary))
             download = Path(temporary)
-        placed, rest = choose(gather(download), options.variant)
+        files = gather(download)
+        made, sources, notes = character_items(files, options, project['items'])
+        files = {path: file for path, file in files.items() if file not in sources.values()}
+        placed, rest = choose(files, options.variant) if files else ({}, {})
         result, left_out = {}, []
         for path, file in placed.items():
             if path.upper() in game:
@@ -334,22 +703,33 @@ def convert(options):
                                                'outside the mod\'s DOF folder' if placed else 'not a file of the game'))
             else:
                 result[places[0]] = (file, 'replace')
-        if not result:
+        if not result and not made:
             raise PackError('nothing in the download is a file of the game:\n  ' + '\n  '.join(left_out[:20]))
 
         # an item keeps its key as long as its path stays
-        old_keys = {item['path'].upper(): item['key'] for item in project['items']}
-        items, taken = [], {old_keys[path.upper()] for path in result if path.upper() in old_keys}
+        old_keys = {item['path'].upper(): item['key'] for item in project['items'] if item['type'] == 'file'}
+        items, taken = [], {old_keys[path.upper()] for path in result if path.upper() in old_keys} | {item['key'] for item in made}
         for path in sorted(result):
             key = old_keys.get(path.upper())
             if key is None:
                 key = key_for(path, taken)
                 taken.add(key)
             items.append({'key': key, 'type': 'file', 'path': path, 'file': f'files/{path}', 'place': result[path][1]})
+        items += made
+        # these are written by hand, no download has them
+        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion')]
+        if inside_files := [file for item in by_hand for file in item_files(item).values() if file.startswith('files/')]:
+            raise PackError(f'{inside_files[0]} is a file of a character, and "files" is replaced: keep it in another folder')
+        if same := {item['key'] for item in by_hand} & {item['key'] for item in items}:
+            raise PackError(f'two items would have the key {min(same)}')
+        items += by_hand
+        for item in made:
+            for field, file in item_files(item).items():
+                item[field] = f'files/{file}'
         fresh = folder / 'files.new'
         if fresh.exists():
             shutil.rmtree(fresh)        # ours, left by a run that was stopped
-        for path, (file, _) in result.items():
+        for path, file in [(path, file) for path, (file, _) in result.items()] + list(sources.items()):
             target = fresh / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
@@ -363,7 +743,9 @@ def convert(options):
     save_project(folder, project)
     print(f'{folder}: {project["name"]} {project["version"]}, id {project["id"]}')
     for item in items:
-        print(f'  {item["place"]:8}{item["path"]}')
+        print(f'  {describe(item)}')
+    for note in notes:
+        print(f'note: {note}')
     if left_out:
         print('left out:\n  ' + '\n  '.join(left_out))
 
@@ -394,27 +776,30 @@ def write_package(project, read, path):
             entry.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(entry, data)
         add('mod.json', json.dumps(project, indent=2, ensure_ascii=False) + '\n')
-        for item in project['items']:
-            add(item['file'], read(item))
+        for file in dict.fromkeys(file for item in project['items'] for file in item_files(item).values()):
+            add(file, read(file))
 
 
 def pack(options):
     folder, out = options.project, options.out
     project = load_project(folder)
     for item in project.get('items', []):
-        if isinstance(item, dict) and isinstance(item.get('file'), str) and not game_path(item['file']):
-            raise PackError(f'{item["file"]!r}: must be a plain path in the project')
+        for file in item_files(item).values() if isinstance(item, dict) else []:
+            if isinstance(file, str) and not game_path(file):
+                raise PackError(f'{file!r}: must be a plain path in the project')
     present = {path for path, file in gather(folder).items() if file.stat().st_size <= MAX_FILE}
     validate(project, present)
     if not project['items']:
         raise PackError('the project has no items')
     game = game_files()
     for item in project['items']:
+        if item['type'] != 'file':
+            continue
         if item['place'] == 'replace' and item['path'].upper() not in game:
             raise PackError(f'{item["path"]} is not a file of the game: "place" must be "new", or the path is wrong')
         if item['place'] == 'new' and item['path'].upper() in game:
             raise PackError(f'{item["path"]} is a file of the game: "place" must be "replace"')
-    listed = {item['file'] for item in project['items']}
+    listed = {file for item in project['items'] for file in item_files(item).values()}
     for path in sorted(present - listed):
         if path.startswith('files/'):
             print(f'warning: {path} is in no item, it is not packed')
@@ -425,7 +810,7 @@ def pack(options):
         raise PackError(f'{target} exists and is not a package of this mod')
     temporary = target.with_suffix('.tmp')
     try:
-        write_package(project, lambda item: (folder / item['file']).read_bytes(), temporary)
+        write_package(project, lambda file: (folder / file).read_bytes(), temporary)
         made = Package(temporary)
         for other in earlier:
             if other.version == made.version and other.content() != made.content():
@@ -438,7 +823,7 @@ def pack(options):
     finally:
         temporary.unlink(missing_ok=True)
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
-    print(f'{target}: {made.title}, {len(made.items)} files, {target.stat().st_size} bytes\n  id {made.id}\n  SHA-256 {digest}')
+    print(f'{target}: {made.title}, {len(made.items)} items, {target.stat().st_size} bytes\n  id {made.id}\n  SHA-256 {digest}')
 
 
 def check(options):
@@ -446,7 +831,7 @@ def check(options):
     package.check_contents()
     print(f'{package.title}, id {package.id}, for game {package.instructions["game"]}')
     for item in package.items:
-        print(f'  {item["place"]:8}{item["path"]}')
+        print(f'  {describe(item)}')
 
 
 # ---- a data folder's mods ----------------------------------------------------------------------------------------------
@@ -459,6 +844,7 @@ class Library:
             raise PackError(f'{data} is not a folder')
         self.folder = data / 'mods'
         self.order_file = self.folder / 'mods.json'
+        self.slots_file = data / SLOTS
         self.versions = {}
         for package in packages_in(self.folder):
             self.versions.setdefault(package.id, []).append(package)
@@ -476,13 +862,32 @@ class Library:
             order = json.loads(self.order_file.read_text(encoding='utf-8-sig'))
             if order['format'] != FORMAT:
                 raise PackError(f'{self.order_file} has format {order["format"]}, this tool knows {FORMAT}')
-            return [{'id': str(entry['id']), 'enabled': bool(entry.get('enabled', True))} for entry in order['mods']]
+            entries = []
+            for entry in order['mods']:
+                entries.append({'id': str(entry['id']), 'enabled': bool(entry.get('enabled', True))})
+                if place := entry.get('place'):
+                    if not set(place.values()) <= {'new', 'replace'}:
+                        raise PackError(f'{self.order_file}: "place" of {entry["id"]} is not new or replace')
+                    entries[-1]['place'] = dict(place)
+            return entries
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise PackError(f'{self.order_file} can\'t be read ({error}): correct or delete it') from error
 
     def save(self):
         self.folder.mkdir(exist_ok=True)
         write_text(self.order_file, json.dumps({'format': FORMAT, 'mods': self.entries}, indent=2) + '\n')
+
+    def slots(self):
+        """{(mod id, item's key): what the game has given it}: the name of a part, or a text about a character or a fusion"""
+        if not self.slots_file.is_file():
+            return {}
+        try:
+            slots = json.loads(self.slots_file.read_text(encoding='utf-8-sig'))
+            return {(slot['mod'], slot['key']): slot['part'] for slot in slots['parts']} \
+                | {(slot['mod'], slot['key']): f'character {slot["id"]}, No. {character_number(slot["id"])}' for slot in slots.get('characters', [])} \
+                | {(slot['mod'], slot['key']): f'EX fusion {place} after the game\'s' for place, slot in enumerate(slots.get('fusions', []), 1)}
+        except (ValueError, KeyError, TypeError) as error:
+            raise PackError(f'{self.slots_file} can\'t be read ({error}); don\'t delete it, saves need its numbers') from error
 
     def find(self, text):
         """The place in the order of the mod with this name or start of id."""
@@ -497,18 +902,30 @@ class Library:
         if not shown:
             print(f'no mods in {self.folder}')
             return
-        winners, conflicts = {}, []
+        winners, conflicts, slots = {}, [], self.slots()
         for number, entry in enumerate(shown, 1):
             package = self.packages[entry['id']]
-            print(f'{number:3} {"on " if entry["enabled"] else "off"} {package.title:40} {package.id[:8]}  {len(package.items)} files  {package.path.name}')
+            print(f'{number:3} {"on " if entry["enabled"] else "off"} {package.title:40} {package.id[:8]}  {len(package.items)} items  {package.path.name}')
             for other in self.versions[entry['id']]:
                 if other is not package:
                     print(f'        not used, the same mod: {other.path.name}')
+            places = entry.get('place', {})
+            for item in package.items:
+                if item['type'] == 'part':
+                    replaces = 'replace' in item and places.get(item['key'], item.get('place', 'new')) == 'replace'
+                    number = f'replaces {item["replace"]}' if replaces else slots.get((package.id, item['key']), 'a new part, numbered at the next start')
+                    print(f'        {item["key"]}: {number}')
+                elif item['type'] == 'character' and 'like' in item:
+                    given = slots.get((package.id, item['key']), 'a new character, numbered at the next start')
+                    print(f'        {item["key"]}: {given if item.get("listed", True) else given.split(",")[0] + ", not in the list"}')
+                elif (package.id, item['key']) in slots:
+                    print(f'        {item["key"]}: {slots[package.id, item["key"]]}')
             if entry['enabled']:
                 for item in package.items:
-                    if before := winners.get(item['path'].upper()):
-                        conflicts.append((item['path'], before.title, package.title))
-                    winners[item['path'].upper()] = package
+                    for claim in claims(item, places.get(item['key'])):
+                        if (before := winners.get(claim)) and before is not package:
+                            conflicts.append((item.get('path', claim), before.title, package.title))
+                        winners[claim] = package
         for path, loser, winner in conflicts:
             print(f'conflict: {path} is in {loser} and {winner}, {winner} wins')
 
@@ -553,6 +970,11 @@ def change_order(options):
         print(f'removed {package.title}')
     elif options.command in ('enable', 'disable'):
         entry['enabled'] = options.command == 'enable'
+    elif options.command == 'place':
+        item = next((item for item in package.items if item['key'] == options.key and item['type'] == 'part'), None)
+        if not item or 'replace' not in item:
+            raise PackError(f'{package.title} has no part {options.key} that can also replace one')
+        entry.setdefault('place', {})[options.key] = options.where
     else:
         # past the neighbour that is there, entries of mods that are gone don't count
         present = [place for place, other in enumerate(library.entries) if other['id'] in library.packages]
@@ -587,6 +1009,9 @@ def main():
         made.add_argument('--from', dest='from_package', type=Path)
     making[1].add_argument('--variant')
     making[1].add_argument('--allow-new', action='store_true')
+    making[1].add_argument('--part', action='append')
+    making[1].add_argument('--look', action='append')
+    making[1].add_argument('--tables', type=Path)
     command('pack', pack, ('project', Path), ('out', Path))
     command('check', check, ('package', Path))
     command('install', install, ('data', Path), ('package', Path)).add_argument('--older', action='store_true')
@@ -594,6 +1019,8 @@ def main():
     for name in ('remove', 'enable', 'disable'):
         command(name, change_order, ('data', Path), ('mod', str))
     command('move', change_order, ('data', Path), ('mod', str)).add_argument('where', choices=('up', 'down', 'top', 'bottom'))
+    choice = command('place', change_order, ('data', Path), ('mod', str), ('key', str))
+    choice.add_argument('where', choices=('new', 'replace'))
     options = parser.parse_args()
     options.action(options)
 

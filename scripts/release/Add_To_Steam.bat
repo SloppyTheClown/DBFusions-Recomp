@@ -1,17 +1,19 @@
 @echo off
-rem Adds or updates two non-Steam shortcuts, so the controller works through Steam Input:
-rem   Dragon Ball Fusions                  with our decompiled functions
-rem   Dragon Ball Fusions (Original Code)  the game's own code only
+rem Adds or updates a non-Steam shortcut to Dragon Ball Fusions, so the controller works through Steam Input.
 rem
-rem   Add_To_Steam.bat          add the shortcuts, or update those already there
-rem   Add_To_Steam.bat remove   take them out of Steam again
+rem   Add_To_Steam.bat          add the shortcut, or update the one already there
+rem   Add_To_Steam.bat remove   take it out of Steam again
+rem
+rem The second shortcut that older releases made, "(Original Code)", is taken out either way.
 rem
 rem Steam rewrites shortcuts.vdf when it exits, so it is closed while the file
 rem is changed and started again afterwards (asks first). The PowerShell below
 rem does the work. It does not touch saves, the game files, or other shortcuts.
-rem Same script as Castlevania HoD's, except that the shortcuts start the game
+rem Same script as Castlevania HoD's, except that the shortcut starts the game
 rem itself, not a .bat: Steam Input ignored a game started through one (Azahar
-rem test, 2026-11-24). Run it again after moving this folder or Documents.
+rem test, 2026-11-24). Run it again after moving the game's folder or Documents.
+rem It lives in the release's tools\ folder: the game is in the folder above,
+rem its .3ds in roms\. A documents\ folder beside the game (portable) holds the saves.
 rem The library art is downloaded from SteamGridDB each time, none of it comes with
 rem the game. To use your own pictures, see GameArt below.
 setlocal
@@ -26,20 +28,23 @@ exit /b %RC%
 $ErrorActionPreference = 'Stop'
 $remove = $env:DBF_ARG -ieq 'remove'
 $here = Split-Path -Parent $env:DBF_SELF
-$gameDir = Join-Path $here 'game'
-$rom = Join-Path $gameDir 'Dragon Ball Fusions (USA) (Decrypted).3ds'
+# the release: the game at the top, this script in tools\. The program finds the .3ds in roms\ by itself
+$gameDir = Split-Path -Parent $here
 $ownArtDir = Join-Path $here 'steam_art'
 $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('dbf_art_' + [Guid]::NewGuid().ToString('N'))
 $games = @(
-    @{ Name = 'Dragon Ball Fusions'; Exe = (Join-Path $gameDir 'DragonBallFusions.exe') },
-    @{ Name = 'Dragon Ball Fusions (Original Code)'; Exe = (Join-Path $gameDir 'DragonBallFusions_Original.exe') }
+    @{ Name = 'Dragon Ball Fusions'; Exe = (Join-Path $gameDir 'DragonBallFusions.exe') }
+)
+# shortcuts of older releases, whose program is gone: always taken out
+$oldGames = @(
+    @{ Name = 'Dragon Ball Fusions (Original Code)'; Exe = (Join-Path $here 'DragonBallFusions_Original.exe') }
 )
 
 function DropTemp { if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force } }
 function Fail($msg) { Write-Host $msg -ForegroundColor Red; DropTemp; exit 1 }
 
 if (-not $remove) {
-    foreach ($needed in @($rom) + @($games | ForEach-Object { $_.Exe })) {
+    foreach ($needed in @($games | ForEach-Object { $_.Exe })) {
         if (-not (Test-Path -LiteralPath $needed)) { Fail "The game folder is incomplete, missing: $needed" }
     }
 }
@@ -190,19 +195,17 @@ function IsTarget($entry, $game) {
 # Not shipped with the game: downloaded from SteamGridDB on each run (no account or
 # key needed) and copied into Steam's grid folder of each account. File names there:
 # <id>p = 600x900 capsule, <id> = 920x430 header, <id>_hero = library banner,
-# <id>_logo = logo over the banner. <id>_icon is our own name, the shortcut points at it.
-# Page = the picture's page on www.steamgriddb.com, By = who made it. The Original Code
-# shortcut has its own capsule, so that the two can be told apart in the library.
+# <id>_logo = logo over the banner. <id>_icon is our own name, the shortcut points at it;
+# it is the program's own icon, icon.png beside this script.
+# Page = the picture's page on www.steamgriddb.com, By = who made it.
 
 $artSite = 'https://cdn2.steamgriddb.com/'
 if ($env:DBF_ART_SITE) { $artSite = $env:DBF_ART_SITE }   # for tests
 $artFiles = @(
     @{ File = 'capsule_600x900.png';          Url = 'grid/188001cc2188fd200c43e2ccc15619b9.png'; Page = 'grid/80802';  By = 'The_Maxious' },
-    @{ File = 'original_capsule_600x900.png'; Url = 'grid/53312f0e9265e415a895fa554ca0bea0.png'; Page = 'grid/812738'; By = 'PAfro' },
     @{ File = 'header_920x430.png';           Url = 'grid/cc2de98ed0d4bd0e0a0d9aac3d9cbb5a.png'; Page = 'grid/80803';  By = 'The_Maxious' },
     @{ File = 'hero.png';                     Url = 'hero/9103c8c82514f39d8360c7430c4ee557.png'; Page = 'hero/10002';  By = 'The_Maxious' },
-    @{ File = 'logo.png';                     Url = 'logo/7c1bbdaebec5e20e91db1fe61221228f.png'; Page = 'logo/12575';  By = 'The_Maxious' },
-    @{ File = 'icon.png';                     Url = 'icon/650a74238ce7ad616bc98d0546ea5ae8.png'; Page = 'icon/102727'; By = 'RazzyAurealis' }
+    @{ File = 'logo.png';                     Url = 'logo/7c1bbdaebec5e20e91db1fe61221228f.png'; Page = 'logo/12575';  By = 'The_Maxious' }
 )
 $artKinds = @(
     @{ Suffix = 'p';     File = 'capsule_600x900.png' },
@@ -255,28 +258,32 @@ function GetArt {
         }
     }
     if ($makers) { Write-Host "  Art by $($makers -join ', ') (steamgriddb.com/game/5258549)" }
-    else { Write-Host '  No art downloaded. The shortcuts work without it; run this again later to add it.' }
+    else { Write-Host '  No art downloaded. The shortcut works without it; run this again later to add it.' }
 }
 
 # Your own pictures win: put files with the names above in steam_art\ beside this script.
-function GameArt($game) {
+function GameArt {
     $found = @{}
     foreach ($kind in $artKinds) {
-        $names = @($kind.File)
-        if ($game.Name -like '*Original*') { $names = @("original_$($kind.File)", $kind.File) }
-        foreach ($name in $names) {
-            $f = @($ownArtDir, $tempDir) | ForEach-Object { Join-Path $_ $name } |
-                Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-            if ($f) { $found[$kind.Suffix] = $f; break }
-        }
+        $f = @($ownArtDir, $tempDir, $here) | ForEach-Object { Join-Path $_ $kind.File } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($f) { $found[$kind.Suffix] = $f }
     }
     return $found
 }
 
 if (-not $remove) {
-    $docs = [Environment]::GetFolderPath('MyDocuments')
-    if (-not $docs) { Fail 'Could not find the Documents folder.' }
-    $launchOptions = '--data "' + (Join-Path $docs 'DbFusions') + '" "' + $rom + '"'
+    # the game's own choice when started w/o --data (zakuro release.rs): documents\ beside it when there is one
+    # (portable), else Documents\DbFusions. Given here anyway: the mod loader finds the shortcut by it
+    $portable = Join-Path $gameDir 'documents'
+    if (Test-Path -LiteralPath $portable -PathType Container) {
+        $dataDir = $portable
+    } else {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        if (-not $docs) { Fail 'Could not find the Documents folder.' }
+        $dataDir = Join-Path $docs 'DbFusions'
+    }
+    $launchOptions = '--data "' + $dataDir + '"'
     $startDir = $gameDir + '\'
     GetArt
 }
@@ -288,7 +295,8 @@ $running = @(Get-Process steam -ErrorAction SilentlyContinue | Where-Object {
     -not $_.Path -or ([IO.Path]::GetFullPath($_.Path) -ieq $steamExe) })
 if ($running) {
     Write-Host 'Steam has to be closed while its shortcuts are changed. It is started again afterwards.'
-    $answer = Read-Host 'Close Steam now? [Y/N]'
+    # the game's own "Add to Steam" button has asked already (runtime/setup_screen.rs)
+    $answer = if ($env:DBF_CLOSE_STEAM -eq '1') { 'Y' } else { Read-Host 'Close Steam now? [Y/N]' }
     if ($answer -notmatch '^\s*[Yy]') { Fail 'Nothing was changed.' }
     Start-Process -FilePath $steamExe -ArgumentList '-shutdown'
     $deadline = (Get-Date).AddSeconds(60)
@@ -320,6 +328,16 @@ foreach ($u in $users) {
         }
         $list = $shortcuts.V
         $done = @()
+
+        foreach ($game in $oldGames) {
+            foreach ($e in @($list)) {
+                if ($e.T -ne 0 -or -not (IsTarget $e.V $game)) { continue }
+                $uid = EntryUid $e.V
+                if ($uid -and (Test-Path -LiteralPath $grid)) { ClearArt $grid $uid }
+                $done += "removed $((Field $e.V 'appname').V)"
+                $list.Remove($e)
+            }
+        }
 
         foreach ($game in $games) {
             $shortcutName = $game.Name
@@ -389,7 +407,7 @@ foreach ($u in $users) {
                 }
 
                 $newUid = [uint32]([long]$shortcutId -band 4294967295)
-                $art = GameArt $game
+                $art = GameArt
                 if ($art.Count -and -not (Test-Path -LiteralPath $grid)) { New-Item -ItemType Directory -Path $grid | Out-Null }
                 foreach ($kind in $artKinds) {
                     $suffix = $kind.Suffix
@@ -431,7 +449,7 @@ DropTemp
 if ($restart) { Start-Process -FilePath $steamExe }
 if ($failed) { exit 1 }
 if (-not $remove) {
-    Write-Host 'Done. Both shortcuts are in Steam.'
+    Write-Host 'Done. The shortcut is in Steam.'
     if (-not $restart) { Write-Host 'Start Steam to see it.' }
 }
 exit 0

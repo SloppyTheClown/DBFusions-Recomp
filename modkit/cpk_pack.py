@@ -76,15 +76,19 @@ def add_rows(table, paths):
     rows = {name: table[rows_at + i * row_size:rows_at + (i + 1) * row_size] for i, name in enumerate(names)}
     strings = bytearray(table[strings_at:data_at])
     taken = {sort_key(name) for name in names}
+    folders = {}        # where each folder's text is
+    for name in names:
+        folders.setdefault(name.rpartition('/')[0], struct.unpack_from('>I', rows[name], cells['DirName'][0])[0])
     for path in paths:
         if sort_key(path) in taken:
             raise CpkError(f'already in the CPK: {path}')
         taken.add(sort_key(path))
         folder, _, name = path.rpartition('/')
-        neighbour = next((n for n in names if n.rpartition('/')[0] == folder), None)
-        if neighbour is None:
-            raise CpkError(f'no folder {folder} in the CPK')      # its DirName is taken from a neighbour
-        row = bytearray(rows[neighbour])
+        row = bytearray(rows[names[0]])
+        if folder not in folders:
+            folders[folder] = len(strings)
+            strings += folder.encode() + b'\0'
+        struct.pack_into('>I', row, cells['DirName'][0], folders[folder])
         struct.pack_into('>I', row, cells['FileName'][0], len(strings))
         strings += name.encode() + b'\0'
         rows[path] = bytes(row)
@@ -120,7 +124,7 @@ def replace(source, replacements, additions=None):
     base = min(toc_at, header['ContentOffset'])      # what FileOffset counts from (same rule as cpk.py)
     if additions:
         content_at = header['ContentOffset']
-        if header.get('EtocOffset') or header.get('ItocOffset') or content_at < toc_at:
+        if header.get('ItocOffset') or content_at < toc_at:
             raise CpkError('files can only be added to a CPK with nothing but a TOC before its content')
         toc_table = add_rows(toc_table, additions)
         chunk = bytearray(image[toc_at:toc_at + CHUNK_HEADER]) + toc_table
@@ -129,6 +133,11 @@ def replace(source, replacements, additions=None):
         moved = max(0, toc_at + len(chunk) - content_at)
         image[toc_at:content_at] = chunk.ljust(content_at + moved - toc_at, b'\0')
         header_layout = cell_positions(header_table)
+        if header.get('EtocOffset'):
+            # DOF.cpk's table of the files' dates goes by row number; the game never reads it, its bytes stay unused
+            for column in ('EtocOffset', 'EtocSize'):
+                set_cell(image, CHUNK_HEADER, header_layout, 0, column, 0)
+            header['EtocOffset'] = 0
         for column, value in (('ContentOffset', content_at + moved), ('TocSize', CHUNK_HEADER + len(toc_table)),
                               ('Files', header['Files'] + len(additions))):
             set_cell(image, CHUNK_HEADER, header_layout, 0, column, value)

@@ -19,7 +19,7 @@ The decomp itself stays at 0x440.
 * in `savedata/character.jprm` the field with id `622B6251` must grow from 0x4400 bytes to limit * 0x10, and the fields
   after it and the file size move along;
 * the special entries' icons, `ui/picture/char_icon_0440.jtex` and up, are needed again under their new numbers;
-* existing saves do not fit the new layout: start with a new save.
+* the port converts saves by itself (`docs/saves.md`), so an existing save works. Outside the port it does not fit the new layout.
 
 0x800 is the only raised value in use. A limit that does not fit the instructions (0x1000 and 0x801, for example) is refused.
 

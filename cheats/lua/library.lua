@@ -11,6 +11,9 @@
 --   mem.mapped (address, size)
 --   game.call(address, ...)   calls a function of the game with up to 4 numbers, gives back what it returns
 --   game.wait("reason")       ends the cheat for this frame, it's tried again in the next. Reading where nothing is does the same
+--   game.version              which game this is: "2.2.0" the American one with its update, "1.0.0" without it, "eu-" and "jp-" before
+--                             it for the European and the Japanese one. The addresses in the scripts are the American v2.2.0's,
+--                             the port puts those of the game that runs in their place, 0 for what it doesn't have
 --   pad.bits()                the buttons held, pad.held below is easier
 --   print(...)                writes to the log
 -- and Lua's own string, table, math and utf8.
@@ -30,6 +33,11 @@ local FUNCTION = {
   record_of_index = 0x5904F0,  -- (characters, index) -> its parameters, they start with its id
   look_of_id      = 0x58D1F0,  -- (looks, crc) -> its look
 }
+
+-- in the character data: the table of every character, how many it has, and the main character's own line.
+-- The Japanese game without its update has all of them 4 bytes earlier (its 0x586F24 against the American 0x5904F0)
+local EARLIER = game.version == "jp-1.0.0" and 4 or 0
+local CHARACTER_DATA = { table = 0x78 - EARLIER, count = 0x7C - EARLIER, hero = 0x350 - EARLIER }
 
 local NONE16, NONE32 = 0xFFFF, 0xFFFFFFFF
 
@@ -156,8 +164,8 @@ end
 function characters.all()
   local RECORD, NAME = 0x54, 0x4C
   local owned, size = data_of("owned")
-  local records = pointer(parameters() + 0x78, "the character data")
-  local last = math.min(size // 16, mem.read32(parameters() + 0x7C)) - 1
+  local records = pointer(parameters() + CHARACTER_DATA.table, "the character data")
+  local last = math.min(size // 16, mem.read32(parameters() + CHARACTER_DATA.count)) - 1
   local index = 1
   return function()
     while index < last do
@@ -202,7 +210,8 @@ local LOOK = { top = 0x0, bottom = 0x4, boots = 0x8, hair = 0xC, accessory = 0x1
 function hero.set_look(look, part, value)
   local address = hero.record() + look + LOOK[part]
   if part == "size" then
-    mem.write8(address, value)
+    -- only its 6 bits, the 2 above belong to the tail (read by the game's 0x42C860)
+    mem.write8(address, mem.read8(address) & 0xC0 | value & 0x3F)
   elseif part == "face" then
     mem.write16(address, value)
   else
@@ -225,8 +234,8 @@ function hero.set_move(slot, id)
 end
 
 -- in the main character's own line of the character data
-function hero.set_race(race) mem.write8(parameters() + 0x356, race) end
-function hero.set_gender(gender) mem.write8(parameters() + 0x358, gender) end
+function hero.set_race(race) mem.write8(parameters() + CHARACTER_DATA.hero + 6, race) end
+function hero.set_gender(gender) mem.write8(parameters() + CHARACTER_DATA.hero + 8, gender) end
 
 ---------------------------------------------------------------------------------------------------- models
 looks = {}
@@ -292,4 +301,174 @@ end
 function battle.set_ultra_gauge(players, value)
   local gauge = pointer(GLOBAL.ultra_gauge, "a battle")
   mem.write16(gauge + (players and 4 or 8), value or mem.read16(gauge + 0x10))
+end
+
+---------------------------------------------------------------------------------------------------- joining
+-- Characters a mod lets join "automatically" arrive the way an update's reward does: on the title screen, the reward
+-- page and "... has become your ally!". The loader passes their ids to the port as FUSIONS_JOIN, the port calls
+-- joins.step with them (scripts.rs). It does what the start page's sequencer 0x403568 does for its own rewards
+-- once the title is shown and the update rewards were given.
+local TITLE = {
+  -- the title scene's menu: *(*(*0x6FD868 + 0x460) + 0xEC). Found in a memory dump of a v2.2.0 run (2026-12-20): 0x6FD868
+  -- points to an object with vtable 0x6DE3B0, its +0x460 to the scene (vtable 0x6DE980), its +0xEC to the menu
+  scenes         = 0x6FD868,
+  scene          = 0x460,
+  scene_menu     = 0xEC,
+  menu_vtable    = 0x6D8834,
+  depth          = 0x508,       -- pages open on the menu
+  entry_size     = 0x18,        -- entry i of the menu at i * 0x18
+  entry_page     = 0x448,       -- the page of an entry
+  entry_hash     = 0x44C,       -- its hash
+  start_hash     = 0xCCA336D1,  -- the start page, lowest, vtable 0x6DC6A8; the title screen itself
+  page_state     = 0x2C,        -- a byte, 2 = shown
+  SHOWN          = 2,
+  start_step     = 0x8C,        -- 0 = on to the title, 2 and 3 = notifications
+  reward_block   = 0x44F0,      -- argument of the reward page, 0x36B94C resets it
+  reward_count   = 0x48AC,      -- the reward list (start + 0x4894, 0x50 bytes): how many
+  reward_ids     = 0x48B0,      -- their ids, 4 bytes each
+  reward_levels  = 0x48D8,      -- their levels, a byte each, 0 = the character's own
+  MOST_REWARDS   = 10,          -- room in the list
+  reward_hash    = 0x18CBF136,  -- the reward page, vtable 0x6D95EC; its step 4 (0x39AC40) adds them with 0x423DC8
+  save_object    = 0x6FCDF4,    -- global: *it + 0x4988 = the save object
+  save_of_object = 0x4988,
+  given_first    = 0x3B48,      -- in the save object: the first and second block of update rewards were given
+  given_second   = 0x3B49,
+}
+FUNCTION.reset_reward = 0x36B94C  -- (reward block)
+FUNCTION.open_page    = 0x3F2A54  -- (page, hash of the new one, its argument, 1)
+
+joins = { given = {} }  -- given: ids handed out since the port started, never twice even if they don't count as met;
+                        -- hidden: the start page whose logo hide_title hid
+-- the start page, when the title screen is shown with nothing on it; nil otherwise
+local function title_start_page()
+  local scenes = mem.read32(TITLE.scenes)
+  if scenes == 0 or not mem.mapped(scenes, TITLE.scene + 4) then return nil end
+  local scene = mem.read32(scenes + TITLE.scene)
+  if scene == 0 or not mem.mapped(scene, TITLE.scene_menu + 4) then return nil end
+  local menu = mem.read32(scene + TITLE.scene_menu)
+  if menu == 0 or not mem.mapped(menu, TITLE.depth + 4) or mem.read32(menu) ~= TITLE.menu_vtable then return nil end
+  if mem.read32(menu + TITLE.depth) ~= 1 or mem.read32(menu + TITLE.entry_hash) ~= TITLE.start_hash then return nil end
+  local start = mem.read32(menu + TITLE.entry_page)
+  if start == 0 or mem.read8(start + TITLE.page_state) ~= TITLE.SHOWN or mem.read8(start + TITLE.start_step) ~= 0 then return nil end
+  local object = mem.read32(TITLE.save_object)
+  local save_object = object ~= 0 and mem.read32(object + TITLE.save_of_object) or 0
+  if save_object == 0 or mem.read8(save_object + TITLE.given_first) == 0 or mem.read8(save_object + TITLE.given_second) == 0 then
+    return nil
+  end
+  return start
+end
+
+-- Like the sequencer 0x403568 after each page it opens over the title (user's fourth loader test 2026-12-20: Tora showed
+-- behind the logo without it). The game hides the whole logo layout (its root, vtable +0x38 with 0), but then our reward
+-- page never shows and the flow stops (headless 2026-12-20; the same when hiding "Null_0", or its two effect models
+-- Model_info01_efc01(_red01) and "Null_kirakira"). So only the pictures and texts that draw the logo are hidden here: the
+-- picture children of "Null_0" (Picture_logo01 with its text, ring and _k01 layers), "Text_copyright", "Text_version",
+-- and "Picture_text_pic01" (PRESS BUTTON TO START) as the game does. Pane tree read headless 2026-12-20: first child link
+-- at +8, next sibling link at +0xC, both pointing 4 bytes into the child (0x541CF8 walks it the same way).
+-- "Model_title_logo01" is only the intro's 3D effect: hiding it, clearing its flags or scaling it changed nothing.
+-- start+0x8C = 2: when the start page is shown again (vtable 0x6DC6A8 +0x28 = 0x403CE8 runs the sequencer) it plays the
+-- title's intro again, shows Picture_text_pic01 and clears +0x8C. joins.step (show_title) then shows the hidden parts
+-- and restarts the intro on "Null_0" the way the sequencer does; without that restart the whole logo stood over the
+-- intro's burst (headless 2026-12-20, step every 15 frames).
+local LOGO = {
+  layout_hash  = 0x1ED91FCA,  -- 0x3F2F10(start, this) = the layout with the logo, copyright, version (literal 0x4038A0)
+  text_hash    = 0x895F72A4,  -- the layout with "Picture_text_pic01" (literal 0x4038A4)
+  text_name    = 0x4038F4,    -- the string "Picture_text_pic01" in code.bin
+  logo_name    = 0x4038A8,    -- the string "Null_0" in code.bin: the logo's pictures are its children
+  part_names   = { 0x4038B0, 0x4038C0 },  -- "Text_copyright", "Text_version" in code.bin
+  picture_vtable = 0x6DF4B4,  -- picture panes; the effect models are 0x6DF210, Null_kirakira 0x6DF0E0
+  first_child  = 0x8,         -- a pane's link to its first child (child = link - 4)
+  next_sibling = 0xC,         -- a child's link to the next one
+  visible      = 0x170,       -- a pane's flags, bit 0 = shown
+  set_visible  = 0x38,        -- vtable slot: (object, shown), 0x53BC50 for panes
+  HIDDEN_STEP  = 2,           -- start+0x8C as after the game's own first update rewards
+}
+FUNCTION.layout_of   = 0x3F2F10  -- (page, hash)
+FUNCTION.find_part   = 0x541CF8  -- (layout, name, -1)
+FUNCTION.play_anim   = 0x1257F4  -- (part, animation, 0): the sequencer's re-show calls it with 2 then 0 on Null_0
+
+local function set_visible(object, shown)
+  if object ~= 0 then game.call(mem.read32(mem.read32(object) + LOGO.set_visible), object, shown) end
+end
+
+local function logo_node(start)
+  return game.call(FUNCTION.find_part, game.call(FUNCTION.layout_of, start, LOGO.layout_hash), LOGO.logo_name, 0xFFFFFFFF)
+end
+
+-- the parts of the title that are shown now and draw the logo, copyright and version
+local function logo_parts(start)
+  local layout = game.call(FUNCTION.layout_of, start, LOGO.layout_hash)
+  local parts = {}
+  local function add(part) if part ~= 0 and mem.read8(part + LOGO.visible) & 1 ~= 0 then parts[#parts + 1] = part end end
+  for _, name in ipairs(LOGO.part_names) do add(game.call(FUNCTION.find_part, layout, name, 0xFFFFFFFF)) end
+  local logo = logo_node(start)
+  local link = logo ~= 0 and mem.read32(logo + LOGO.first_child) or 0
+  while link ~= 0 and #parts < 32 do
+    local child = link - 4
+    if mem.read32(child) == LOGO.picture_vtable then add(child) end
+    link = mem.read32(child + LOGO.next_sibling)
+  end
+  return parts
+end
+
+local function hide_title(start)
+  if mem.read8(start + TITLE.start_step) ~= 0 then return end
+  joins.hidden_parts = logo_parts(start)
+  for _, part in ipairs(joins.hidden_parts) do set_visible(part, 0) end
+  set_visible(game.call(FUNCTION.find_part, game.call(FUNCTION.layout_of, start, LOGO.text_hash), LOGO.text_name, 0xFFFFFFFF), 0)
+  mem.write8(start + TITLE.start_step, LOGO.HIDDEN_STEP)
+  joins.hidden = start
+end
+
+local function show_title(start)
+  if joins.hidden ~= start then return end
+  for _, part in ipairs(joins.hidden_parts) do set_visible(part, 1) end
+  local logo = logo_node(start)
+  if logo ~= 0 then
+    game.call(FUNCTION.play_anim, logo, 2, 0)
+    game.call(FUNCTION.play_anim, logo, 0, 0)
+  end
+  joins.hidden, joins.hidden_parts = nil, nil
+end
+
+-- The game without its update has no reward page: there they join quietly, once a main character has its name.
+-- Never done, as a new game may be started later and has none of them
+function joins.without_page(ids)
+  local NAME = 0xC
+  if mem.read16(hero.record() + NAME) == 0 then game.wait("no game is started or loaded") end
+  for _, id in ipairs(ids) do
+    local index = characters.index(id)
+    if index and not characters.met(characters.entry(index)) then
+      characters.recruit(index)
+      print(("joins: character %X arrives"):format(id))
+    end
+  end
+  return false
+end
+
+-- ids: list of character ids. Gives the ones never met, 10 at a time. true when none is left to give
+function joins.step(ids)
+  if LOGO.text_name == 0 then return joins.without_page(ids) end
+  local start = title_start_page()
+  if not start then game.wait("the title screen isn't shown") end
+  show_title(start)
+  local giving = {}
+  for _, id in ipairs(ids) do
+    local index = characters.index(id)
+    if index and not joins.given[id] and not characters.met(characters.entry(index)) and #giving < TITLE.MOST_REWARDS then
+      giving[#giving + 1] = id
+    end
+  end
+  if #giving == 0 then return true end
+  game.call(FUNCTION.reset_reward, start + TITLE.reward_block)
+  for slot, id in ipairs(giving) do
+    joins.given[id] = true
+    mem.write32(start + TITLE.reward_ids + (slot - 1) * 4, id)
+    mem.write8(start + TITLE.reward_levels + slot - 1, 0)
+  end
+  mem.write32(start + TITLE.reward_count, #giving)
+  game.call(FUNCTION.open_page, start, TITLE.reward_hash, start + TITLE.reward_block, 1)
+  hide_title(start)
+  print(("joins: %d characters arrive"):format(#giving))
+  return false
 end

@@ -84,6 +84,7 @@ static struct {
 } skip;
 
 enum { OFF, ASK, ALWAYS };
+int fusions_feature_off(const char *name); /* mods/features */
 static int mode(void) {
     static int known = -1;
     if (known < 0) {
@@ -91,7 +92,7 @@ static int mode(void) {
         known = code && !strcmp(code, "original") ? OFF : wanted ? ALWAYS : ASK;
         skip.until_auto = wanted ? atoi(wanted) : 0; /* 0 for "auto" */
     }
-    return known;
+    return fusions_feature_off("skip_cutscenes") ? OFF : known;
 }
 
 #define LOG(...) do { \

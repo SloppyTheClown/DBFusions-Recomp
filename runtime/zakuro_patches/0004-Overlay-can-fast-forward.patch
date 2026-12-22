@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 18 Dec 2026 19:45:55 -0500
+Subject: [PATCH] Overlay can fast forward
+
+GameOverlay::hurries runs the game without a speed cap or sound: mods/skip_notifications uses it.
+---
+ crates/zakuro/src/lib.rs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 339f14f..d6dfec5 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -58,6 +58,11 @@ pub trait GameOverlay {
+ 
+     /// the player agreed to skip it
+     fn skip_cutscene(&mut self) {}
++
++    /// called after frame: should the game run as fast as it can, to get something skipped over with
++    fn hurries(&mut self) -> bool {
++        false
++    }
+ }
+ 
+ /// what a GameOverlay shows after a frame
+@@ -115,6 +120,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         overlay,
+         overlay_corner: None,
+         cutscene: None,
++        hurrying: false,
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+@@ -456,6 +462,8 @@ struct App {
+     /// Tab is held down, for fast forward
+     /// the question when something is on that the overlay can skip
+     cutscene: Option<&'static str>,
++    /// the overlay wants the game to run as fast as it can
++    hurrying: bool,
+     /// the buttons held when ask_to_skip last looked
+     held_before: PadState,
+     /// buttons still held from answering its question, kept from the game till they're let go
+@@ -1345,6 +1353,7 @@ impl App {
+         if self.game.is_none() {
+             self.menus.skip_prompt = None;
+             self.cutscene = None;
++            self.hurrying = false;
+             return;
+         }
+         if self.menus.over_game() {
+@@ -1405,7 +1414,7 @@ impl App {
+         let free = |button: gilrs::Button| self.settings.pad.map().iter().all(|&(_, bound)| bound != button);
+         let trigger = [gilrs::Button::RightTrigger2, gilrs::Button::RightThumb].into_iter().find(|&button| free(button));
+         let pad = self.focused || !self.options.focus_pad;
+-        let fast = playing && (self.fast_forward_key || (pad && trigger.is_some_and(|trigger| self.gamepads.holding(trigger))));
++        let fast = playing && (self.hurrying || self.fast_forward_key || (pad && trigger.is_some_and(|trigger| self.gamepads.holding(trigger))));
+         if fast {
+             // the output waits out fast forward instead of running dry
+             if let Some(audio) = &self.audio {
+@@ -1433,7 +1442,7 @@ impl App {
+ 
+         self.next_frame += FRAME_TIME;
+         if fast {
+-            self.next_frame = match self.options.fast_forward {
++            self.next_frame = match self.options.fast_forward.filter(|_| !self.hurrying) {
+                 // n frames in one frame's time, never more than a frame behind
+                 Some(times) => (self.next_frame - FRAME_TIME + FRAME_TIME / times).max(Instant::now() - FRAME_TIME),
+                 // nothing to wait for
+@@ -1514,6 +1523,7 @@ impl App {
+             let pressed = !input.buttons.is_empty() || input.touch.is_some() || input.circle_x.hypot(input.circle_y) > 0.3;
+             // a replay plays recorded input, and the answer wouldn't be in it
+             self.cutscene = overlay.cutscene(pressed).filter(|_| game.replay.is_none());
++            self.hurrying = overlay.hurries();
+             if let Some(notice) = text.notice {
+                 self.menus.toast = Some((notice, Instant::now()));
+             }

@@ -85,8 +85,13 @@ impl ChangedCpk {
         // a longer table of contents moves the content back
         let mut moved = 0;
         if !new.is_empty() {
-            if optional(&header, "EtocOffset") != 0 || optional(&header, "ItocOffset") != 0 || content_at < toc_at {
+            if optional(&header, "ItocOffset") != 0 || content_at < toc_at {
                 return Err(FsError::BadRomFs("files can only be added to a CPK with nothing but its TOC before its content"));
+            }
+            // DOF.cpk has a table of the files' dates by row number, which the game never reads; its bytes stay unused
+            if optional(&header, "EtocOffset") != 0 {
+                header.set(0, "EtocOffset", 0)?;
+                header.set(0, "EtocSize", 0)?;
             }
             toc.add_rows(&new)?;
             rows = toc.paths()?.into_iter().enumerate().map(|(row, path)| (sort_key(&path), row)).collect();
@@ -169,6 +174,85 @@ impl ChangedCpk {
             }
         }
     }
+}
+
+/// the path of every file of a CPK, from its table of contents
+pub fn paths(original: ReadOriginal, _size: u64) -> Result<Vec<String>, FsError> {
+    let header = Table::read(original, 0)?;
+    Table::read(original, header.number(0, "TocOffset")?)?.paths()
+}
+
+/// a file of a CPK, unpacked; None when the CPK doesn't have it
+pub fn read_file(original: ReadOriginal, size: u64, path: &str) -> Result<Option<Vec<u8>>, FsError> {
+    let header = Table::read(original, 0)?;
+    let toc_at = header.number(0, "TocOffset")?;
+    let toc = Table::read(original, toc_at)?;
+    let wanted = sort_key(path);
+    let Some(row) = toc.paths()?.iter().position(|path| sort_key(path) == wanted) else { return Ok(None) };
+    let at = toc.number(row, "FileOffset")? + toc_at.min(header.number(0, "ContentOffset")?);
+    let length = toc.number(row, "FileSize")?;
+    if at.checked_add(length).is_none_or(|end| end > size) {
+        return Err(BAD);
+    }
+    let mut data = vec![0; length as usize];
+    original(at, &mut data);
+    if data.starts_with(b"CRILAYLA") {
+        return unlayla(&data).map(Some).ok_or(FsError::BadRomFs("a file of a CPK can't be unpacked"));
+    }
+    Ok(Some(data))
+}
+
+/// unpacks CRILAYLA: LZ read from the end to the start, the first 0x100 bytes are stored after it; the same as in modkit/cpk.py
+fn unlayla(data: &[u8]) -> Option<Vec<u8>> {
+    const HEAD: usize = 0x100;
+    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize);
+    let (size, packed) = (word(8)?, word(12)?);
+    if size as u64 > MAX_TABLE {
+        return None;
+    }
+    let stream = data.get(16..16usize.checked_add(packed)?)?;
+    let mut out = data.get(16 + packed..16 + packed + HEAD)?.to_vec();
+    out.resize(HEAD + size, 0);
+    let content = &mut out[HEAD..];
+    let (mut bits, mut count, mut left) = (0u32, 0u32, stream.len());
+    let mut take = |wanted: u32| -> Option<usize> {
+        while count < wanted {
+            left = left.checked_sub(1)?;
+            bits = bits << 8 | stream[left] as u32;
+            count += 8;
+        }
+        count -= wanted;
+        let value = bits >> count;
+        bits &= (1 << count) - 1;
+        Some(value as usize)
+    };
+    // how many bytes are still to come
+    let mut to_do = size;
+    while to_do > 0 {
+        if take(1)? == 0 {
+            to_do -= 1;
+            content[to_do] = take(8)? as u8;
+            continue;
+        }
+        let distance = take(13)? + 3;
+        let mut length = 3;
+        let mut widths = [2, 3, 5, 8].into_iter();
+        let mut width = 2;
+        loop {
+            // the last width repeats
+            width = widths.next().unwrap_or(width);
+            let more = take(width)?;
+            length += more;
+            if more != (1 << width) - 1 {
+                break;
+            }
+        }
+        for _ in 0..length {
+            to_do = to_do.checked_sub(1)?;
+            content[to_do] = *content.get(to_do + distance)?;
+        }
+    }
+    Some(out)
 }
 
 /// the order of the rows in the game's CPKs, the whole path as if in capitals; also how paths are compared

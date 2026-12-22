@@ -35,6 +35,12 @@ const STACK_GAP: u32 = 0x400;
 const STACK_ROOM: u32 = 0x800;
 /// lines print() may log till the scripts are loaded again
 const MOST_PRINTED: u32 = 200;
+/// frames the Save Editor window's request may wait for a save before the answer is "load a save first" (5 s at 60 fps)
+const EDITOR_WAIT_FRAMES: u32 = 300;
+/// ids of the characters that join on their own, hex, comma between: set by the mod loader (loader/features.rs)
+const JOIN_VARIABLE: &str = "FUSIONS_JOIN";
+/// how often joins.step (library.lua) looks for the title screen, in frames
+const JOIN_EVERY: u64 = 15;
 
 /// one script file
 pub struct File {
@@ -75,6 +81,246 @@ pub struct Scripts {
     /// names of all that are on, also ones whose file is broken or gone right now
     on: BTreeSet<String>,
     frame: u64,
+    /// characters that join on their own and may still have to be given, from FUSIONS_JOIN
+    joins: Vec<u32>,
+    /// FUSIONS_JOIN is read in the first frame: the mods (loader/packages.rs) set it when the game's files are loaded
+    joins_read: bool,
+    /// what the Save Editor window asked for and the scripts haven't done yet (a save may not be loaded)
+    editor_request: Option<EditorRequest>,
+    /// frames the request has waited
+    editor_waited: u32,
+    /// what it waited for last
+    editor_waits: Option<String>,
+    /// the latest answer
+    editor_answer: Option<EditorAnswer>,
+    editor_generation: u64,
+}
+
+/// a change the Save Editor window asks for, as save_editor.apply of cheats/lua/save_editor.lua takes it
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    /// "hero.pose", "character.move", "energy.amount", ... (the list is at save_editor.apply)
+    pub field: String,
+    /// the character's number in the save, or the energy 1 to 5 or dragon ball 1 to 7; 0 for the others
+    pub index: u32,
+    /// the move slot 1 to 3 of the moves, 0 for the others
+    pub slot: u32,
+    pub value: EditValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditValue {
+    Number(i64),
+    /// a name, or a whole .avt as hex text
+    Text(String),
+}
+
+/// what the Save Editor window asks the scripts for
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorRequest {
+    /// read the save
+    Snapshot,
+    /// write these, then read the save again
+    Apply(Vec<Edit>),
+}
+
+/// a created character as the save has it: the main character, or what the free fusion has like them
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeroView {
+    pub name: String,
+    pub rank: u32,
+    pub race: u32,
+    pub gender: u32,
+    pub body_class: u32,
+    pub size: u32,
+    pub pose: u32,
+    pub second_pose: u32,
+    pub type_: u32,
+    pub moves: [u32; 3],
+    /// record +0 (the level is made from it, as a character's)
+    pub experience: u32,
+    /// the look the game shows
+    pub look: LookView,
+    /// the whole record as hex text, what a .avt file is
+    pub record: String,
+}
+
+/// a created character's look (save_editor.lua look_view): 0x54 bytes in the save
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookView {
+    /// part_v* ids: top, bottom, head, hair, EX bracelet (FFFFFFFF = none), face
+    pub parts: [u32; 6],
+    /// the 14 colours of character_editor::COLOURS as R G B
+    pub colours: [[u8; 3]; 14],
+    pub tail: bool,
+    /// the EX bracelet is shown
+    pub bracelet: bool,
+}
+
+/// the free fusion, the created characters' record 1
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FusionView {
+    /// the owned-character entry 1's flags say it is in use
+    pub active: bool,
+    /// the ids of the two characters fused, FFFFFFFF = none
+    pub first: u32,
+    pub second: u32,
+    pub who: HeroView,
+}
+
+/// one of the 8 teams
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TeamView {
+    /// 7 characters
+    pub name: String,
+    /// character ids, FFFFFFFF = empty; 0 = the hero, 1 = the free fusion
+    pub members: [u32; 5],
+}
+
+/// one character of the save's list
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterView {
+    /// the number in the save, what an Edit's index is
+    pub index: u32,
+    /// the character's id in the game's tables
+    pub id: u32,
+    pub experience: u32,
+    pub moves: [u32; 3],
+    pub met: bool,
+    pub recruited: bool,
+    /// the EX fusion is done (flags bit 5)
+    pub ex_done: bool,
+}
+
+/// what save_editor.snapshot read
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub hero: HeroView,
+    pub fusion: FusionView,
+    pub teams: [TeamView; 8],
+    pub characters: Vec<CharacterView>,
+    /// (amount, most) of the 5 energies
+    pub energies: [(u32, u32); 5],
+    /// the 7 dragon balls, found or not
+    pub dragon_balls: [bool; 7],
+}
+
+/// the answer to a request; a new one has a higher generation
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorAnswer {
+    pub generation: u64,
+    pub result: Result<Snapshot, String>,
+}
+
+fn words<const N: usize>(table: &Table) -> mlua::Result<[u32; N]> {
+    let mut all = [0; N];
+    for (slot, word) in all.iter_mut().enumerate() {
+        *word = table.get::<Option<u32>>(slot + 1)?.unwrap_or_default();
+    }
+    Ok(all)
+}
+
+fn read_look(table: &Table) -> mlua::Result<LookView> {
+    let mut look = LookView {
+        parts: words(&table.get("parts")?)?,
+        tail: table.get::<Option<bool>>("tail")?.unwrap_or_default(),
+        bracelet: table.get::<Option<bool>>("bracelet")?.unwrap_or_default(),
+        ..LookView::default()
+    };
+    let colours: Table = table.get("colours")?;
+    for (slot, colour) in look.colours.iter_mut().enumerate() {
+        let one: Table = colours.get(slot + 1)?;
+        *colour = [0, 1, 2].map(|channel| one.get::<Option<u8>>(channel + 1).ok().flatten().unwrap_or_default());
+    }
+    Ok(look)
+}
+
+fn read_created(table: &Table) -> mlua::Result<HeroView> {
+    let number = |name: &str| table.get::<Option<u32>>(name).map(Option::unwrap_or_default);
+    Ok(HeroView {
+        name: table.get::<Option<String>>("name")?.unwrap_or_default(),
+        rank: number("rank")?,
+        race: number("race")?,
+        gender: number("gender")?,
+        body_class: number("body_class")?,
+        size: number("size")?,
+        pose: number("pose")?,
+        second_pose: number("second_pose")?,
+        type_: number("type")?,
+        moves: words(&table.get("moves")?)?,
+        experience: number("experience")?,
+        look: read_look(&table.get("look")?)?,
+        record: table.get::<Option<String>>("record")?.unwrap_or_default(),
+    })
+}
+
+fn read_fusion(table: &Table) -> mlua::Result<FusionView> {
+    let number = |name: &str| table.get::<Option<u32>>(name).map(Option::unwrap_or_default);
+    Ok(FusionView {
+        active: table.get::<Option<bool>>("active")?.unwrap_or_default(),
+        first: number("first")?,
+        second: number("second")?,
+        who: read_created(table)?,
+    })
+}
+
+fn read_teams(table: &Table) -> mlua::Result<[TeamView; 8]> {
+    let mut teams: [TeamView; 8] = Default::default();
+    let list: Table = table.get("teams")?;
+    for (slot, team) in teams.iter_mut().enumerate() {
+        let one: Table = list.get(slot + 1)?;
+        *team = TeamView { name: one.get::<Option<String>>("name")?.unwrap_or_default(), members: words(&one.get("members")?)? };
+    }
+    Ok(teams)
+}
+
+fn read_snapshot(table: &Table) -> mlua::Result<Snapshot> {
+    let mut characters = Vec::new();
+    for one in table.get::<Table>("characters")?.sequence_values::<Table>() {
+        let one = one?;
+        characters.push(CharacterView {
+            index: one.get("index")?,
+            id: one.get("id")?,
+            experience: one.get("experience")?,
+            moves: words(&one.get("moves")?)?,
+            met: one.get("met")?,
+            recruited: one.get("recruited")?,
+            ex_done: one.get::<Option<bool>>("ex_done")?.unwrap_or_default(),
+        });
+    }
+    let mut energies = [(0, 0); 5];
+    let list: Table = table.get("energies")?;
+    for (slot, energy) in energies.iter_mut().enumerate() {
+        let one: Table = list.get(slot + 1)?;
+        *energy = (one.get("amount")?, one.get("cap")?);
+    }
+    let mut dragon_balls = [false; 7];
+    let list: Table = table.get("dragon_balls")?;
+    for (slot, found) in dragon_balls.iter_mut().enumerate() {
+        *found = list.get(slot + 1)?;
+    }
+    Ok(Snapshot { hero: read_created(&table.get("hero")?)?, fusion: read_fusion(&table.get("fusion")?)?, teams: read_teams(table)?, characters, energies, dragon_balls })
+}
+
+fn write_edits(lua: &Lua, edits: &[Edit]) -> mlua::Result<Table> {
+    let list = lua.create_table()?;
+    for edit in edits {
+        let one = lua.create_table()?;
+        one.set("field", edit.field.as_str())?;
+        one.set("index", edit.index)?;
+        one.set("slot", edit.slot)?;
+        match &edit.value {
+            EditValue::Number(number) => one.set("value", *number)?,
+            EditValue::Text(text) => one.set("value", text.as_str())?,
+        }
+        list.push(one)?;
+    }
+    Ok(list)
+}
+
+/// FUSIONS_JOIN=4580,4581: the ids, what isn't a hex number is left out
+fn join_ids(value: &str) -> Vec<u32> {
+    value.split(',').filter_map(|id| u32::from_str_radix(id.trim().trim_start_matches("0x"), 16).ok()).filter(|&id| id != 0).collect()
 }
 
 /// what the running script's functions work on, only set while Scripts::run calls it
@@ -264,6 +510,7 @@ fn functions(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     game.set("wait", lua.create_function(|_, reason: Option<String>| wait::<()>(reason.unwrap_or_else(|| "the game isn't there yet".into())))?)?;
+    game.set("version", crate::version::own())?;
     globals.set("game", game)?;
 
     let pad = lua.create_table()?;
@@ -307,7 +554,9 @@ fn new_lua() -> mlua::Result<Lua> {
 fn run_file(lua: &Lua, file: &File) -> mlua::Result<()> {
     REGISTERED.with_borrow_mut(Vec::clear);
     INSTRUCTIONS.set(0);
-    let chunk = lua.load(&file.text).set_name(format!("={}", file.name)).set_mode(mlua::ChunkMode::Text);
+    // the scripts name the addresses of the American v2.2.0. In the player's own a number that isn't one of them stays
+    let text = crate::version::script(&file.text, (!file.own).then_some(0));
+    let chunk = lua.load(&text).set_name(format!("={}", file.name)).set_mode(mlua::ChunkMode::Text);
     if file.name == LIBRARY {
         return chunk.exec();
     }
@@ -430,13 +679,134 @@ impl Scripts {
     }
 
     pub(super) fn any_on(&self) -> bool {
-        self.cheats.iter().any(|cheat| cheat.on)
+        self.cheats.iter().any(|cheat| cheat.on) || !self.joins_read || !self.joins.is_empty() || self.editor_request.is_some()
+    }
+
+    /// the Save Editor window asks for something; it's done in the next frame, or when the save is there, and answered
+    /// with editor_answer
+    pub fn editor_request(&mut self, request: EditorRequest) {
+        self.editor_request = Some(request);
+        self.editor_waited = 0;
+        self.editor_waits = None;
+    }
+
+    /// the answer to the latest request, its generation grows with every answer
+    pub fn editor_answer(&self) -> Option<&EditorAnswer> {
+        self.editor_answer.as_ref()
+    }
+
+    /// a request is still waiting for its answer
+    pub fn editor_busy(&self) -> bool {
+        self.editor_request.is_some()
+    }
+
+    fn answer_editor(&mut self, result: Result<Snapshot, String>) {
+        self.editor_generation += 1;
+        self.editor_answer = Some(EditorAnswer { generation: self.editor_generation, result });
+        self.editor_request = None;
+    }
+
+    /// does the Save Editor window's request in the same set-up as a cheat: save_editor.apply (for an Apply), then
+    /// save_editor.snapshot. A wait (no save yet) keeps the request for the next frame, writing is repeatable
+    fn serve_editor(&mut self, system: &mut System, ranges: &mut CodeRanges) {
+        let Some(request) = self.editor_request.clone() else { return };
+        let Some(lua) = &self.lua else {
+            self.answer_editor(Err("There's no Lua, so no Save Editor.".into()));
+            return;
+        };
+        if matches!(request, EditorRequest::Apply(_)) {
+            crate::save_backups::before_editor(&system.services.fs.user_dir);
+        }
+        INSTRUCTIONS.set(0);
+        WAITS.take();
+        RUNNING.set(Some(Running { system, ranges }));
+        let result = (|| {
+            let Ok(editor) = lua.globals().get::<Table>("save_editor") else {
+                return failed("save_editor.lua isn't loaded".into());
+            };
+            if let EditorRequest::Apply(edits) = &request {
+                editor.get::<Function>("apply")?.call::<()>(write_edits(lua, edits)?)?;
+            }
+            read_snapshot(&editor.get::<Function>("snapshot")?.call::<Table>(())?)
+        })();
+        RUNNING.set(None);
+        let waits = WAITS.take();
+        match result {
+            Ok(snapshot) => self.answer_editor(Ok(snapshot)),
+            Err(_) if waits.is_some() => {
+                self.editor_waited += 1;
+                self.editor_waits = waits;
+                if self.editor_waited >= EDITOR_WAIT_FRAMES {
+                    let why = self.editor_waits.take().unwrap_or_default();
+                    self.answer_editor(Err(format!("Load a save first ({why}).")));
+                }
+            }
+            Err(error) => {
+                let error = message(&error);
+                log::warn!("the Save Editor stopped: {error}");
+                self.answer_editor(Err(error));
+            }
+        }
+    }
+}
+
+/// serves the Save Editor window's request right away, between two frames. The window is opened from the overlay's menu,
+/// which pauses the game (no frames, so Scripts::run never comes): without this the read waited till the menu was closed
+/// (user 2026-12-21). A wait for the save keeps the request, the frames serve it once the game runs again
+pub fn serve_editor_now(system: &mut System) {
+    if !system.scripts.editor_busy() {
+        return;
+    }
+    let mut ranges = CodeRanges::of(system);
+    let mut scripts = std::mem::take(&mut system.scripts);
+    scripts.serve_editor(system, &mut ranges);
+    system.scripts = scripts;
+}
+
+impl Scripts {
+    /// gives the characters of FUSIONS_JOIN with joins.step of library.lua, which waits for the title screen
+    fn give_joins(&mut self, system: &mut System, ranges: &mut CodeRanges) {
+        let step = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>("joins").ok()).and_then(|joins| joins.get::<Function>("step").ok());
+        let Some(step) = step else {
+            log::warn!("the cheat library has no joins.step, characters can't join on their own");
+            self.joins.clear();
+            return;
+        };
+        INSTRUCTIONS.set(0);
+        WAITS.take();
+        RUNNING.set(Some(Running { system, ranges }));
+        let result = step.call::<bool>(self.joins.clone());
+        RUNNING.set(None);
+        let waits = WAITS.take();
+        match result {
+            Ok(true) => {
+                log::info!("every character that joins on their own is there");
+                self.joins.clear();
+            }
+            Ok(false) => {}
+            Err(_) if waits.is_some() => {}
+            Err(error) => {
+                log::warn!("characters can't join on their own: {}", message(&error));
+                self.joins.clear();
+            }
+        }
     }
 
     /// runs the cheats that are on, once a frame
     pub(super) fn run(&mut self, system: &mut System, ranges: &mut CodeRanges) {
         self.frame += 1;
         let frame = self.frame;
+        if !self.joins_read {
+            self.joins_read = true;
+            self.joins = std::env::var(JOIN_VARIABLE).map(|value| join_ids(&value)).unwrap_or_default();
+            if !self.joins.is_empty() {
+                log::info!("{} characters join on their own: {:X?}", self.joins.len(), self.joins);
+            }
+        }
+        if !self.joins.is_empty() && frame % JOIN_EVERY == 0 {
+            self.give_joins(system, ranges);
+        }
+        self.serve_editor(system, ranges);
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.on && cheat.error.is_none() && frame % cheat.every == 0) {
             INSTRUCTIONS.set(0);
             WAITS.take();
@@ -460,6 +830,12 @@ impl Scripts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_ids_are_hex_with_commas() {
+        assert_eq!(join_ids("4580, 0x4581,,zz,0"), vec![0x4580, 0x4581]);
+        assert!(join_ids("").is_empty());
+    }
     use crate::services::tests::system_with_thread;
 
     fn temporary(name: &str) -> PathBuf {
@@ -513,6 +889,31 @@ mod tests {
         assert_eq!(scripts.cheats.len(), 252);
         assert!(scripts.save_file("../out.lua", "").is_err());
         assert_eq!(file_name("../My cheat.lua").as_deref(), Some("My cheat.lua"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// save_editor.lua loads, registers no cheat, and a snapshot with no game keeps waiting, then says to load a save
+    #[test]
+    fn the_save_editor_waits_for_a_save() {
+        let folder = temporary("editor");
+        let mut scripts = Scripts::load(folder.clone(), true);
+        assert_eq!(scripts.file("save_editor.lua").unwrap().error, None);
+        assert!(!scripts.cheats.iter().any(|cheat| cheat.file == "save_editor.lua"));
+        let (mut system, _) = system_with_thread();
+        scripts.editor_request(EditorRequest::Snapshot);
+        assert!(scripts.any_on());
+        for _ in 0..EDITOR_WAIT_FRAMES - 1 {
+            run(&mut system, &mut scripts);
+            assert!(scripts.editor_busy() && scripts.editor_answer().is_none());
+        }
+        run(&mut system, &mut scripts);
+        let answer = scripts.editor_answer().unwrap();
+        assert_eq!(answer.generation, 1);
+        assert!(answer.result.as_ref().unwrap_err().starts_with("Load a save first"), "{:?}", answer.result);
+        // an unknown field is an error at once, not a wait
+        scripts.editor_request(EditorRequest::Apply(vec![Edit { field: "nothing".into(), index: 0, slot: 0, value: EditValue::Number(1) }]));
+        run(&mut system, &mut scripts);
+        assert_eq!(scripts.editor_answer().unwrap().generation, 2);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

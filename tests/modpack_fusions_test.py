@@ -1,0 +1,317 @@
+"""Checks the mod packages' characters and EX fusions without playing: what the port makes of root.jarc, system.jarc and the CPKs
+must be what this script works out itself, and new characters and fusions must keep their places.
+
+Usage: python tests/modpack_fusions_test.py       under a minute
+Needs what modpack_test.py needs. Works in <assets>/modpacks/test_fusions, which it empties.
+"""
+import json
+import shutil
+import struct
+import zlib
+
+import modpack_test as common
+from modpack_parts_test import mod_id, title, with_items
+from modpack_test import PATCH, data_folder, dump, same_as_packed, verdict
+import jarc_pack
+import modpack
+import part_id
+from cpk import Cpk
+
+ROOT, SYSTEM = 'pac/root.jarc', 'pac/system.jarc'
+BASE, SORT, SCOUT = 'chara/param/base_param.bin', 'ui/param/name_sort/name_sort_en.bin', 'battle/pac/scout_param.bin'
+MEMBER, LEARN = 'chara/param/chara_member_init_param.bin', 'battle/pac/chara_ex_skill_learn_param.bin'
+FUSIONS, LOOKS = 'battle/pac/ex_fusion_chara_no_param.bin', 'chara/param/configure.jarc'
+TEXTS = [f'message/msg_{language}.jmsg' for language in ('en', 'es', 'fr')]
+SIZES = {BASE: 0x54, SORT: 8, SCOUT: 0x48, MEMBER: 0x14, LEARN: 0x88, FUSIONS: 0x4C}
+KRILLIN, YAMCHA, RAPPA = 0x250, 0x260, 0x4040
+FIRST_PLACE, SECOND_PLACE, NEVER_USED = 0x4580, 0x4590, 0x5110      # base_param's fillers
+FIRST_INDEX = 1034
+
+
+def crc(text):
+    return zlib.crc32(text.encode())
+
+
+def rows_of(table, size):
+    return [bytearray(table[at:at + size]) for at in range(0, len(table), size)]
+
+
+def texts_of(data):
+    """{hash: text} of a jMSG file, after checks of its order and size."""
+    magic, size, count = struct.unpack_from('<4sII', data)
+    pairs = list(struct.iter_unpack('<II', data[0x18:0x18 + count * 8]))
+    if magic != b'jMSG' or size != len(data) or pairs != sorted(pairs) or len(dict(pairs)) != count:
+        raise ValueError('not a right message file')
+    found = {}
+    for number, at in pairs:
+        end = at + 0x18
+        while data[end:end + 2] != b'\0\0':
+            end += 2
+        found[number] = data[at + 0x18:end].decode('utf-16-le')
+    return found
+
+
+def looks_of(data):
+    """{hash of the look's name: (hash of the file's name, look)}, after checks of what the game's binary search needs."""
+    rows, _ = jarc_pack.read_rows(data)
+    order = [row[4] for row in rows]
+    if order != sorted(set(order)) or any(row[0] % 4 for row in rows):
+        raise ValueError('the looks are out of order')
+    return {row[4]: (row[3], data[row[0]:row[0] + row[1]]) for row in rows}
+
+
+class Game:
+    """The tables as the mods should make them. Simple, and written apart from characters.rs."""
+    def __init__(self):
+        self.root, self.system = (Cpk(PATCH).read(path) for path in (ROOT, SYSTEM))
+        self.tables = {path: rows_of(jarc_pack.read_path(self.root, path), size) for path, size in SIZES.items()}
+        self.looks = looks_of(jarc_pack.read_path(self.root, LOOKS))
+        self.texts = {path: texts_of(jarc_pack.read_path(self.system, path)) for path in TEXTS}
+        english = self.texts[TEXTS[0]]
+        ranks = {struct.unpack_from('<I', row)[0]: struct.unpack_from('<I', row, 4)[0] for row in self.tables[SORT]}
+        self.names = [(english[name].lower(), ranks[number]) for number, name in
+                      (struct.unpack_from('<I20xI', row) for row in self.tables[BASE][:FIRST_INDEX]) if name in english and number in ranks]
+
+    def row(self, path, number, at=0):
+        return next(row for row in self.tables[path] if struct.unpack_from('<I', row, at)[0] == number)
+
+    def index(self, number):
+        return self.tables[BASE].index(self.row(BASE, number))
+
+    def rank(self, name):
+        return max(rank for other, rank in self.names if other <= name.lower())
+
+    def new_character(self, number, like, listed=True):
+        place = self.index(number)
+        row = bytearray(self.row(BASE, like))
+        struct.pack_into('<I', row, 0, number)
+        struct.pack_into('<H', row, 0x4C, place - 10 if listed else 0xFFFF)
+        self.tables[BASE][place] = row
+        for path in (MEMBER, LEARN):
+            copied = [bytearray(row) for row in self.tables[path] if struct.unpack_from('<I', row)[0] == like]
+            for row in copied:
+                struct.pack_into('<I', row, 0, number)
+                self.put(path, row)
+        # here the first word is a number of the row's own; the game's fillers have rows, those of a raised limit don't
+        copied, highest = bytearray(self.row(SCOUT, like, 4)), max(struct.unpack_from('<I', row)[0] for row in self.tables[SCOUT])
+        own = [struct.unpack_from('<I', row)[0] for row in self.tables[SCOUT] if struct.unpack_from('<I', row, 4)[0] == number]
+        struct.pack_into('<II', copied, 0, own[0] if own else highest + 1, number)
+        self.put(SCOUT, copied)
+
+    def put(self, path, row):
+        places = [place for place, other in enumerate(self.tables[path]) if other[:4] == row[:4]]
+        if places:
+            self.tables[path][places[0]] = row
+        else:
+            self.tables[path].append(row)
+
+    def name(self, number, owner, key, name, full_name=None, description=None):
+        row, text = self.row(BASE, number), f'mod:{mod_id(owner)}:{key}'
+        struct.pack_into('<I', row, 0x18, crc(text))
+        said = {text: name, text + '_forEX': full_name or name}
+        if description:
+            struct.pack_into('<I', row, 0x1C, crc(text + '_description'))
+            said[text + '_description'] = description
+        for texts in self.texts.values():
+            texts.update({crc(text): value for text, value in said.items()})
+        try:
+            struct.pack_into('<I', self.row(SORT, number), 4, self.rank(name))
+        except StopIteration:
+            self.tables[SORT].append(bytearray(struct.pack('<II', number, self.rank(name))))
+
+    def look(self, number, owner, key, content=None, **parts):
+        row, name = self.row(BASE, number), f'mod_{crc(f"mod:{mod_id(owner)}:{key}"):08x}'
+        look = bytearray(content or self.looks[struct.unpack_from('<I', row, 0x10)[0]][1])
+        for kind, value in parts.items():
+            struct.pack_into('<I', look, 0xF8 + 4 * modpack.LOOK_PARTS.index(kind), value)
+        struct.pack_into('<I', row, 0x10, crc(name))
+        self.looks[crc(name)] = crc(f'{name}.bin'), bytes(look)
+
+    def fusion(self, first, second):
+        return next(row for row in self.tables[FUSIONS] if {first, second} == set(struct.unpack_from('<II', row, 4)))
+
+    def check(self, folder, name, files=None):
+        """The archives the port made against these, then both CPKs byte for byte. files: what else the mods bring"""
+        made = Cpk(folder / 'out' / PATCH.name)
+        root, system = made.read(ROOT), made.read(SYSTEM)
+        for path in SIZES:
+            verdict(f'{name}: {path}', jarc_pack.read_path(root, path) == b''.join(self.tables[path]))
+        looks, texts = jarc_pack.read_path(root, LOOKS), {path: jarc_pack.read_path(system, path) for path in TEXTS}
+        verdict(f'{name}: the looks', looks_of(looks) == self.looks)
+        verdict(f'{name}: the texts in three languages', all(texts_of(texts[path]) == self.texts[path] for path in TEXTS))
+        # the rest of both archives is as it was
+        tables = {path: b''.join(rows) for path, rows in self.tables.items()}
+        verdict(f'{name}: nothing else in root.jarc', jarc_pack.rebuild(self.root, tables | {LOOKS: looks}) == root)
+        verdict(f'{name}: nothing else in system.jarc', jarc_pack.rebuild(self.system, texts) == system)
+        same_as_packed(folder, name, (files or {}) | {ROOT: (root, 'replace'), SYSTEM: (system, 'replace')})
+
+
+def fusion_row(result, first, second, skill, energy, rank, *conditions):
+    values = [value for condition in conditions for value in condition]
+    return bytearray(struct.pack('<4I6xH', result, first, second, skill, 0)[:0x10] + struct.pack('<6H', *energy, rank)
+                     + struct.pack('<12I', *values, *[0] * (12 - len(values))))
+
+
+def set_order(folder, *numbers, off=()):
+    modpack.write_text(folder / 'mods/mods.json', json.dumps({'format': 1, 'mods': [
+        {'id': mod_id(number), 'enabled': number not in off} for number in numbers]}))
+
+
+def slots_of(folder):
+    slots = json.loads((folder / 'slots.json').read_text(encoding='utf-8'))
+    return [(slot['mod'], slot['key'], slot['id']) for slot in slots.get('characters', [])], \
+        [(slot['mod'], slot['key'], slot['hero']) for slot in slots.get('fusions', [])]
+
+
+def fusion(key, result, first, second, **more):
+    return {'key': key, 'type': 'ex_fusion', 'result': result, 'first': first, 'second': second} | more
+
+
+def broken_items(game):
+    """{mod number: (an item with a mistake, what the log says of it)}"""
+    new = {'key': 'bad', 'type': 'character', 'like': '0x250', 'name': 'Bad'}
+    full = {'skill': 0, 'rank': 'C', 'energy': {}}
+    return {
+        10: (new | {'like': '0x7FFF0'}, 'no character'),
+        11: (new | {'like': hex(FIRST_PLACE)}, 'no character'),
+        12: (new | {'replace': '0x250'}, ''),
+        13: ({'key': 'bad', 'type': 'character', 'like': '0x250'}, 'needs a name'),
+        14: (fusion('bad', '@fine', '0x250', '0x250', **full), 'two different'),
+        15: (fusion('bad', '0x250', 0, '0x260', **full), 'created hero'),
+        16: (fusion('bad', '0x250', '0x260', hex(NEVER_USED), **full), 'no character'),
+        17: (fusion('bad', '@nobody', '0x250', '0x260'), 'nobody'),
+        18: (fusion('bad', '@fine', '0x250', '0x260', rank='S', energy={}), ''),
+        19: (fusion('bad', '@fine', '0x250', '0x260', **full, conditions=[]), 'conditions'),
+        20: (new | {'fields': [{'at': 0x52, 'type': 'u32', 'value': 1}]}, ''),
+        21: (new | {'look': {'parts': {'tail': 'none'}}}, ''),
+    }
+
+
+def made_up():
+    folder = data_folder('made_up')
+    mods, game = folder / 'mods', Game()
+    old_look = game.looks[struct.unpack_from('<I', game.row(BASE, RAPPA), 0x10)[0]][1]
+    vegetas = next(row for row in game.tables[FUSIONS] if struct.unpack_from('<I', row, 4)[0] not in (0, KRILLIN, YAMCHA))
+    result, first, second = struct.unpack_from('<III', vegetas)
+    free = next(struct.unpack_from('<I', row)[0] for row in game.tables[BASE][2:]
+                if not any({KRILLIN, struct.unpack_from('<I', row)[0]} == set(struct.unpack_from('<II', other, 4)) for other in game.tables[FUSIONS])
+                and struct.unpack_from('<I', row)[0] not in (KRILLIN, YAMCHA, result))
+    with_items(mods / 'a.zip', 1, [
+        {'key': 'fighter', 'type': 'character', 'like': '0x250', 'name': 'Krillcha', 'full_name': 'Krillcha the Té\u2605st', 'description': 'One.\nTwo.',
+         'icon': 'icon', 'look': {'parts': {'hair': 'none', 'face': 'face_001a'}}, 'fields': [{'at': 0x24, 'type': 'u32', 'value': 4321}]},
+        {'key': 'friend', 'type': 'character', 'like': RAPPA, 'name': 'zzz Last', 'listed': False, 'look': {'file': 'look'}},
+        fusion('both', '@fighter', '0x250', '0x260', skill=77, rank='S', energy={'red': 100, 'green': 7},
+               conditions=[{'type': 'second_level', 'value': 3}, {'type': 'has_ally', 'value': '@friend'}]),
+        fusion('hero', 0, 0, '@friend', skill=5, rank='G', energy={'blue': 1}),
+        fusion('old_pair', result, second, first, rank='B')], {'icon': b'an icon', 'look': old_look[::-1]})
+    # changes a character and, w/ the two the other way round, the first mod's fusion; the last takes the rest from the game's
+    with_items(mods / 'b.zip', 2, [
+        {'key': 'who', 'type': 'character', 'replace': '0x260', 'name': 'Wolf', 'icon': 'icon'},
+        fusion('again', '0x4040', '0x260', '0x250', rank='A', skill=8, energy={}),
+        fusion('like_the_games', result, '0x250', hex(free))], {'icon': b'a wolf'})
+    broken = broken_items(game)
+    for number, (item, _) in broken.items():
+        with_items(mods / f'{number}.zip', number, [{'key': 'fine', 'type': 'character', 'like': '0x250', 'name': 'Never'}, item])
+    set_order(folder, *broken, 1, 2)
+    log = dump(folder)
+    for number, (item, reason) in broken.items():
+        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line or f'{number}.zip is left out' in line), '')
+        verdict(f'mod {number} with a mistake is left out', line and reason in line, line or json.dumps(item))
+    characters = [(mod_id(1), 'fighter', hex(FIRST_PLACE)), (mod_id(1), 'friend', hex(SECOND_PLACE))]
+    fusions = [(mod_id(1), 'both', False), (mod_id(1), 'hero', True), (mod_id(2), 'like_the_games', False)]
+    verdict('places go to what is new, and not to the broken ones', slots_of(folder) == (characters, fusions), str(slots_of(folder)))
+
+    def first_mod(game):
+        game.new_character(FIRST_PLACE, KRILLIN)
+        game.new_character(SECOND_PLACE, RAPPA, listed=False)
+        game.name(FIRST_PLACE, 1, 'fighter', 'Krillcha', 'Krillcha the Té\u2605st', 'One.\nTwo.')
+        game.name(SECOND_PLACE, 1, 'friend', 'zzz Last')
+        game.look(FIRST_PLACE, 1, 'fighter', hair=0xFFFFFFFF, face=part_id.number('face_001a'))
+        game.look(SECOND_PLACE, 1, 'friend', old_look[::-1])
+        struct.pack_into('<I', game.row(BASE, FIRST_PLACE), 0x24, 4321)
+        struct.pack_into('<H', game.fusion(first, second), 0x1A, 1)
+
+    def second_mod(game):
+        game.name(YAMCHA, 2, 'who', 'Wolf')
+
+    def taken_from_games(game):
+        row = bytearray(game.row(FUSIONS, result))
+        struct.pack_into('<2I', row, 4, KRILLIN, free)
+        row[0x1C:] = struct.pack('<2I', 1, 1) + bytes(40)
+        return row
+    icon = 'ui/picture/char_icon_{:04}.jtex'
+    icons = {icon.format(FIRST_INDEX): (b'an icon', 'new'),
+             icon.format(FIRST_INDEX + 1): (common_read(icon.format(game.index(RAPPA))), 'new')}
+    wolf = {icon.format(game.index(YAMCHA)): (b'a wolf', 'new')}
+    for change in (first_mod, second_mod):
+        change(game)
+    model, hero = taken_from_games(game), fusion_row(0, 0, SECOND_PLACE, 5, (0, 1, 0, 0, 0), 4, (1, 1))
+    game.tables[FUSIONS] += [fusion_row(RAPPA, KRILLIN, YAMCHA, 8, (0,) * 5, 2, (2, 3), (13, SECOND_PLACE)), hero, model]
+    game.check(folder, 'two mods', icons | wolf)
+    again = game.tables
+
+    # without the first mod, the places of its fusions stay, dead, and the second's own fusion is new
+    set_order(folder, *broken, 1, 2, off=(1,))
+    dump(folder)
+    fusions.append((mod_id(2), 'again', False))
+    verdict('places stay when a mod is off', slots_of(folder) == (characters, fusions), str(slots_of(folder)))
+    game = Game()
+    second_mod(game)
+    game.tables[FUSIONS] += [fusion_row(NEVER_USED, NEVER_USED, NEVER_USED, 0, (0,) * 5, 0), fusion_row(0, 0, NEVER_USED, 0, (0,) * 5, 0, (6, NEVER_USED)),
+                             taken_from_games(game), fusion_row(RAPPA, YAMCHA, KRILLIN, 8, (0,) * 5, 2, (1, 1))]
+    game.check(folder, 'the first one off', wolf)
+
+    # on again, in the same places; the slot "again" got above isn't used then
+    set_order(folder, *broken, 1, 2)
+    dump(folder)
+    root = Cpk(folder / 'out' / PATCH.name).read(ROOT)
+    verdict('on again, all is as before', slots_of(folder) == (characters, fusions)
+            and all(jarc_pack.read_path(root, path) == b''.join(again[path]) for path in SIZES))
+
+    slots = (folder / 'slots.json').read_bytes()
+    set_order(folder, *broken, 1, 2, off=(1, 2))
+    dump(folder)
+    verdict('all off, the CPKs are the game\'s', all(common.digest(folder / 'out' / cpk.name) == common.digest(cpk) for cpk in (common.BASE, PATCH)))
+    verdict('all off, the places stay', (folder / 'slots.json').read_bytes() == slots)
+    shutil.rmtree(folder / 'out')
+
+
+def common_read(path):
+    return next(cpk.read(path) for cpk in (Cpk(PATCH), Cpk(common.BASE)) if path in cpk.files)
+
+
+def limits():
+    """As many new characters as there are places, and as many fusions of one character as the game has room for."""
+    folder = data_folder('limits')
+    game = Game()
+    count = len(game.tables[BASE]) - FIRST_INDEX - 1        # the last filler is never used
+    everyone = [{'key': f'c{number}', 'type': 'character', 'like': '0x250', 'name': f'No {number}'} for number in range(count)]
+    with_items(folder / 'mods/full.zip', 1, everyone)
+    with_items(folder / 'mods/more.zip', 2, [everyone[0]])
+    mine = sum(KRILLIN in struct.unpack_from('<II', row, 4) for row in game.tables[FUSIONS])
+    for number, extra in ((3, 10 - mine), (4, 1)):
+        with_items(folder / f'mods/fusions{number}.zip', number, [
+            fusion(f'f{place}', RAPPA, KRILLIN, f'{FIRST_PLACE if number == 3 else SECOND_PLACE:#x}' if place == 0 else 0x4600 + 0x10 * place,
+                   skill=1, rank='C', energy={}) for place in range(extra)])
+    set_order(folder, 1, 2, 3, 4)
+    log = dump(folder)
+    characters, fusions = slots_of(folder)
+    verdict(f'{count} new characters', len({number for _, _, number in characters}) == count and hex(NEVER_USED) not in {number for _, _, number in characters})
+    verdict('one more is left out', f'{title(2)} is left out' in log and 'raised character limit' in log, str(folder / 'log.txt'))
+    verdict(f'{10 - mine} more fusions for a character that has {mine}', len(fusions) == 10 - mine and f'{title(3)} is left out' not in log, str(fusions))
+    verdict('the 11th is left out', f'{title(4)} is left out' in log and 'room for 10' in log, str(folder / 'log.txt'))
+    shutil.rmtree(folder / 'out')
+
+
+def main():
+    common.WORK = common.ASSETS / 'modpacks/test_fusions'
+    if common.WORK.exists():
+        shutil.rmtree(common.WORK)
+    made_up()
+    limits()
+    print(f'{len(common.failures)} failed' if common.failures else 'all passed')
+    raise SystemExit(bool(common.failures))
+
+
+if __name__ == '__main__':
+    main()

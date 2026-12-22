@@ -2,7 +2,7 @@
 
 Usage: python tests/modpack_boot.py <port.exe> [--frames 3000] <package.zip ...>
 Exit 1 if the game crashed or a package was not read. This shows that the game starts with the packages, not how they look.
-Each boot has its own data folder in F:/dbf_assets/modpacks/boot, emptied first; the player's own is not touched.
+Each boot has its own data folder in <assets>/modpacks/boot, emptied first; the player's own is not touched.
 """
 import re
 import shutil
@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from port_paths import ASSETS, OLD_SAVE, RELEASE  # noqa: E402
 
 ROM = RELEASE / 'game/Dragon Ball Fusions (USA) (Decrypted).3ds'      # the update is beside it
-SAVE_IN_DATA = 'user/savedata'      # same as SAVE_IN_SET in mod_files.py
+SAVE_IN_DATA = 'user/savedata/00040000001AA900'
 WORK = ASSETS / 'modpacks/boot'
 
 

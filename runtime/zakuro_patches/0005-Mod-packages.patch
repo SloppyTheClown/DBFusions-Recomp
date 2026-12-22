@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 18 Dec 2026 19:45:55 -0500
+Subject: [PATCH] Mod packages
+
+Zips in <data>/mods change files in the game's CPKs, read straight from the zips. loader/packages.rs reads the
+packages, loader/cpk_layer.rs makes up a changed CPK; these are the places in Zakuro that use them.
+---
+ crates/zakuro-core/Cargo.toml   |   3 +
+ crates/zakuro-core/src/mods.rs  |  27 ++++++-
+ crates/zakuro-fs/src/layered.rs | 129 ++++++++++++++++++++++++++------
+ crates/zakuro-fs/src/lib.rs     |  15 +++-
+ 4 files changed, 147 insertions(+), 27 deletions(-)
+
+diff --git a/crates/zakuro-core/Cargo.toml b/crates/zakuro-core/Cargo.toml
+index ff9e77b..52ddaf6 100644
+--- a/crates/zakuro-core/Cargo.toml
++++ b/crates/zakuro-core/Cargo.toml
+@@ -25,6 +25,9 @@ recomp-abi.workspace = true
+ rayon.workspace = true
+ ab_glyph = "0.2"
+ mlua = { version = "=0.11.6", features = ["lua54", "vendored"] }
++zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2"] }
++flate2 = "1"
++serde_json = "1"
+ 
+ [dev-dependencies]
+ env_logger = "0.11"
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index a5c9eaf..985781d 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -6,6 +6,9 @@ use zakuro_common::memory_map::PAGE_SIZE;
+ use zakuro_fs::ncch::ExHeader;
+ use zakuro_fs::{lz77, patch, FsError, Title};
+ 
++#[path = "packages.rs"]
++pub mod packages;
++
+ /// the folder a title's mods go in
+ pub fn dir(data_dir: &Path, program_id: u64) -> PathBuf {
+     let mods = data_dir.join("mods");
+@@ -115,14 +118,25 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+         return;
+     };
+     let dir = dir(data_dir, title.program_id());
+-    if !dir.is_dir() {
++    // the update's files go before the game's own
++    let read_game = |path: &str| {
++        let titles = [title.update().map(|update| &update.title), Some(&*title)];
++        titles.into_iter().flatten().find_map(|title| {
++            title.cpk_file(&dir, path).unwrap_or_else(|error| {
++                log::warn!("mods: {path} can't be read: {error}");
++                None
++            })
++        })
++    };
++    let files = packages::load(data_dir, title.program_id(), &read_game);
++    if !dir.is_dir() && files.is_empty() {
+         return;
+     }
+     if let Some((_, exheader)) = exheader(title, data_dir) {
+         log::info!("mods: the game's exheader is {}", dir.join(EXHEADER).display());
+         title.exheader = exheader;
+     }
+-    match title.lay_mods(&dir) {
++    match title.lay_mods(&dir, &files) {
+         Ok(Some(changes)) => log::info!(
+             "mods from {}: {} files replaced, {} added, {} patched, {} removed",
+             dir.display(),
+@@ -136,7 +150,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     }
+     // and over the update's files, a game reads those besides its own
+     if let Some(update) = title.update_mut() {
+-        match update.title.lay_mods(&dir) {
++        match update.title.lay_mods(&dir, &files) {
+             Ok(Some(changes)) => log::info!(
+                 "mods over the update's files: {} replaced, {} added, {} patched, {} removed",
+                 changes.replaced,
+@@ -148,4 +162,11 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+             Err(error) => log::warn!("mods: {} can't be laid over the update: {error}", dir.display()),
+         }
+     }
++    if !files.is_empty() {
++        let layers = [title.layered.as_ref(), title.update().and_then(|update| update.title.layered.as_ref())];
++        let used: Vec<&str> = layers.into_iter().flatten().flat_map(|layered| layered.packaged_files()).collect();
++        for file in files.iter().filter(|file| !used.contains(&file.path.as_str())) {
++            log::warn!("mods: the game has no {} to replace, it is left out", file.path);
++        }
++    }
+ }
+diff --git a/crates/zakuro-fs/src/layered.rs b/crates/zakuro-fs/src/layered.rs
+index 67b4eb1..ae9f5d7 100644
+--- a/crates/zakuro-fs/src/layered.rs
++++ b/crates/zakuro-fs/src/layered.rs
+@@ -6,6 +6,7 @@
+ 
+ use std::path::{Path, PathBuf};
+ 
++use crate::cpk_layer::{self, ChangedCpk, CpkFile};
+ use crate::romfs::RomFs;
+ use crate::romfs_build::{self, Dir, File};
+ use crate::{patch, FsError};
+@@ -33,6 +34,27 @@ enum Source {
+     Host(PathBuf),
+     /// a patched file, kept whole
+     Memory(Vec<u8>),
++    /// a CPK with mods' files in it, and where the rest of it comes from
++    Cpk(Box<ChangedCpk>, Box<Source>),
++}
++
++/// the game's CPKs, the second is the update's
++const GAME_CPK: &str = "DOF.cpk";
++const CPKS: [&str; 2] = [GAME_CPK, "DOF_patch.cpk"];
++
++/// reads a source from an offset of it
++fn read_source(source: &Source, image: &[u8], within: u64, dest: &mut [u8]) {
++    match source {
++        Source::Image(at) => {
++            let start = (at + within) as usize;
++            if let Some(bytes) = image.get(start..start + dest.len()) {
++                dest.copy_from_slice(bytes);
++            }
++        }
++        Source::Memory(data) => dest.copy_from_slice(&data[within as usize..within as usize + dest.len()]),
++        Source::Host(path) => read_host(path, within, dest),
++        Source::Cpk(cpk, original) => cpk.read(&|at, out| read_source(original, image, at, out), within, dest),
++    }
+ }
+ 
+ /// a stretch of the layered image after the metadata
+@@ -50,6 +72,8 @@ pub struct Layered {
+     pieces: Vec<Piece>,
+     size: u64,
+     pub changes: Changes,
++    /// the paths in the CPKs that mods' files were put at
++    packaged: Vec<String>,
+ }
+ 
+ impl std::fmt::Debug for Layered {
+@@ -61,21 +85,39 @@ impl std::fmt::Debug for Layered {
+ impl Layered {
+     /// romfs, a RomFS in image, w/ the mod in dir over it, None when the mod changes nothing in it
+     pub fn new(romfs: &RomFs, image: &[u8], dir: &Path) -> Result<Option<Layered>, FsError> {
+-        let mut tree = Tree::read(romfs)?;
++        Layered::with_files(romfs, image, dir, &[], false)
++    }
++
++    /// the paths in the CPKs that mods' files were put at
++    pub fn packaged_files(&self) -> impl Iterator<Item = &str> {
++        self.packaged.iter().map(String::as_str)
++    }
++
++    /// a file of the CPKs, unpacked, as the mod in dir leaves it; the update's CPK goes first
++    pub fn cpk_file(romfs: &RomFs, image: &[u8], dir: &Path, path: &str) -> Result<Option<Vec<u8>>, FsError> {
++        let mut tree = Tree::with_mod(romfs, image, dir, &mut Changes::default())?;
+         let content = tree.content();
+-        let mut changes = Changes::default();
+-        let files = dir.join("romfs");
+-        if files.is_dir() {
+-            tree.lay(&files, content, &mut changes)?;
+-        }
+-        let patches = dir.join("romfs_ext");
+-        if patches.is_dir() {
+-            tree.patch(&patches, content, (romfs, image), &mut changes)?;
++        for name in CPKS.iter().rev() {
++            let Some(leaf) = tree.find_file(content, name) else { continue };
++            let Some(original) = tree.source(leaf, romfs) else { continue };
++            let file = cpk_layer::read_file(&|at, out| read_source(&original, image, at, out), tree.leaves[leaf].size, path)?;
++            if file.is_some() {
++                return Ok(file);
++            }
+         }
++        Ok(None)
++    }
++
++    /// as new, w/ files put into the CPKs too
++    /// files the game doesn't have go into the update's CPK, or the game's own when it has no update
++    pub fn with_files(romfs: &RomFs, image: &[u8], dir: &Path, packaged: &[CpkFile], has_update: bool) -> Result<Option<Layered>, FsError> {
++        let mut changes = Changes::default();
++        let mut tree = Tree::with_mod(romfs, image, dir, &mut changes)?;
++        let packaged = tree.change_cpks(tree.content(), packaged, has_update, (romfs, image), &mut changes);
+         if !changes.any() {
+             return Ok(None);
+         }
+-        Ok(Some(tree.layout(romfs, changes)))
++        Ok(Some(Layered { packaged, ..tree.layout(romfs, changes) }))
+     }
+ 
+     /// how many bytes the layered image has
+@@ -113,16 +155,7 @@ impl Layered {
+             }
+             let dest = &mut out[(from - offset) as usize..(to - offset) as usize];
+             let within = from - piece.start;
+-            match &piece.source {
+-                Source::Image(at) => {
+-                    let start = (at + within) as usize;
+-                    if let Some(bytes) = image.get(start..start + dest.len()) {
+-                        dest.copy_from_slice(bytes);
+-                    }
+-                }
+-                Source::Memory(data) => dest.copy_from_slice(&data[within as usize..within as usize + dest.len()]),
+-                Source::Host(path) => read_host(path, within, dest),
+-            }
++            read_source(&piece.source, image, within, dest);
+         }
+         count
+     }
+@@ -159,6 +192,8 @@ impl Layered {
+             Source::Image(_) => return None,
+             Source::Memory(data) => bytes.copy_from_slice(data),
+             Source::Host(path) => read_host(path, 0, &mut bytes),
++            // only small files are asked for, the game's modules
++            Source::Cpk(..) => return None,
+         }
+         Some(bytes)
+     }
+@@ -183,6 +218,28 @@ struct Tree {
+ }
+ 
+ impl Tree {
++    /// the game's tree w/ the mod in dir over it
++    fn with_mod(romfs: &RomFs, image: &[u8], dir: &Path, changes: &mut Changes) -> Result<Tree, FsError> {
++        let mut tree = Tree::read(romfs)?;
++        let content = tree.content();
++        let files = dir.join("romfs");
++        if files.is_dir() {
++            tree.lay(&files, content, changes)?;
++        }
++        let patches = dir.join("romfs_ext");
++        if patches.is_dir() {
++            tree.patch(&patches, content, (romfs, image), changes)?;
++        }
++        Ok(tree)
++    }
++
++    /// takes a leaf's data out of the tree
++    fn source(&mut self, leaf: usize, romfs: &RomFs) -> Option<Source> {
++        let leaf = &mut self.leaves[leaf];
++        let game = leaf.game.map(|at| Source::Image(romfs.base + romfs.header.file_data_offset as u64 + at));
++        leaf.modded.take().or(game)
++    }
++
+     fn read(romfs: &RomFs) -> Result<Tree, FsError> {
+         let root = romfs.root()?;
+         let mut tree = Tree { dirs: vec![dir(root.name.clone(), 0)], leaves: Vec::new(), game_data: 0 };
+@@ -302,6 +359,36 @@ impl Tree {
+         Ok(())
+     }
+ 
++    /// puts files into the CPKs in the dir at, returns the paths of those that went in
++    fn change_cpks(&mut self, at: usize, files: &[CpkFile], has_update: bool, (romfs, image): (&RomFs, &[u8]), changes: &mut Changes) -> Vec<String> {
++        let mut paths = Vec::new();
++        if files.is_empty() {
++            return paths;
++        }
++        for name in CPKS {
++            let Some(index) = self.find_file(at, name) else { continue };
++            let from_mod = self.leaves[index].modded.is_some();
++            let Some(original) = self.source(index, romfs) else { continue };
++            let leaf = &mut self.leaves[index];
++            match ChangedCpk::new(&|at, out| read_source(&original, image, at, out), leaf.size, files, !(has_update && name == GAME_CPK)) {
++                Ok(Some(cpk)) => {
++                    log::info!("mods: {name}: {} files replaced, {} added", cpk.replaced.len(), cpk.added.len());
++                    paths.extend(cpk.replaced.iter().chain(&cpk.added).cloned());
++                    leaf.size = cpk.size;
++                    leaf.modded = Some(Source::Cpk(Box::new(cpk), Box::new(original)));
++                    changes.replaced += !from_mod as usize;
++                    continue;
++                }
++                Ok(None) => {}
++                Err(error) => log::warn!("mods: {name} stays as it is: {error}"),
++            }
++            if from_mod {
++                leaf.modded = Some(original);
++            }
++        }
++        paths
++    }
++
+     /// a leaf's bytes as they are now, a patch goes over what romfs/ put there when it put something
+     fn data(&self, leaf: usize, (romfs, image): (&RomFs, &[u8])) -> Result<Vec<u8>, FsError> {
+         let leaf = &self.leaves[leaf];
+@@ -345,7 +432,7 @@ impl Tree {
+         let game = Piece { start: base, size: self.game_data, source: Source::Image(romfs.base + romfs.header.file_data_offset as u64) };
+         let mut pieces = vec![game];
+         pieces.extend(modded.into_iter().map(|piece| Piece { start: base + piece.start, ..piece }));
+-        Layered { meta, pieces, size: base + end, changes }
++        Layered { meta, pieces, size: base + end, changes, packaged: Vec::new() }
+     }
+ }
+ 
+diff --git a/crates/zakuro-fs/src/lib.rs b/crates/zakuro-fs/src/lib.rs
+index 673fc6a..00a1306 100644
+--- a/crates/zakuro-fs/src/lib.rs
++++ b/crates/zakuro-fs/src/lib.rs
+@@ -2,6 +2,7 @@
+ //! RomFS and the BLZ compression the CTR SDK applies to .code
+ 
+ pub mod cia;
++pub mod cpk_layer;
+ pub mod dlp;
+ pub mod exefs;
+ pub mod layered;
+@@ -296,12 +297,20 @@ impl Title {
+         &self.image.data()[start..start + ExHeader::HASHED_SIZE]
+     }
+ 
+-    /// lays the mod in dir over the RomFS, returns what it changed if it changed anything
+-    pub fn lay_mods(&mut self, dir: &Path) -> Result<Option<layered::Changes>, FsError> {
++    /// a file of the CPKs in the RomFS, unpacked, as the mod in dir leaves it
++    pub fn cpk_file(&self, dir: &Path, path: &str) -> Result<Option<Vec<u8>>, FsError> {
++        match &self.romfs {
++            Some(romfs) => layered::Layered::cpk_file(romfs, self.image.data(), dir, path),
++            None => Ok(None),
++        }
++    }
++
++    /// lays the mod in dir over the RomFS and puts files into its CPKs, returns what it changed if it changed anything
++    pub fn lay_mods(&mut self, dir: &Path, files: &[cpk_layer::CpkFile]) -> Result<Option<layered::Changes>, FsError> {
+         let Some(romfs) = &self.romfs else {
+             return Ok(None);
+         };
+-        let layered = layered::Layered::new(romfs, self.image.data(), dir)?;
++        let layered = layered::Layered::with_files(romfs, self.image.data(), dir, files, self.update.is_some())?;
+         let changes = layered.as_ref().map(|layered| layered.changes);
+         self.layered = layered.map(std::sync::Arc::new);
+         Ok(changes)

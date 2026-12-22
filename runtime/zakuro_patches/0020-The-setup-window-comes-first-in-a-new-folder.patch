@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 15:46:03 -0500
+Subject: [PATCH] The setup window comes first in a new folder
+
+---
+ crates/zakuro/src/lib.rs      | 35 ++++++++++++++++++++++++++++++-----
+ crates/zakuro/src/settings.rs |  3 +++
+ 2 files changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 70cc02c..bdaa619 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -465,6 +465,11 @@ fn run_headless(system: &mut System, frames: u64) {
+     }
+ }
+ 
++/// this folder's name in Settings::set_up. None outside a release
++fn set_up_name() -> Option<String> {
++    release::root().map(|root| root.to_string_lossy().to_lowercase())
++}
++
+ /// a game being played
+ struct Running {
+     system: System,
+@@ -857,7 +862,11 @@ impl App {
+             self.game = Some(Running::new(system, PathBuf::new(), "test pattern".to_owned()));
+             self.paused = true;
+         } else {
+-            self.boot();
++            if self.is_first_start() {
++                self.check_files();
++            } else {
++                self.boot();
++            }
+             if let Some(problem) = self.setup.problem.as_ref().filter(|_| self.options.headless.is_some()) {
+                 eprintln!("zakuro: {problem}");
+                 std::process::exit(1);
+@@ -880,13 +889,29 @@ impl App {
+     /// starts the player's game, or shows what is wrong w/ their files
+     fn boot(&mut self) {
+         self.setup.problem = None;
+-        if let Err(problem) = self.find_game().and_then(|rom| self.play(&rom).map_err(Problem::Failed)) {
+-            log::warn!("no game: {problem}");
+-            self.back_to_library();
+-            self.show_setup(problem);
++        match self.find_game().and_then(|rom| self.play(&rom).map_err(Problem::Failed).map(|()| rom)) {
++            Ok(rom) => {
++                let folder = set_up_name().filter(|_| self.options.headless.is_none() && release::is_in_roms(&rom));
++                if folder.is_some_and(|folder| self.settings.set_up.insert(folder)) {
++                    self.settings.save();
++                }
++            }
++            Err(problem) => {
++                log::warn!("no game: {problem}");
++                self.back_to_library();
++                self.show_setup(problem);
++            }
+         }
+     }
+ 
++    /// has the player never started a game in this folder? Then the setup window comes first, whatever is in roms\: files put
++    /// there beforehand say nothing about which game is wanted. A game named on the command line is what is wanted
++    fn is_first_start(&self) -> bool {
++        let named = self.options.rom.as_deref().is_some_and(|rom| !release::is_in_roms(Path::new(rom)));
++        let by_hand = self.options.headless.is_none() && !self.options.take_pictures && self.options.state_load.is_none();
++        self.linked.is_some() && by_hand && !named && set_up_name().is_some_and(|folder| !self.settings.set_up.contains(&folder))
++    }
++
+     /// looks at the player's files again and shows the result. A game that can be played waits for its button: more files
+     /// may be on their way, and it may not be the one the player is after
+     fn check_files(&mut self) {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 1f876bb..fafe730 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -575,6 +575,8 @@ pub struct Settings {
+     pub region: Option<String>,
+     /// the regions whose game the player chose to play w/o its update
+     pub without_update: std::collections::BTreeSet<String>,
++    /// the program's folders in which the player has started a game, in any other the setup window comes first
++    pub set_up: std::collections::BTreeSet<String>,
+     /// look for a newer release at the start
+     pub check_for_updates: bool,
+     /// a picture behind the library
+@@ -630,6 +632,7 @@ impl Default for Settings {
+             save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
+             region: None,
+             without_update: std::collections::BTreeSet::new(),
++            set_up: std::collections::BTreeSet::new(),
+             check_for_updates: true,
+             background: None,
+             background_opacity: 0.35,

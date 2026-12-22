@@ -51,6 +51,7 @@ PRELUDE = """namespace std { class bad_alloc {}; }
 #define __softfp __attribute__((pcs("aapcs")))
 #define __nop() ((void)0)
 #define __schedule_barrier() ((void)0)
+#define __weak
 """
 
 def arguments_from_registers(types):

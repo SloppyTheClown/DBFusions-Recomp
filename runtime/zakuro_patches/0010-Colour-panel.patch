@@ -1,0 +1,1411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 20 Dec 2026 16:16:54 -0500
+Subject: [PATCH] Colour panel
+
+---
+ crates/zakuro/src/colour_panel.rs | 1287 +++++++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs          |   31 +
+ crates/zakuro/src/menus.rs        |    2 +
+ 3 files changed, 1320 insertions(+)
+ create mode 100644 crates/zakuro/src/colour_panel.rs
+
+diff --git a/crates/zakuro/src/colour_panel.rs b/crates/zakuro/src/colour_panel.rs
+new file mode 100644
+index 0000000..47ae617
+--- /dev/null
++++ b/crates/zakuro/src/colour_panel.rs
+@@ -0,0 +1,1287 @@
++//! the custom colour page on the game's bottom screen, while the game has a colour page open. The game's page stays as it is,
++//! w/ a "Custom Color" button under its swatches (Y does it too); that opens our page in the same screen: the game hides its
++//! swatches (the GameOverlay does that on Page(true)) and keeps its background, header and back button, and ours is drawn in
++//! their place in the game's style. The controller drives our page: the focused cell shows its colours on the character, A
++//! selects them, Confirm saves them the game's way and B or the game's back button put the colours from before back. The
++//! words say "color" as the game's own screens do (user tests 2026-12-21)
++
++use std::f32::consts::TAU;
++
++use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
++use zakuro_core::services::hid::{InputState, PadState};
++
++/// what a GameOverlay offers while the game has a colour choice open
++#[derive(Clone, Debug, PartialEq)]
++pub struct ColourPanel {
++    /// a new number starts the panel over, on the game's page
++    pub id: u32,
++    pub title: String,
++    /// the colours being chosen (a top's main colour and its trim, say), w/ what each one is now; RGB from 0 to 1
++    pub channels: Vec<(String, [f32; 3])>,
++    /// the game's own color sets: each one the colour it gives every channel, in the order of channels
++    pub swatches: Vec<Vec<[f32; 3]>>,
++    /// the set that is chosen, None for colours of the player's own
++    pub picked: Option<usize>,
++    /// the player's kept colours, None for an empty slot
++    pub slots: Vec<Option<[f32; 3]>>,
++    /// the player's own sets for this page: a colour for each channel
++    pub sets: Vec<Vec<[f32; 3]>>,
++    /// the game's back button was pressed while our page was open
++    pub back: bool,
++}
++
++/// what the player did
++#[derive(Clone, Debug, PartialEq)]
++pub enum ColourChoice {
++    /// one of the game's color sets
++    Swatch(usize),
++    /// any colour for a channel
++    Channel(usize, [f32; 3]),
++    /// keep a colour in a slot, or empty it
++    SaveSlot(usize, [f32; 3]),
++    ClearSlot(usize),
++    /// our page opens (the game hides its swatches) or closes (it shows them again)
++    Page(bool),
++    /// keep these colours, one a channel, as a set of the player's own; or remove one
++    SaveSet(Vec<[f32; 3]>),
++    ClearSet(usize),
++    /// the player moved the game's cursor while the "Custom Color" button had the focus: what it's on is the choice again
++    GameCursor,
++}
++
++/// colours the character can have: a game's set, or colours of the player's own, one a channel
++#[derive(Clone, Debug, PartialEq)]
++enum Look {
++    Set(usize),
++    Own(Vec<[f32; 3]>),
++}
++
++/// what the controller is on
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Focus {
++    Tab(usize),
++    Wheel,
++    Set(usize),
++    /// the player's sets; the one after the last is "save the colours as a set"
++    Mine(usize),
++    Slot(usize),
++    Done,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Direction {
++    Up,
++    Down,
++    Left,
++    Right,
++}
++
++/// the page's state, between frames
++#[derive(Default)]
++pub struct ColourPicker {
++    panel: Option<ColourPanel>,
++    id: u32,
++    /// our page is open
++    custom: bool,
++    channel: usize,
++    /// the wheel's colour as hue, saturation and value: a hue stays put while the colour is grey
++    hsv: [f32; 3],
++    focus: Option<Focus>,
++    /// the wheel is being moved, from this colour (hsv) that B goes back to
++    editing: Option<[f32; 3]>,
++    /// what A chose last, what the page opened with, what the character shows (sent last)
++    selected: Option<Look>,
++    entry: Option<Look>,
++    shown: Option<Look>,
++    /// the first row of the game's sets in sight
++    sets_top: usize,
++    held_before: PadState,
++    repeat: Option<(Direction, u32)>,
++    /// Confirm: frames to wait for the game's swatches to show again, then frames A is held for the game
++    confirm_wait: u32,
++    press_a: u32,
++    choices: Vec<ColourChoice>,
++    /// the game's sound for a press of ours: Some(false) its decide sound, Some(true) its back sound
++    sound: Option<bool>,
++    /// the game's page has the "Custom Color" button focused: the character has custom colours, which the game's cursor
++    /// can't stand on (it waits on the first swatch); A opens our page, a direction gives the cursor back to the game
++    on_button: bool,
++}
++
++/// held directions move again after this many frames, then every REPEAT_EVERY
++const REPEAT_DELAY: u32 = 14;
++const REPEAT_EVERY: u32 = 4;
++/// the circle pad counts as a direction past this
++const STICK_DIRECTION: f32 = 0.5;
++/// wheel moves a frame (as a share of the wheel's radius / of the value) w/ the stick all the way or the D-pad
++const STICK_SPEED: f32 = 0.035;
++const VALUE_SPEED: f32 = 0.02;
++/// Confirm: the game's swatches are shown in the frame after Page(false), A goes to them after that
++const CONFIRM_WAIT: u32 = 2;
++const CONFIRM_PRESS: u32 = 2;
++/// a channel's colour counts as the one shown within this, the game keeps floats
++const SAME: f32 = 1.0 / 512.0;
++
++// ---- where things are, in the bottom screen's own pixels (320 x 240); the game's page (capture 2026-12-21): header to y 34,
++// swatches in 3 rows between x 43 and 263, y 50 to 197, the back button in the corner left of x 48 below y 200 ----
++const SCREEN: Vec2 = Vec2::new(320.0, 240.0);
++/// our page, between the header and the button row; the back corner stays the game's
++const PAGE: Rect = Rect { min: Pos2::new(6.0, 35.0), max: Pos2::new(314.0, 199.0) };
++/// the "Custom Color" / "Confirm" button, as wide as the game's rows of swatches
++const BUTTON: Rect = Rect { min: Pos2::new(52.0, 204.0), max: Pos2::new(264.0, 232.0) };
++const TAB_HEIGHT: f32 = 14.0;
++const LABEL: f32 = 10.0;
++const CELL: f32 = 12.0;
++const GAP: f32 = 3.0;
++const SLOT_GAP: f32 = 2.5;
++/// a set's stripes are at least this wide
++const STRIPE: f32 = 3.0;
++const SETS_ROWS: usize = 3;
++const WHEEL_LARGEST: f32 = 108.0;
++/// the right column (sets, own sets, slots) starts here
++const RIGHT: f32 = 138.0;
++
++// the game's look: white cells w/ a red shadow, a yellow glow on the focused one, dark text, white outlined in black on the page
++const SHADOW: Color32 = Color32::from_rgb(220, 20, 20);
++const GLOW: Color32 = Color32::from_rgb(255, 214, 0);
++const GLOW_EDGE: Color32 = Color32::from_rgb(255, 140, 0);
++const INK: Color32 = Color32::from_rgb(50, 26, 12);
++const PAPER: Color32 = Color32::WHITE;
++const FOCUSED_PAPER: Color32 = Color32::from_rgb(255, 244, 170);
++
++/// where each part of our page is, for a panel
++struct Layout {
++    tabs: Vec<Rect>,
++    wheel: Rect,
++    bar: Rect,
++    now: Rect,
++    set_cell: Vec2,
++    sets_label: Pos2,
++    sets_at: Pos2,
++    sets_per_row: usize,
++    mine_label: Pos2,
++    mine_at: Pos2,
++    mine_most: usize,
++    slots_label: Pos2,
++    slots_at: Pos2,
++    slots_per_row: usize,
++}
++
++impl Layout {
++    fn new(panel: &ColourPanel) -> Self {
++        let count = panel.channels.len();
++        let mut tabs = Vec::new();
++        let mut top = PAGE.top() + 2.0;
++        if count > 1 {
++            let width = ((PAGE.width() - 4.0) / count as f32 - 2.0).min(76.0);
++            for at in 0..count {
++                let left = PAGE.left() + 2.0 + at as f32 * (width + 2.0);
++                tabs.push(Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, TAB_HEIGHT)));
++            }
++            top += TAB_HEIGHT + 5.0;
++        }
++        let wheel_size = (PAGE.bottom() - top - 18.0).min(WHEEL_LARGEST);
++        let wheel = Rect::from_min_size(Pos2::new(PAGE.left() + 4.0, top), Vec2::splat(wheel_size));
++        let bar = Rect::from_min_size(Pos2::new(wheel.right() + 5.0, top), Vec2::new(9.0, wheel_size));
++        let now = Rect::from_min_size(Pos2::new(wheel.left(), wheel.bottom() + 4.0), Vec2::new(bar.right() - wheel.left(), 12.0));
++        let stripes = panel.swatches.iter().map(Vec::len).max().unwrap_or(1).max(count).max(1);
++        let set_cell = Vec2::new(CELL.max(STRIPE * stripes as f32), CELL);
++        let width = PAGE.right() - RIGHT - 2.0;
++        let per_row = |cell: f32, gap: f32| (((width + gap) / (cell + gap)).floor() as usize).max(1);
++        let sets_label = Pos2::new(RIGHT, top);
++        let sets_at = Pos2::new(RIGHT, top + LABEL);
++        let sets_per_row = per_row(set_cell.x, GAP);
++        let sets_rows = panel.swatches.len().div_ceil(sets_per_row).clamp(1, SETS_ROWS);
++        let mine_label = Pos2::new(RIGHT, sets_at.y + sets_rows as f32 * (CELL + GAP) + 2.0);
++        let mine_at = mine_label + Vec2::new(0.0, LABEL);
++        let slots_label = Pos2::new(RIGHT, mine_at.y + CELL + GAP + 2.0);
++        Self {
++            tabs,
++            wheel,
++            bar,
++            now,
++            set_cell,
++            sets_label,
++            sets_at,
++            sets_per_row,
++            mine_label,
++            mine_at,
++            mine_most: per_row(set_cell.x, GAP).saturating_sub(1).max(1),
++            slots_label,
++            slots_at: slots_label + Vec2::new(0.0, LABEL),
++            slots_per_row: per_row(CELL, SLOT_GAP),
++        }
++    }
++
++    fn set_rect(&self, index: usize, top_row: usize) -> Option<Rect> {
++        let row = (index / self.sets_per_row).checked_sub(top_row).filter(|&row| row < SETS_ROWS)?;
++        let at = self.sets_at + Vec2::new((index % self.sets_per_row) as f32 * (self.set_cell.x + GAP), row as f32 * (CELL + GAP));
++        Some(Rect::from_min_size(at, self.set_cell))
++    }
++
++    fn mine_rect(&self, index: usize) -> Rect {
++        Rect::from_min_size(self.mine_at + Vec2::new(index as f32 * (self.set_cell.x + GAP), 0.0), self.set_cell)
++    }
++
++    fn slot_rect(&self, index: usize) -> Rect {
++        let at = self.slots_at + Vec2::new((index % self.slots_per_row) as f32 * (CELL + SLOT_GAP), (index / self.slots_per_row) as f32 * (CELL + SLOT_GAP));
++        Rect::from_min_size(at, Vec2::splat(CELL))
++    }
++
++    /// the cells of the player's sets: one each, then "save" while there's room
++    fn mine_cells(&self, panel: &ColourPanel) -> usize {
++        panel.sets.len().min(self.mine_most) + usize::from(panel.sets.len() < self.mine_most)
++    }
++
++    /// the grids of the right column, top to bottom: (focus maker, cells, per row)
++    fn grids(&self, panel: &ColourPanel) -> [(fn(usize) -> Focus, usize, usize); 3] {
++        [(Focus::Set, panel.swatches.len(), self.sets_per_row), (Focus::Mine, self.mine_cells(panel), self.mine_most + 1), (Focus::Slot, panel.slots.len(), self.slots_per_row)]
++    }
++}
++
++impl ColourPicker {
++    /// takes in what the game offers now, None while it has no colour page open
++    pub fn show(&mut self, panel: Option<ColourPanel>) {
++        match &panel {
++            Some(new) if self.panel.is_some() && new.id == self.id => {
++                if new.back && self.custom {
++                    self.panel = panel;
++                    self.back();
++                    return;
++                }
++            }
++            Some(new) => {
++                // another page: ours was for the one before
++                if self.custom {
++                    self.choices.push(ColourChoice::Page(false));
++                }
++                *self = Self { id: new.id, held_before: self.held_before, choices: std::mem::take(&mut self.choices), ..Self::default() };
++                self.on_button = new.picked.is_none();
++            }
++            None => {
++                self.custom = false;
++                self.confirm_wait = 0;
++                self.press_a = 0;
++            }
++        }
++        self.panel = panel;
++        if let (Some(panel), None) = (&self.panel, self.editing) {
++            // the wheel shows the chosen colour of its channel
++            let colours = self.colours(panel, self.selected.as_ref());
++            if let Some(&now) = colours.get(self.channel) {
++                if !same(hsv_to_rgb(self.hsv), now) {
++                    self.set_wheel(now);
++                }
++            }
++        }
++    }
++
++    /// the sound a press of ours asked for since the last call: Some(true) is the game's back sound, Some(false) its decide sound
++    pub fn take_sound(&mut self) -> Option<bool> {
++        self.sound.take()
++    }
++
++    /// what the player did since the last call
++    pub fn take_choices(&mut self) -> Vec<ColourChoice> {
++        std::mem::take(&mut self.choices)
++    }
++
++    /// is our page open (the controller is ours)
++    pub fn is_open(&self) -> bool {
++        self.custom
++    }
++
++    /// the colours of a look, one a channel; None: what the game shows
++    fn colours(&self, panel: &ColourPanel, look: Option<&Look>) -> Vec<[f32; 3]> {
++        let shown = || panel.channels.iter().map(|channel| channel.1).collect::<Vec<_>>();
++        let mut colours = match look {
++            Some(Look::Set(index)) => panel.swatches.get(*index).cloned().unwrap_or_else(shown),
++            Some(Look::Own(colours)) => colours.clone(),
++            None => shown(),
++        };
++        colours.resize(panel.channels.len(), [0.0; 3]);
++        colours
++    }
++
++    fn set_wheel(&mut self, rgb: [f32; 3]) {
++        let hsv = rgb_to_hsv(rgb);
++        // grey has no hue and black no saturation either: keep the wheel's
++        self.hsv = [if hsv[1] > 0.0 && hsv[2] > 0.0 { hsv[0] } else { self.hsv[0] }, if hsv[2] > 0.0 { hsv[1] } else { self.hsv[1] }, hsv[2]];
++    }
++
++    /// the selection w/ the focused channel changed to `rgb`
++    fn with_channel(&self, panel: &ColourPanel, rgb: [f32; 3]) -> Look {
++        let mut colours = self.colours(panel, self.selected.as_ref());
++        if let Some(colour) = colours.get_mut(self.channel) {
++            *colour = rgb;
++        }
++        Look::Own(colours)
++    }
++
++    /// what the character shows now: the focused cell's colours, or the wheel's while it moves, else the selection
++    fn preview(&self, panel: &ColourPanel) -> Option<Look> {
++        if self.editing.is_some() {
++            return Some(self.with_channel(panel, hsv_to_rgb(self.hsv)));
++        }
++        match self.focus {
++            Some(Focus::Set(index)) if index < panel.swatches.len() => Some(Look::Set(index)),
++            Some(Focus::Mine(index)) if index < panel.sets.len() => Some(Look::Own(self.colours(panel, Some(&Look::Own(panel.sets[index].clone()))))),
++            Some(Focus::Slot(index)) => match panel.slots.get(index) {
++                Some(Some(colour)) => Some(self.with_channel(panel, *colour)),
++                _ => self.selected.clone(),
++            },
++            _ => self.selected.clone(),
++        }
++    }
++
++    /// shows a look on the character, if it doesn't already
++    fn send(&mut self, panel: &ColourPanel, look: Look, again: bool) {
++        if !again && self.shown.as_ref() == Some(&look) {
++            return;
++        }
++        match &look {
++            Look::Set(index) => self.choices.push(ColourChoice::Swatch(*index)),
++            Look::Own(colours) => {
++                for (channel, colour) in colours.iter().enumerate().take(panel.channels.len()) {
++                    self.choices.push(ColourChoice::Channel(channel, *colour));
++                }
++            }
++        }
++        self.shown = Some(look);
++    }
++
++    fn open_page(&mut self, panel: &ColourPanel) {
++        let look = match panel.picked {
++            Some(index) => Look::Set(index),
++            None => Look::Own(self.colours(panel, None)),
++        };
++        self.custom = true;
++        self.channel = 0;
++        self.editing = None;
++        self.focus = Some(panel.picked.map_or(Focus::Wheel, Focus::Set));
++        self.selected = Some(look.clone());
++        self.entry = Some(look.clone());
++        self.shown = Some(look);
++        self.repeat = None;
++        let first = self.colours(panel, self.selected.as_ref()).first().copied();
++        if let Some(rgb) = first {
++            self.set_wheel(rgb);
++        }
++        self.keep_in_sight(panel);
++        self.choices.push(ColourChoice::Page(true));
++        self.sound = Some(false);
++    }
++
++    /// B or the game's back button: the colours from before, and the game's page
++    fn back(&mut self) {
++        let (Some(panel), Some(entry)) = (self.panel.clone(), self.entry.clone()) else { return };
++        self.send(&panel, entry.clone(), false);
++        // on_button stays: the game's cursor is where it was
++        self.selected = Some(entry);
++        self.custom = false;
++        self.editing = None;
++        self.choices.push(ColourChoice::Page(false));
++    }
++
++    /// Confirm: the selection is sent again (it becomes what the game's A saves), the game's page is back, and A goes to it
++    fn confirm(&mut self, panel: &ColourPanel) {
++        if let Some(look) = self.selected.clone() {
++            self.send(panel, look, true);
++        }
++        self.custom = false;
++        self.on_button = false;
++        self.editing = None;
++        self.choices.push(ColourChoice::Page(false));
++        self.confirm_wait = CONFIRM_WAIT;
++        self.press_a = CONFIRM_PRESS;
++    }
++
++    /// A, or a click, on a cell
++    fn activate(&mut self, panel: &ColourPanel, focus: Focus) {
++        self.focus = Some(focus);
++        if focus != Focus::Done {
++            // Confirm presses the game's A, and the game plays its own sound for that
++            self.sound = Some(false);
++        }
++        match focus {
++            Focus::Tab(index) => self.choose_channel(panel, index),
++            Focus::Wheel => self.editing = Some(self.hsv),
++            Focus::Set(index) if index < panel.swatches.len() => self.selected = Some(Look::Set(index)),
++            Focus::Mine(index) if index < panel.sets.len() => self.selected = Some(Look::Own(self.colours(panel, Some(&Look::Own(panel.sets[index].clone()))))),
++            Focus::Mine(_) => self.choices.push(ColourChoice::SaveSet(self.colours(panel, self.selected.as_ref()))),
++            Focus::Slot(index) => match panel.slots.get(index) {
++                Some(Some(colour)) => self.selected = Some(self.with_channel(panel, *colour)),
++                Some(None) => self.keep_slot(panel, index),
++                None => {}
++            },
++            Focus::Done => self.confirm(panel),
++            Focus::Set(_) => {}
++        }
++    }
++
++    /// the wheel's colour is kept: it's the selection
++    fn keep_wheel(&mut self, panel: &ColourPanel) {
++        if self.editing.take().is_some() {
++            self.sound = Some(false);
++            self.selected = Some(self.with_channel(panel, hsv_to_rgb(self.hsv)));
++        }
++    }
++
++    fn keep_slot(&mut self, panel: &ColourPanel, slot: usize) {
++        let colour = self.colours(panel, self.selected.as_ref()).get(self.channel).copied().unwrap_or_default();
++        self.choices.push(ColourChoice::SaveSlot(slot, colour));
++    }
++
++    fn choose_channel(&mut self, panel: &ColourPanel, channel: usize) {
++        if channel < panel.channels.len() {
++            self.channel = channel;
++            if let Some(&rgb) = self.colours(panel, self.selected.as_ref()).get(channel) {
++                self.set_wheel(rgb);
++            }
++        }
++    }
++
++    /// X: empties the focused slot or removes the focused set of the player's
++    fn clear(&mut self, panel: &ColourPanel) {
++        match self.focus {
++            Some(Focus::Mine(index)) if index < panel.sets.len() => self.choices.push(ColourChoice::ClearSet(index)),
++            Some(Focus::Slot(index)) if panel.slots.get(index).is_some_and(Option::is_some) => self.choices.push(ColourChoice::ClearSlot(index)),
++            _ => return,
++        }
++        self.sound = Some(true);
++    }
++
++    /// the game's sets scroll so the focused one is in sight
++    fn keep_in_sight(&mut self, panel: &ColourPanel) {
++        if let Some(Focus::Set(index)) = self.focus {
++            let row = index / Layout::new(panel).sets_per_row;
++            if row < self.sets_top {
++                self.sets_top = row;
++            } else if row >= self.sets_top + SETS_ROWS {
++                self.sets_top = row + 1 - SETS_ROWS;
++            }
++        }
++    }
++
++    /// the focus one step on
++    fn moved(&self, panel: &ColourPanel, layout: &Layout, from: Focus, direction: Direction) -> Focus {
++        let tabs = panel.channels.len() > 1;
++        let grids = layout.grids(panel);
++        let first_grid = grids.iter().position(|grid| grid.1 > 0);
++        let last_grid = grids.iter().rposition(|grid| grid.1 > 0);
++        let in_grid = match from {
++            Focus::Set(index) => Some((0, index)),
++            Focus::Mine(index) => Some((1, index)),
++            Focus::Slot(index) => Some((2, index)),
++            _ => None,
++        };
++        if let Some((grid, index)) = in_grid {
++            let (make, count, per_row) = grids[grid];
++            let column = index % per_row;
++            return match direction {
++                Direction::Left if column == 0 => Focus::Wheel,
++                Direction::Left => make(index - 1),
++                Direction::Right if column + 1 < per_row && index + 1 < count => make(index + 1),
++                Direction::Right => from,
++                Direction::Up if index >= per_row => make(index - per_row),
++                Direction::Up => match grids[..grid].iter().rposition(|grid| grid.1 > 0) {
++                    Some(above) => {
++                        let (make, count, per_row) = grids[above];
++                        let last_row = (count - 1) / per_row * per_row;
++                        make((last_row + column).min(count - 1))
++                    }
++                    None if tabs => Focus::Tab(self.channel),
++                    None => from,
++                },
++                Direction::Down if index + per_row < count => make(index + per_row),
++                // a shorter last row: its last cell
++                Direction::Down if (index / per_row) < (count - 1) / per_row => make(count - 1),
++                Direction::Down => match grids[grid + 1..].iter().position(|grid| grid.1 > 0) {
++                    Some(below) => {
++                        let (make, count, _) = grids[grid + 1 + below];
++                        make(column.min(count - 1))
++                    }
++                    None => Focus::Done,
++                },
++            };
++        }
++        let first_of = |grid: usize| {
++            let (make, _, per_row) = grids[grid];
++            make(if grid == 0 { self.sets_top * per_row } else { 0 })
++        };
++        match (from, direction) {
++            (Focus::Tab(index), Direction::Left) => Focus::Tab(index.saturating_sub(1)),
++            (Focus::Tab(index), Direction::Right) => Focus::Tab((index + 1).min(panel.channels.len().saturating_sub(1))),
++            (Focus::Tab(_), Direction::Down) => Focus::Wheel,
++            (Focus::Wheel, Direction::Up) if tabs => Focus::Tab(self.channel),
++            (Focus::Wheel, Direction::Right) => first_grid.map_or(from, first_of),
++            (Focus::Wheel, Direction::Down) => Focus::Done,
++            (Focus::Done, Direction::Up) => match last_grid {
++                Some(grid) => {
++                    let (make, count, per_row) = grids[grid];
++                    make((count - 1) / per_row * per_row)
++                }
++                None => Focus::Wheel,
++            },
++            (Focus::Done, Direction::Left) => Focus::Wheel,
++            _ => from,
++        }
++    }
++
++    /// a held direction, once and then again after a while
++    fn step(&mut self, held: Option<Direction>) -> Option<Direction> {
++        let Some(direction) = held else {
++            self.repeat = None;
++            return None;
++        };
++        match &mut self.repeat {
++            Some((before, frames)) if *before == direction => {
++                *frames += 1;
++                (*frames >= REPEAT_DELAY && (*frames - REPEAT_DELAY) % REPEAT_EVERY == 0).then_some(direction)
++            }
++            _ => {
++                self.repeat = Some((direction, 0));
++                Some(direction)
++            }
++        }
++    }
++
++    /// the controller, each frame before the game gets it: on the game's page Y opens ours, on ours everything is ours.
++    /// Returns the buttons the game shouldn't see till they're let go (the press that opened or closed our page)
++    pub fn pad(&mut self, input: &mut InputState) -> PadState {
++        let held = input.buttons;
++        let pressed = held & !self.held_before;
++        self.held_before = held;
++        let Some(panel) = self.panel.clone() else { return PadState::empty() };
++        if !self.custom {
++            // the A that confirmed is held back from the game till it's let go (lib.rs withholds it), so ours waits for that too
++            if self.press_a > 0 && held.contains(PadState::A) {
++            } else if self.confirm_wait > 0 {
++                self.confirm_wait -= 1;
++            } else if self.press_a > 0 {
++                self.press_a -= 1;
++                input.buttons |= PadState::A;
++            }
++            if self.on_button && self.press_a == 0 {
++                let moved = held.intersects(PadState::UP | PadState::DOWN | PadState::LEFT | PadState::RIGHT)
++                    || input.circle_x.abs() > STICK_DIRECTION
++                    || input.circle_y.abs() > STICK_DIRECTION;
++                if pressed.contains(PadState::A) {
++                    self.open_page(&panel);
++                    input.buttons = PadState::empty();
++                    return held;
++                } else if moved {
++                    // the game's cursor (on the first swatch) has the page again
++                    self.on_button = false;
++                    self.choices.push(ColourChoice::GameCursor);
++                }
++            }
++            if pressed.contains(PadState::Y) && self.press_a == 0 {
++                self.open_page(&panel);
++                input.buttons = PadState::empty();
++                return held;
++            }
++            return PadState::empty();
++        }
++        let (circle_x, circle_y) = (input.circle_x, input.circle_y);
++        input.buttons = PadState::empty();
++        input.circle_x = 0.0;
++        input.circle_y = 0.0;
++        input.c_stick_x = 0.0;
++        input.c_stick_y = 0.0;
++        if let Some(before) = self.editing {
++            // the wheel moves w/ the stick and the D-pad, L and R change the value
++            let mut push = Vec2::new(circle_x, -circle_y);
++            for (button, way) in [(PadState::LEFT, Vec2::new(-1.0, 0.0)), (PadState::RIGHT, Vec2::new(1.0, 0.0)), (PadState::UP, Vec2::new(0.0, -1.0)), (PadState::DOWN, Vec2::new(0.0, 1.0))] {
++                if held.contains(button) {
++                    push += way;
++                }
++            }
++            if push.length() > 0.2 {
++                let at = self.hsv[1] * Vec2::angled(self.hsv[0] * TAU) + push.normalized() * push.length().min(1.0) * STICK_SPEED;
++                if at.length() > 0.0 {
++                    self.hsv[0] = (at.y.atan2(at.x) / TAU).rem_euclid(1.0);
++                }
++                self.hsv[1] = at.length().min(1.0);
++            }
++            if held.contains(PadState::L) {
++                self.hsv[2] = (self.hsv[2] - VALUE_SPEED).max(0.0);
++            }
++            if held.contains(PadState::R) {
++                self.hsv[2] = (self.hsv[2] + VALUE_SPEED).min(1.0);
++            }
++            if pressed.contains(PadState::A) {
++                self.keep_wheel(&panel);
++            } else if pressed.contains(PadState::B) {
++                self.hsv = before;
++                self.editing = None;
++                self.sound = Some(true);
++            }
++        } else {
++            let direction = if held.contains(PadState::UP) || circle_y > STICK_DIRECTION {
++                Some(Direction::Up)
++            } else if held.contains(PadState::DOWN) || circle_y < -STICK_DIRECTION {
++                Some(Direction::Down)
++            } else if held.contains(PadState::LEFT) || circle_x < -STICK_DIRECTION {
++                Some(Direction::Left)
++            } else if held.contains(PadState::RIGHT) || circle_x > STICK_DIRECTION {
++                Some(Direction::Right)
++            } else {
++                None
++            };
++            let focus = self.focus.unwrap_or(Focus::Wheel);
++            if let Some(direction) = self.step(direction) {
++                let layout = Layout::new(&panel);
++                let to = self.moved(&panel, &layout, focus, direction);
++                self.focus = Some(to);
++                if let Focus::Tab(index) = to {
++                    self.choose_channel(&panel, index);
++                }
++                self.keep_in_sight(&panel);
++            }
++            if pressed.contains(PadState::L) && self.channel > 0 {
++                self.choose_channel(&panel, self.channel - 1);
++            } else if pressed.contains(PadState::R) {
++                self.choose_channel(&panel, self.channel + 1);
++            }
++            if pressed.contains(PadState::A) {
++                self.activate(&panel, self.focus.unwrap_or(Focus::Wheel));
++            } else if pressed.contains(PadState::B) {
++                // only our B: the game's back button plays the game's sound itself
++                self.sound = Some(true);
++                self.back();
++            } else if pressed.contains(PadState::X) {
++                self.clear(&panel);
++            } else if let (true, Some(Focus::Slot(index))) = (pressed.contains(PadState::Y), self.focus) {
++                self.sound = Some(false);
++                self.keep_slot(&panel, index);
++            }
++        }
++        if !self.custom {
++            // closed by this press: the game doesn't get it
++            return held;
++        }
++        if let Some(look) = self.preview(&panel) {
++            self.send(&panel, look, false);
++        }
++        PadState::empty()
++    }
++
++    /// the page over the bottom screen at (x, y, width, height), in points
++    pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32)) {
++        let Some(panel) = self.panel.clone() else { return };
++        let (x, y, width, height) = at;
++        let scale = (width / SCREEN.x).min(height / SCREEN.y);
++        let origin = Pos2::new(x, y);
++        let to_screen = |rect: Rect| Rect::from_min_max(origin + rect.min.to_vec2() * scale, origin + rect.max.to_vec2() * scale);
++        let point = |at: Pos2| origin + at.to_vec2() * scale;
++        let button = to_screen(BUTTON);
++        let font = |size: f32| FontId::proportional(size * scale);
++        let mut button_clicked = false;
++        egui::Area::new(egui::Id::new("colour button")).fixed_pos(button.min).constrain(false).show(ctx, |ui| {
++            let (rect, response) = ui.allocate_exact_size(button.size(), Sense::click());
++            let focused = if self.custom { self.focus == Some(Focus::Done) } else { self.on_button };
++            let painter = ui.painter();
++            game_button(painter, rect, scale, focused || response.hovered());
++            let text = if self.custom { "Confirm" } else { "Custom Color" };
++            painter.text(rect.center(), Align2::CENTER_CENTER, text, font(11.0), INK);
++            if !self.custom {
++                badge(painter, Pos2::new(rect.right() - 13.0 * scale, rect.center().y), scale, "Y");
++            }
++            button_clicked = response.clicked();
++        });
++        if button_clicked {
++            if self.custom {
++                self.activate(&panel, Focus::Done);
++            } else {
++                self.open_page(&panel);
++            }
++            return;
++        }
++        if !self.custom {
++            return;
++        }
++        let layout = Layout::new(&panel);
++        let page = to_screen(PAGE);
++        egui::Area::new(egui::Id::new("colour page")).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
++            ui.allocate_exact_size(page.size(), Sense::hover());
++            let painter = ui.painter().clone();
++            let shown = self.colours(&panel, self.shown.as_ref());
++            let selected = self.selected.clone();
++            let mut clicked = None;
++            let mut kept_slot = None;
++            let mut cleared = None;
++            // the channels
++            for (index, (rect, (name, _))) in layout.tabs.iter().zip(&panel.channels).enumerate() {
++                let rect = to_screen(*rect);
++                let response = ui.interact(rect, ui.id().with(("tab", index)), Sense::click());
++                let focused = self.focus == Some(Focus::Tab(index));
++                game_button(&painter, rect, scale, focused || response.hovered() || index == self.channel);
++                let chip = Rect::from_center_size(Pos2::new(rect.left() + 7.0 * scale, rect.center().y), Vec2::splat(7.0 * scale));
++                painter.rect_filled(chip, 1.0 * scale, to_color32(shown.get(index).copied().unwrap_or_default()));
++                painter.rect_stroke(chip, 1.0 * scale, Stroke::new(0.5 * scale, INK), egui::StrokeKind::Outside);
++                painter.text(Pos2::new(chip.right() + 3.0 * scale, rect.center().y), Align2::LEFT_CENTER, name, font(8.0), INK);
++                if response.clicked() {
++                    clicked = Some(Focus::Tab(index));
++                }
++            }
++            // the wheel and the value
++            let wheel = to_screen(layout.wheel);
++            let bar = to_screen(layout.bar);
++            let wheel_response = ui.interact(wheel, ui.id().with("wheel"), Sense::click_and_drag());
++            let bar_response = ui.interact(bar, ui.id().with("value"), Sense::click_and_drag());
++            if let Some(pointer) = wheel_response.interact_pointer_pos().filter(|_| wheel_response.is_pointer_button_down_on()) {
++                self.editing.get_or_insert(self.hsv);
++                self.focus = Some(Focus::Wheel);
++                let offset = pointer - wheel.center();
++                self.hsv[0] = (offset.y.atan2(offset.x) / TAU).rem_euclid(1.0);
++                self.hsv[1] = (offset.length() / (wheel.width() / 2.0 - 2.0 * scale)).min(1.0);
++            }
++            if let Some(pointer) = bar_response.interact_pointer_pos().filter(|_| bar_response.is_pointer_button_down_on()) {
++                self.editing.get_or_insert(self.hsv);
++                self.focus = Some(Focus::Wheel);
++                self.hsv[2] = (1.0 - (pointer.y - bar.top()) / bar.height()).clamp(0.0, 1.0);
++            }
++            if wheel_response.drag_stopped() || wheel_response.clicked() || bar_response.drag_stopped() || bar_response.clicked() {
++                self.keep_wheel(&panel);
++            }
++            if self.focus == Some(Focus::Wheel) {
++                glow(&painter, wheel.expand(2.0 * scale), scale, wheel.width());
++            }
++            colour_wheel(&painter, wheel, self.hsv, scale, self.editing.is_some());
++            value_bar(&painter, bar, self.hsv, scale);
++            let now = to_screen(layout.now);
++            let rgb = hsv_to_rgb(self.hsv);
++            let chip = Rect::from_min_size(now.min, Vec2::new(22.0 * scale, now.height()));
++            painter.rect_filled(chip.translate(Vec2::splat(1.0 * scale)), 2.0 * scale, SHADOW);
++            painter.rect_filled(chip, 2.0 * scale, to_color32(rgb));
++            painter.rect_stroke(chip, 2.0 * scale, Stroke::new(1.0 * scale, PAPER), egui::StrokeKind::Inside);
++            let hint = if self.editing.is_some() {
++                "A keep  B undo  L/R bright".to_owned()
++            } else if self.focus == Some(Focus::Wheel) {
++                format!("{}  L/R bright", hex_of(rgb))
++            } else {
++                hex_of(rgb)
++            };
++            outlined(&painter, Pos2::new(chip.right() + 4.0 * scale, now.center().y), Align2::LEFT_CENTER, &hint, font(8.0), scale);
++            // the game's sets
++            let rows = panel.swatches.len().div_ceil(layout.sets_per_row);
++            let label = if rows > SETS_ROWS { format!("Color sets  {}/{}", self.sets_top + 1, rows + 1 - SETS_ROWS) } else { "Color sets".into() };
++            outlined(&painter, point(layout.sets_label), Align2::LEFT_TOP, &label, font(8.0), scale);
++            let sets_area = Rect::from_min_max(point(layout.sets_at), Pos2::new(page.right(), point(layout.mine_label).y));
++            if rows > SETS_ROWS && ui.rect_contains_pointer(sets_area) {
++                let scroll = ui.input(|input| input.smooth_scroll_delta.y);
++                if scroll < 0.0 {
++                    self.sets_top = (self.sets_top + 1).min(rows - SETS_ROWS);
++                } else if scroll > 0.0 {
++                    self.sets_top = self.sets_top.saturating_sub(1);
++                }
++            }
++            for (index, colours) in panel.swatches.iter().enumerate() {
++                let Some(rect) = layout.set_rect(index, self.sets_top) else { continue };
++                let rect = to_screen(rect);
++                let response = ui.interact(rect, ui.id().with(("set", index)), Sense::click());
++                cell(&painter, rect, scale, colours, self.focus == Some(Focus::Set(index)) || response.hovered(), selected == Some(Look::Set(index)));
++                if response.clicked() {
++                    clicked = Some(Focus::Set(index));
++                }
++            }
++            // the player's sets
++            outlined(&painter, point(layout.mine_label), Align2::LEFT_TOP, "My sets  (X: delete)", font(8.0), scale);
++            for index in 0..layout.mine_cells(&panel) {
++                let rect = to_screen(layout.mine_rect(index));
++                let response = ui.interact(rect, ui.id().with(("mine", index)), Sense::click());
++                let focused = self.focus == Some(Focus::Mine(index)) || response.hovered();
++                match panel.sets.get(index) {
++                    Some(colours) => {
++                        let own = Look::Own(self.colours(&panel, Some(&Look::Own(colours.clone()))));
++                        cell(&painter, rect, scale, colours, focused, selected.as_ref().is_some_and(|selected| looks_same(selected, &own, &panel)));
++                        if response.secondary_clicked() {
++                            cleared = Some(Focus::Mine(index));
++                        }
++                    }
++                    None => plus_cell(&painter, rect, scale, focused, "+"),
++                }
++                if response.clicked() {
++                    clicked = Some(Focus::Mine(index));
++                }
++            }
++            // the kept colours
++            outlined(&painter, point(layout.slots_label), Align2::LEFT_TOP, "Custom colors  (X: delete)", font(8.0), scale);
++            for (index, kept) in panel.slots.iter().enumerate() {
++                let rect = to_screen(layout.slot_rect(index));
++                let response = ui.interact(rect, ui.id().with(("slot", index)), Sense::click());
++                let focused = self.focus == Some(Focus::Slot(index)) || response.hovered();
++                match kept {
++                    Some(colour) => cell(&painter, rect, scale, &[*colour], focused, false),
++                    None => plus_cell(&painter, rect, scale, focused, ""),
++                }
++                if response.clicked() {
++                    clicked = Some(Focus::Slot(index));
++                }
++                if response.secondary_clicked() {
++                    kept_slot = Some(index);
++                }
++            }
++            if let Some(focus) = clicked {
++                self.activate(&panel, focus);
++            }
++            if let Some(index) = kept_slot {
++                self.focus = Some(Focus::Slot(index));
++                self.keep_slot(&panel, index);
++            }
++            if let Some(focus) = cleared {
++                self.focus = Some(focus);
++                self.clear(&panel);
++            }
++        });
++        // a click or a drag shows its colours at once, as the controller's previews do in pad()
++        if self.custom {
++            if let Some(look) = self.preview(&panel) {
++                self.send(&panel, look, false);
++            }
++        }
++    }
++}
++
++/// two looks give the same colours
++fn looks_same(a: &Look, b: &Look, panel: &ColourPanel) -> bool {
++    let colours = |look: &Look| match look {
++        Look::Set(index) => panel.swatches.get(*index).cloned().unwrap_or_default(),
++        Look::Own(colours) => colours.clone(),
++    };
++    let (a, b) = (colours(a), colours(b));
++    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(*a, *b))
++}
++
++/// the game's focus: a yellow glow around a cell
++fn glow(painter: &Painter, rect: Rect, scale: f32, rounding: f32) {
++    let rounding = rounding.min(3.0 * scale);
++    painter.rect_stroke(rect, rounding, Stroke::new(1.0 * scale, GLOW_EDGE), egui::StrokeKind::Outside);
++    painter.rect_stroke(rect, rounding, Stroke::new(2.0 * scale, GLOW), egui::StrokeKind::Inside);
++}
++
++/// a wide button like the game's: white, a red shadow, yellow when focused
++fn game_button(painter: &Painter, rect: Rect, scale: f32, focused: bool) {
++    let rounding = 4.0 * scale;
++    painter.rect_filled(rect.translate(Vec2::splat(2.0 * scale)), rounding, SHADOW);
++    painter.rect_filled(rect, rounding, if focused { FOCUSED_PAPER } else { PAPER });
++    if focused {
++        glow(painter, rect.expand(1.0 * scale), scale, rounding);
++    }
++}
++
++/// a cell of one or more colours side by side, like the game's swatches; a check when it's the selection
++fn cell(painter: &Painter, rect: Rect, scale: f32, colours: &[[f32; 3]], focused: bool, chosen: bool) {
++    let rounding = 2.0 * scale;
++    painter.rect_filled(rect.translate(Vec2::splat(1.5 * scale)), rounding, SHADOW);
++    painter.rect_filled(rect, rounding, PAPER);
++    let inner = rect.shrink(1.5 * scale);
++    let count = colours.len().max(1) as f32;
++    for (at, colour) in colours.iter().enumerate() {
++        let left = inner.left() + inner.width() * at as f32 / count;
++        let right = inner.left() + inner.width() * (at + 1) as f32 / count;
++        painter.rect_filled(Rect::from_min_max(Pos2::new(left, inner.top()), Pos2::new(right, inner.bottom())), 0.0, to_color32(*colour));
++    }
++    if focused {
++        glow(painter, rect.expand(1.5 * scale), scale, rounding);
++    }
++    if chosen {
++        let center = Pos2::new(rect.right() - 1.0 * scale, rect.top() + 1.0 * scale);
++        painter.circle_filled(center, 3.5 * scale, GLOW);
++        painter.circle_stroke(center, 3.5 * scale, Stroke::new(0.7 * scale, SHADOW));
++        let points = [center + Vec2::new(-1.8, 0.0) * scale, center + Vec2::new(-0.4, 1.4) * scale, center + Vec2::new(1.9, -1.5) * scale];
++        painter.line_segment([points[0], points[1]], Stroke::new(1.0 * scale, SHADOW));
++        painter.line_segment([points[1], points[2]], Stroke::new(1.0 * scale, SHADOW));
++    }
++}
++
++/// an empty slot, or the "+" that keeps the colours as a set
++fn plus_cell(painter: &Painter, rect: Rect, scale: f32, focused: bool, text: &str) {
++    let rounding = 2.0 * scale;
++    painter.rect_filled(rect, rounding, Color32::from_rgba_unmultiplied(255, 255, 255, 110));
++    painter.rect_stroke(rect, rounding, Stroke::new(1.0 * scale, PAPER), egui::StrokeKind::Inside);
++    if !text.is_empty() {
++        painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.0 * scale), INK);
++    }
++    if focused {
++        glow(painter, rect.expand(1.5 * scale), scale, rounding);
++    }
++}
++
++/// a button's letter in a dark circle, as the game draws them
++fn badge(painter: &Painter, center: Pos2, scale: f32, letter: &str) {
++    painter.circle_filled(center, 7.0 * scale, INK);
++    painter.text(center, Align2::CENTER_CENTER, letter, FontId::proportional(9.0 * scale), PAPER);
++}
++
++/// white text outlined in black, readable on the game's bright background
++fn outlined(painter: &Painter, at: Pos2, anchor: Align2, text: &str, font: FontId, scale: f32) {
++    let step = 0.8 * scale;
++    for offset in [Vec2::new(-step, 0.0), Vec2::new(step, 0.0), Vec2::new(0.0, -step), Vec2::new(0.0, step), Vec2::splat(step), Vec2::splat(-step)] {
++        painter.text(at + offset, anchor, text, font.clone(), Color32::BLACK);
++    }
++    painter.text(at, anchor, text, font, PAPER);
++}
++
++/// hue around, saturation outwards, at the value hsv has; the marker filled while it's being moved
++fn colour_wheel(painter: &Painter, rect: Rect, hsv: [f32; 3], scale: f32, moving: bool) {
++    let center = rect.center();
++    let radius = rect.width() / 2.0 - 2.0 * scale;
++    // a fan: grey in the middle, the hues around; RGB is linear in saturation at one hue and value, so it blends right
++    const STEPS: u32 = 96;
++    let mut mesh = Mesh::default();
++    mesh.colored_vertex(center, to_color32(hsv_to_rgb([0.0, 0.0, hsv[2]])));
++    for step in 0..=STEPS {
++        let hue = step as f32 / STEPS as f32;
++        mesh.colored_vertex(center + radius * Vec2::angled(hue * TAU), to_color32(hsv_to_rgb([hue, 1.0, hsv[2]])));
++    }
++    for step in 0..STEPS {
++        mesh.add_triangle(0, 1 + step, 2 + step);
++    }
++    painter.circle_filled(center + Vec2::splat(1.5 * scale), radius + 1.5 * scale, SHADOW);
++    painter.add(Shape::mesh(mesh));
++    painter.circle_stroke(center, radius, Stroke::new(1.5 * scale, PAPER));
++    let marker = center + hsv[1] * radius * Vec2::angled(hsv[0] * TAU);
++    let contrast = if hsv[2] > 0.5 { Color32::BLACK } else { Color32::WHITE };
++    if moving {
++        painter.circle_filled(marker, 4.0 * scale, to_color32(hsv_to_rgb(hsv)));
++    }
++    painter.circle_stroke(marker, 4.0 * scale, Stroke::new(1.5 * scale, contrast));
++}
++
++/// the value, bright at the top
++fn value_bar(painter: &Painter, rect: Rect, hsv: [f32; 3], scale: f32) {
++    let mut mesh = Mesh::default();
++    let top = to_color32(hsv_to_rgb([hsv[0], hsv[1], 1.0]));
++    mesh.colored_vertex(rect.left_top(), top);
++    mesh.colored_vertex(rect.right_top(), top);
++    mesh.colored_vertex(rect.left_bottom(), Color32::BLACK);
++    mesh.colored_vertex(rect.right_bottom(), Color32::BLACK);
++    mesh.add_triangle(0, 1, 2);
++    mesh.add_triangle(1, 2, 3);
++    painter.rect_filled(rect.translate(Vec2::splat(1.5 * scale)), 1.0 * scale, SHADOW);
++    painter.add(Shape::mesh(mesh));
++    painter.rect_stroke(rect, 1.0 * scale, Stroke::new(1.0 * scale, PAPER), egui::StrokeKind::Outside);
++    let y = rect.top() + (1.0 - hsv[2]) * rect.height();
++    let contrast = if hsv[2] > 0.5 { Color32::BLACK } else { Color32::WHITE };
++    painter.line_segment([Pos2::new(rect.left() - 2.0 * scale, y), Pos2::new(rect.right() + 2.0 * scale, y)], Stroke::new(1.5 * scale, contrast));
++}
++
++fn same(a: [f32; 3], b: [f32; 3]) -> bool {
++    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME)
++}
++
++fn byte(value: f32) -> u8 {
++    (value.clamp(0.0, 1.0) * 255.0).round() as u8
++}
++
++/// the game's colours are as shown, not linear: straight to sRGB bytes
++pub fn to_color32(rgb: [f32; 3]) -> Color32 {
++    Color32::from_rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
++}
++
++pub fn hex_of(rgb: [f32; 3]) -> String {
++    format!("#{:02X}{:02X}{:02X}", byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
++}
++
++pub fn parse_hex(text: &str) -> Option<[f32; 3]> {
++    let digits = text.trim().trim_start_matches('#');
++    if digits.len() != 6 || !digits.is_ascii() {
++        return None;
++    }
++    let part = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok().map(|value| value as f32 / 255.0);
++    Some([part(0)?, part(2)?, part(4)?])
++}
++
++/// hue, saturation and value from 0 to 1
++pub fn hsv_to_rgb([hue, saturation, value]: [f32; 3]) -> [f32; 3] {
++    let sector = (hue.rem_euclid(1.0) * 6.0).min(5.999_999);
++    let within = sector.fract();
++    let (low, falling, rising) = (value * (1.0 - saturation), value * (1.0 - saturation * within), value * (1.0 - saturation * (1.0 - within)));
++    match sector as u32 {
++        0 => [value, rising, low],
++        1 => [falling, value, low],
++        2 => [low, value, rising],
++        3 => [low, falling, value],
++        4 => [rising, low, value],
++        _ => [value, low, falling],
++    }
++}
++
++pub fn rgb_to_hsv([red, green, blue]: [f32; 3]) -> [f32; 3] {
++    let most = red.max(green).max(blue);
++    let least = red.min(green).min(blue);
++    let range = most - least;
++    let hue = if range <= 0.0 {
++        0.0
++    } else if most == red {
++        ((green - blue) / range).rem_euclid(6.0) / 6.0
++    } else if most == green {
++        ((blue - red) / range + 2.0) / 6.0
++    } else {
++        ((red - green) / range + 4.0) / 6.0
++    };
++    [hue, if most > 0.0 { range / most } else { 0.0 }, most]
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn panel(channels: usize, sets: usize) -> ColourPanel {
++        let names = ["Gloves", "Top", "Top 2", "Bottom", "Bottom 2", "Boots", "Boots 2"];
++        let colour = |at: usize| [(at % 5) as f32 / 4.0, (at % 3) as f32 / 2.0, (at % 7) as f32 / 6.0];
++        ColourPanel {
++            id: 1,
++            title: "Top color".into(),
++            channels: (0..channels).map(|at| (names[at].to_owned(), colour(at))).collect(),
++            swatches: (0..sets).map(|set| (0..channels).map(|at| colour(set + at)).collect()).collect(),
++            picked: Some(0),
++            slots: (0..24).map(|at| (at == 1).then_some([0.5, 0.5, 0.5])).collect(),
++            sets: vec![(0..channels).map(|_| [0.2, 0.4, 0.6]).collect()],
++            back: false,
++        }
++    }
++
++    /// a frame w/ the buttons held, then one w/ them let go
++    fn press(picker: &mut ColourPicker, buttons: PadState) -> (InputState, PadState) {
++        let mut input = InputState { buttons, ..InputState::default() };
++        let withheld = picker.pad(&mut input);
++        let mut release = InputState::default();
++        picker.pad(&mut release);
++        (input, withheld)
++    }
++
++    #[test]
++    fn hsv_goes_there_and_back() {
++        for rgb in [[1.0, 0.0, 0.0], [0.2, 0.6, 0.4], [0.9, 0.9, 0.1], [0.3, 0.1, 0.8], [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]] {
++            assert!(same(hsv_to_rgb(rgb_to_hsv(rgb)), rgb), "{rgb:?}");
++        }
++        assert_eq!(parse_hex("#FF8000"), Some([1.0, 128.0 / 255.0, 0.0]));
++        assert_eq!(parse_hex("12345"), None);
++        assert_eq!(hex_of([1.0, 128.0 / 255.0, 0.0]), "#FF8000");
++    }
++
++    /// every part of the page is inside it, for one to seven channels and few or many sets (user test 2026-12-21: cut off)
++    #[test]
++    fn the_page_fits_its_screen() {
++        for channels in [1, 2, 3, 4, 7] {
++            for sets in [0, 12, 72] {
++                let panel = panel(channels, sets);
++                let layout = Layout::new(&panel);
++                let mut rects = layout.tabs.clone();
++                rects.extend([layout.wheel, layout.bar, layout.now]);
++                rects.extend((0..sets).filter_map(|index| layout.set_rect(index, 0)));
++                rects.extend((0..layout.mine_cells(&panel)).map(|index| layout.mine_rect(index)));
++                rects.extend((0..panel.slots.len()).map(|index| layout.slot_rect(index)));
++                for rect in rects {
++                    assert!(PAGE.contains_rect(rect), "{channels} channels, {sets} sets: {rect:?} is outside the page");
++                }
++                assert!(layout.mine_most >= 3, "room for some sets of the player's own");
++            }
++        }
++        assert!(Rect::from_min_size(Pos2::ZERO, SCREEN).contains_rect(BUTTON));
++        assert!(BUTTON.left() >= 48.0 && PAGE.bottom() <= 200.0, "the game's back corner stays free");
++    }
++
++    /// Y opens the page, the focused set shows on the character, A selects, B puts the colours from before back
++    #[test]
++    fn the_controller_previews_selects_and_goes_back() {
++        let mut picker = ColourPicker::default();
++        picker.show(Some(panel(3, 12)));
++        let (input, withheld) = press(&mut picker, PadState::Y);
++        assert!(picker.is_open() && input.buttons.is_empty() && withheld.contains(PadState::Y));
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Page(true)]);
++        // the focus starts on the chosen set, right shows the next
++        let (input, _) = press(&mut picker, PadState::RIGHT);
++        assert!(input.buttons.is_empty(), "the game gets nothing");
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(1)]);
++        press(&mut picker, PadState::RIGHT);
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(2)]);
++        press(&mut picker, PadState::A);
++        assert!(picker.take_choices().is_empty(), "already shown");
++        // a slot shows its colour on the channel, and the selection again when the focus leaves it
++        picker.focus = Some(Focus::Slot(0));
++        press(&mut picker, PadState::RIGHT);
++        let mut grey = picker.colours(&panel(3, 12), Some(&Look::Set(2)));
++        grey[0] = [0.5, 0.5, 0.5];
++        assert_eq!(picker.take_choices(), grey.iter().enumerate().map(|(at, colour)| ColourChoice::Channel(at, *colour)).collect::<Vec<_>>());
++        press(&mut picker, PadState::RIGHT);
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(2)]);
++        // B: the set from before, and the game's page
++        let (_, withheld) = press(&mut picker, PadState::B);
++        assert!(!picker.is_open() && withheld.contains(PadState::B));
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(0), ColourChoice::Page(false)]);
++    }
++
++    /// the game's back button does what B does
++    #[test]
++    fn the_games_back_button_goes_back() {
++        let mut picker = ColourPicker::default();
++        let mut offered = panel(2, 12);
++        picker.show(Some(offered.clone()));
++        press(&mut picker, PadState::Y);
++        press(&mut picker, PadState::RIGHT);
++        picker.take_choices();
++        offered.back = true;
++        picker.show(Some(offered));
++        assert!(!picker.is_open());
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(0), ColourChoice::Page(false)]);
++    }
++
++    /// Confirm sends the selection, closes the page and then presses A for the game
++    #[test]
++    fn confirm_saves_the_games_way() {
++        let mut picker = ColourPicker::default();
++        picker.show(Some(panel(2, 12)));
++        press(&mut picker, PadState::Y);
++        picker.take_choices();
++        picker.focus = Some(Focus::Mine(0));
++        press(&mut picker, PadState::A);
++        let own = vec![[0.2, 0.4, 0.6]; 2];
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Channel(0, own[0]), ColourChoice::Channel(1, own[1])]);
++        // the "+" after the player's sets keeps the selection as a set
++        picker.focus = Some(Focus::Mine(1));
++        press(&mut picker, PadState::A);
++        assert_eq!(picker.take_choices(), vec![ColourChoice::SaveSet(own.clone())]);
++        picker.focus = Some(Focus::Done);
++        let (_, withheld) = press(&mut picker, PadState::A);
++        assert!(withheld.contains(PadState::A));
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Channel(0, own[0]), ColourChoice::Channel(1, own[1]), ColourChoice::Page(false)]);
++        let mut pressed = Vec::new();
++        for _ in 0..6 {
++            let mut input = InputState::default();
++            picker.pad(&mut input);
++            pressed.push(input.buttons.contains(PadState::A));
++        }
++        assert_eq!(pressed.iter().filter(|&&a| a).count(), CONFIRM_PRESS as usize);
++    }
++
++    /// the wheel: A starts moving it, the stick moves it and the character shows it as it moves, A keeps it
++    #[test]
++    fn the_wheel_moves_with_the_stick() {
++        let mut picker = ColourPicker::default();
++        // not black: at value 0 every hue is the same colour
++        let mut offered = panel(1, 12);
++        offered.swatches[0] = vec![[0.8, 0.3, 0.2]];
++        picker.show(Some(offered));
++        press(&mut picker, PadState::Y);
++        picker.focus = Some(Focus::Wheel);
++        press(&mut picker, PadState::A);
++        picker.take_choices();
++        assert!(picker.editing.is_some());
++        let before = picker.hsv;
++        for _ in 0..5 {
++            let mut input = InputState { circle_x: 1.0, ..InputState::default() };
++            picker.pad(&mut input);
++            assert_eq!(input.circle_x, 0.0, "the game's character doesn't move");
++        }
++        assert_ne!(picker.hsv, before);
++        assert_eq!(picker.take_choices().len(), 5, "shown on the character each frame it moves");
++        press(&mut picker, PadState::A);
++        assert!(picker.editing.is_none());
++        assert_eq!(picker.selected, Some(Look::Own(vec![hsv_to_rgb(picker.hsv)])));
++    }
++
++    /// the focus walks the page and never leaves it
++    #[test]
++    fn the_focus_stays_on_the_page() {
++        for channels in [1, 3] {
++            let panel = panel(channels, 30);
++            let layout = Layout::new(&panel);
++            let picker = ColourPicker { panel: Some(panel.clone()), custom: true, ..ColourPicker::default() };
++            let mut focus = Focus::Wheel;
++            let mut seen = Vec::new();
++            for direction in [Direction::Right, Direction::Down, Direction::Down, Direction::Down, Direction::Down, Direction::Down, Direction::Down, Direction::Up, Direction::Left, Direction::Up, Direction::Up] {
++                focus = picker.moved(&panel, &layout, focus, direction);
++                seen.push(focus);
++                let fine = match focus {
++                    Focus::Tab(index) => index < channels,
++                    Focus::Set(index) => index < panel.swatches.len(),
++                    Focus::Mine(index) => index < layout.mine_cells(&panel),
++                    Focus::Slot(index) => index < panel.slots.len(),
++                    Focus::Wheel | Focus::Done => true,
++                };
++                assert!(fine, "{focus:?}");
++            }
++            assert!(seen.contains(&Focus::Done) && seen.iter().any(|focus| matches!(focus, Focus::Mine(_) | Focus::Slot(_))), "{seen:?}");
++        }
++    }
++
++    /// back on a page whose character has custom colours: the button has the focus, the game's A doesn't save its cursor's
++    /// first swatch (user test 2026-12-21: the colours went back to the first set), a direction gives the cursor back
++    #[test]
++    fn custom_colours_focus_the_button() {
++        let mut picker = ColourPicker::default();
++        picker.show(Some(ColourPanel { picked: None, ..panel(2, 12) }));
++        let (input, withheld) = press(&mut picker, PadState::A);
++        assert!(input.buttons.is_empty() && withheld.contains(PadState::A), "the game doesn't get the A");
++        assert!(picker.custom);
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Page(true)]);
++        assert_eq!(picker.take_sound(), Some(false));
++
++        let mut picker = ColourPicker::default();
++        picker.show(Some(ColourPanel { picked: None, ..panel(2, 12) }));
++        let (input, _) = press(&mut picker, PadState::RIGHT);
++        assert!(input.buttons.contains(PadState::RIGHT), "the game's cursor moves");
++        assert_eq!(picker.take_choices(), vec![ColourChoice::GameCursor]);
++        let (input, _) = press(&mut picker, PadState::A);
++        assert!(input.buttons.contains(PadState::A), "now A is the game's");
++        assert!(!picker.custom);
++
++        // a game set: the game's cursor is on it, nothing to hold
++        let mut picker = ColourPicker::default();
++        picker.show(Some(panel(2, 12)));
++        let (input, _) = press(&mut picker, PadState::A);
++        assert!(input.buttons.contains(PadState::A));
++    }
++
++    /// presses of ours play the game's sounds; Confirm leaves it to the game's own A
++    #[test]
++    fn presses_play_sounds() {
++        let mut picker = ColourPicker::default();
++        picker.show(Some(panel(2, 12)));
++        press(&mut picker, PadState::Y);
++        assert_eq!(picker.take_sound(), Some(false));
++        press(&mut picker, PadState::A);
++        assert_eq!(picker.take_sound(), Some(false), "A on a cell");
++        press(&mut picker, PadState::B);
++        assert_eq!(picker.take_sound(), Some(true), "B");
++        picker.show(Some(panel(2, 12)));
++        press(&mut picker, PadState::Y);
++        picker.take_sound();
++        picker.focus = Some(Focus::Done);
++        press(&mut picker, PadState::A);
++        assert_eq!(picker.take_sound(), None, "Confirm");
++    }
++
++    /// the mouse: the button opens the page and a click on a set selects it
++    #[test]
++    fn clicks_work_too() {
++        let ctx = egui::Context::default();
++        let mut picker = ColourPicker::default();
++        picker.show(Some(panel(2, 12)));
++        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
++        let frame = |picker: &mut ColourPicker, events: Vec<egui::Event>| {
++            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
++            ctx.run_ui(input, |ui| picker.ui(ui.ctx(), (0.0, 0.0, 640.0, 480.0))).drop_without_applying_deltas();
++        };
++        // a frame each: over it, down, up
++        let click = |picker: &mut ColourPicker, at: Pos2| {
++            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
++            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
++                frame(picker, events);
++            }
++        };
++        frame(&mut picker, Vec::new());
++        click(&mut picker, (BUTTON.center().to_vec2() * 2.0).to_pos2());
++        assert!(picker.is_open());
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Page(true)]);
++        frame(&mut picker, Vec::new());
++        let layout = Layout::new(&panel(2, 12));
++        click(&mut picker, (layout.set_rect(3, 0).unwrap().center().to_vec2() * 2.0).to_pos2());
++        assert_eq!(picker.selected, Some(Look::Set(3)));
++        assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(3)]);
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 186e6fb..51d8a87 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -11,6 +11,7 @@ mod library;
+ mod menus;
+ mod microphone;
+ mod character_page;
++mod colour_panel;
+ mod convert_page;
+ pub mod mod_loader;
+ mod mod_window;
+@@ -78,8 +79,21 @@ pub trait GameOverlay {
+ 
+     /// the text in the box changed, or the game's memory did by loading a state
+     fn set_search(&mut self, _text: &str) {}
++
++    /// called after frame: the colour panel to show while the game has a colour choice open
++    fn colours(&mut self) -> Option<ColourPanel> {
++        None
++    }
++
++    /// the player chose something in the colour panel
++    fn set_colour(&mut self, _choice: ColourChoice) {}
++
++    /// a press in the colour panel wants the game's sound: its back sound if `back`, else its decide sound
++    fn colour_sound(&mut self, _back: bool) {}
+ }
+ 
++pub use colour_panel::{ColourChoice, ColourPanel};
++
+ /// a search box over the game, at the top of its bottom screen
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct SearchBox {
+@@ -748,6 +762,7 @@ impl App {
+         self.game = None;
+         self.overlay_corner = None;
+         self.menus.search = None;
++        self.menus.colours.show(None);
+         if let Some(audio) = &self.audio {
+             audio.clear();
+         }
+@@ -858,6 +873,7 @@ impl App {
+         self.game = None;
+         self.overlay_corner = None;
+         self.menus.search = None;
++        self.menus.colours.show(None);
+         if let Some(room) = &self.room {
+             room.playing("");
+         }
+@@ -1567,6 +1583,10 @@ impl App {
+             None => self.gamepads.apply(self.keyboard.state()),
+         };
+         self.withheld &= input.buttons;
++        // the custom colour page takes the controller while it's open, and Y that opens it (a replay has its own input)
++        if game.replay.is_none() {
++            self.withheld |= self.menus.colours.pad(&mut input);
++        }
+         input.buttons &= !self.withheld;
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+@@ -1587,6 +1607,13 @@ impl App {
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+                 overlay.set_search(&text);
+             }
++            self.menus.colours.show(overlay.colours().filter(|_| game.replay.is_none()));
++            for choice in self.menus.colours.take_choices() {
++                overlay.set_colour(choice);
++            }
++            if let Some(back) = self.menus.colours.take_sound() {
++                overlay.colour_sound(back);
++            }
+             if let Some(notice) = text.notice {
+                 self.menus.toast = Some((notice, Instant::now()));
+             }
+@@ -1822,6 +1849,9 @@ impl App {
+         let points = gui.ctx.pixels_per_point();
+         let search_at = bottom.map_or((0.0, 0.0, size.width as f32), |screen| (screen.x, screen.y, screen.width));
+         let search_at = (search_at.0 / points, search_at.1 / points, search_at.2 / points);
++        // the colour panel covers the whole bottom screen, the game's colour list under it
++        let colours_at = bottom.map_or((0.0, 0.0, size.width as f32, size.height as f32), |screen| (screen.x, screen.y, screen.width, screen.height));
++        let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+@@ -1832,6 +1862,7 @@ impl App {
+                         menus::corner(ui.ctx(), text);
+                     }
+                     menus.search_box(ui.ctx(), search_at);
++                    menus.colours.ui(ui.ctx(), colours_at);
+                 }
+                 None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),
+             }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 4393913..ca9be6f 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -103,6 +103,8 @@ pub struct Menus {
+     search_leave: bool,
+     /// the SearchBox id the text was typed for
+     search_id: u32,
++    /// the colour panel a GameOverlay shows while the game has a colour choice open
++    pub colours: crate::colour_panel::ColourPicker,
+     /// the slot states get saved to and loaded from, 1 to 9
+     pub slot: u8,
+     /// the multiplayer window, and the password typed in it

@@ -3,7 +3,7 @@
 Usage: python tests/modpack_read_check.py <port.exe>      half a minute
 The loader reports damage only when the game asks for the file, so the message proves the read. The game then waits forever
 and is stopped. system.jarc is read before the title screen, root.jarc only after it. The work folder
-F:/dbf_assets/modpacks/read_check is emptied first. Holds game data: not for sharing.
+<assets>/modpacks/read_check is emptied first. Holds game data: not for sharing.
 """
 import shutil
 import sys
