@@ -4,6 +4,8 @@
 and compiled for the PC, and functions from the [matching decompilation](https://github.com/SloppyTheClown/DBFusions-Decomp) replace the
 translated ones where they exist. It comes with a mod loader, a Save Editor, cheats and controller support.
 
+![Features: new body types, custom colors, cutscene skipping, mod loader, pose previews, Save Editor, uncensored content](docs/features.jpg)
+
 > **Alpha.** You are helping to test it. It has mostly run on one PC so far (Windows 10, NVIDIA) and nobody has played it from start to
 > end. Keep copies of a save you care about, and please [report](../../issues) what goes wrong.
 
