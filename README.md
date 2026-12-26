@@ -6,6 +6,8 @@ translated ones where they exist. It comes with a mod loader, a Save Editor, che
 
 ![Features: new body types, custom colors, cutscene skipping, mod loader, pose previews, Save Editor, uncensored content](docs/features.jpg)
 
+New in 0.2.0-alpha: [picture](docs/features-0.2.0.jpg), [list](docs/release-notes/0.2.0-alpha.md).
+
 > **Alpha.** You are helping to test it. It has mostly run on one PC so far (Windows 10, NVIDIA) and nobody has played it from start to
 > end. Keep copies of a save you care about, and please [report](../../issues) what goes wrong.
 
@@ -29,11 +31,22 @@ You need Windows 10 or 11 (64 bit) and the game, decrypted:
   of three sword scenes are only in the Japanese one, so they need its files in `roms\`. The European game is censored like the American.
 * **Saves** are in `Documents\DbFusions`. Each time the save changes, and before the Save Editor changes something, a copy is made; the newest
   10 are kept (Settings > Saves). [More about saves](docs/saves.md)
+* **One Screen:** F2 puts the whole game on one screen: menus, battles and shops are on the top screen, the map is a radar in its corner.
+* **Sharp menus:** letters, icons and other menu pictures are redrawn at four times their size with smooth edges, at a resolution of 2x or more
+  (Settings > Graphics > Menu pictures).
+* **Sharp letters:** the game's text is drawn from a scalable font, [Murecho](https://github.com/positype/Murecho-Project), in the same places and just as wide, in all languages
+* **Sharp character portraits:** the game takes its own small portraits again at your resolution, bit by bit while menus are open
+  (Settings > Graphics).
 * **Updates:** the game looks here for a newer version at its start and offers to install it. Settings > Updates turns that off.
-
 * **Steam:** **Add to Steam** in the first window, or `tools\Add_To_Steam.bat`, puts the game into your Steam library.
 * **Linux and Steam Deck:** the game is a Windows program that Steam runs with Proton. `bash tools/Add_To_Steam.sh` adds it to Steam (on
   the Deck in Desktop Mode).
+
+### Nintendo 3DS (experimental)
+> **This could damage the game or your save on the 3DS.** Keep another copy of a save you can't lose.
+
+The mods can also run in the original game on a 3DS with custom firmware. [Make the game's build](console/README.md) from your own dump, put it into `3ds\`,
+install `3ds\DBFusions_Updater.cia` on the 3DS, and choose **Nintendo 3DS** in the menu. The save is [backed up](console_updater/README.md#backups-of-the-save) before each install.
 
 ### Known problems
 * Tested on one PC, and started on a Steam Deck: other graphics cards, slow processors and Windows 11 have not been tried.
@@ -61,6 +74,8 @@ your dump.
 | `mods/` | one folder per mod, each with its README |
 | `modkit/` | tools for mod makers: `modpack.py` makes and installs packages; `ex_save.py` splits a save into four files the unmodded game can read plus `ex.jprm`, and joins them again; readers and writers for CPK, jARC and jPRM files |
 | `cheats/` | the cheats shown in the port's cheat window |
+| `console/` | the mods in the original game's update, for a real 3DS with custom firmware ([how](console/README.md)) |
+| `console_updater/` | a program for the 3DS that takes that update from the port over the local network, backs up the save, installs it and starts the game. Experimental, it could damage the game or save on the 3DS ([how](console_updater/README.md)) |
 | `scripts/` | build scripts, settings (`test_env.sh`) and the files of a playable folder |
 | `tests/` | checks; each file says what it needs |
 
@@ -73,11 +88,18 @@ your dump.
 | `uncensored` | "Content: Uncensored / Censored" in the game's settings screen: metal swords, and with a package made of your Japanese dump the original signs and sword sounds | always |
 | `show_added_characters` | characters added by mod packages are in the Character List without having them | always |
 | `character_numbers` | "No.0043" at the top right of the profile box in the Character List | always |
-| `character_pictures` | makes the small pictures of characters added by mod packages with the game's own photo function | always |
+| `character_pictures` | takes photos with the game's own photo function: the small pictures of characters added by mod packages, and the sharp portraits | always |
 | `features` | the switches of the mod loader for the mods above, except `uncensored` | always |
 | `custom_colours` | any colour for skin, hair, eyes and clothes, in the game's own colour screens | always |
 | `body_types` | Character Creation's Height step lists every body the game's characters have | always |
-| `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room | always |
+| `battle_forms` | transformations added by mod packages: gives the move, changes hair, eyes and aura | always |
+| `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room, the victory pose in the save editor | always |
+| `title_version` | the title screen's version text names the port and its version | always |
+| `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |
+| `move_learners` | "Teachable Characters" appears without the wait at every move | always |
+| `one_screen` | with only the top screen shown, the title's menus, character creation, Photo Fusions, the multiplayer room, battles, the pause menu with its pages, conversation answers and the field's map (in a radar) are on it and clickable | the "Top only" arrangement |
+| `battle_camera` | no frames from a wrong place when a battle's camera changes: before a fighter's commands, after transformations | always |
+| `battle_speed` | holding Start in a battle makes everything run up to four times as fast; not in network battles | always |
 | `character_limit` | 2048 character slots instead of 1088 (experimental) | separate build |
 | `ex_fusion_capacity` | stops a retail buffer overflow with many EX fusions (not tested) | no |
 

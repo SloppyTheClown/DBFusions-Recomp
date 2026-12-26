@@ -116,6 +116,8 @@ def main():
     look = {'key': 'look', 'type': 'look', 'character': '025a', 'parts': {'hair': '@hair', 'item': 'none'}}
     person = {'key': 'person', 'type': 'character', 'like': '0x250', 'name': 'Somebody'}
     fused = {'key': 'fused', 'type': 'ex_fusion', 'result': '@person', 'first': '0x250', 'second': 608, 'skill': 1, 'rank': 'S', 'energy': {'red': 3}}
+    form = {'key': 'form', 'type': 'transformation', 'name': 'Form', 'aura': '#FFFFFF', 'characters': [{'character': 0}]}
+    pair = {'key': 'pair', 'type': 'battle_fusion', 'result': '@person', 'first': '0x241', 'second': '0x100', 'moves': [[1, 2, 3]]}
     row = {'key': 'row', 'type': 'rows', 'table': 'x', 'rows': [{'id': 5, 'fields': [{'at': 8, 'type': 'u16', 'value': 1}]}]}
     for name, says, items in (
             ('a look with a part that is not in the package', '"parts" is', [look]),
@@ -139,10 +141,22 @@ def main():
             ('a fusion with an unknown rank', '"rank" is', [person, {**fused, 'rank': 'SS'}]),
             ('a fusion with an unknown energy', '"energy" is', [person, {**fused, 'energy': {'pink': 3}}]),
             ('a fusion with seven conditions', '1 to 6', [person, {**fused, 'conditions': [{'type': 'first_level', 'value': 1}] * 7}]),
+            ('a transformation nobody has', '"characters" is', [{**form, 'characters': []}]),
+            ('a transformation with a colour by name', 'the colours are', [{**form, 'aura': 'white'}]),
+            ('a transformation with a face for hair', '"hair" is', [{**form, 'hair': 'face_001a'}]),
+            ('a transformation with painted Super Saiyan hair', 'its own colours', [{**form, 'hair': 'super_saiyan', 'eyes': '#00FF00'}]),
+            ('a transformation with a long label', '"label" is', [{**form, 'label': 'Potential'}]),
+            ('a transformation without turns', '"turns" is', [{**form, 'turns': 0}]),
+            ('an in-battle fusion with two moves', '"moves" is', [person, {**pair, 'moves': [[1, 2]]}]),
+            ('an in-battle fusion without moves', '"moves" is', [person, {**pair, 'moves': []}]),
+            ('an in-battle fusion of nobody', '"result", "first"', [pair]),
             ('a fusion with an unknown condition', 'a condition is', [person, {**fused, 'conditions': [{'type': 'moon', 'value': 1}]}])):
         refused(name, 'check', package('bad.zip', *items), says=says)
     works('an avatar, a texture and a feature', 'check', package('extras.zip', {'key': 'a', 'type': 'avatar', 'name': 'Me', 'file': 'me.avt'},
           {'key': 't', 'type': 'texture', 'file': 'tex1_8x8_0123456789ABCDEF_5.png'}, {'key': 'f', 'type': 'feature', 'feature': 'character_search'}))
+    works('a transformation and an in-battle fusion', 'check', package('battle.zip', person, pair, {
+        **form, 'hair': 'vhair_039a', 'hair_color': '#FF2BC6', 'eyes': '#20F0FF', 'rainbow': True,
+        'characters': [{'character': '@person', 'level': 20}]}))
     works('a part, a look and a row', 'check', package('good.zip', either, look, row))
     text = works('a character and its fusion', 'check', package('people.zip', person, {**person, 'key': 'other'}, fused,
                                                                  {'key': 'change', 'type': 'character', 'replace': 592, 'icon': 'a.jmdl'}))

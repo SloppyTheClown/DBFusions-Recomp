@@ -5,9 +5,14 @@ how to test it, what is not covered. All addresses are v2.2.0's. Made 2026-12-18
 
 ## What it does
 Start during a dialogue or a story animation pauses the game and asks "Skip cutscene?" (Yes / No). Left/right (D-pad,
-stick) choose, A confirms, B / Start / Escape go on watching, the mouse works too. Yes skips to the end of the cutscene,
-including its following parts. Choices are still the player's: the skip stops there and goes on behind the answer.
+stick) choose, A confirms, B / Start / Escape go on watching, the mouse works too. **One Yes skips one part:** the conversation or
+the animated scene that is on. The next part plays, and Start asks again. A choice ends the skip too. (Until 2026-12-23 one Yes went on
+through everything that followed within 15 seconds; a user lost scenes that way they had not asked to skip.)
 The game started with `FUSIONS_OVERRIDE=original` does not have it.
+
+**Lines without a bubble** wait for a button with a turning star on the console's bottom screen (the last line of Gohan's quest in Hercule City). One Screen shows that star
+(`show_waiting_star`). **No line goes on by itself.** One build of 2026-12-26 did that for lines "with nothing to read", but took the speaker (+0x1C of a line) for the text (+0x20), so
+everything said without a name went on after half a second. The user doesn't want it at all. `FUSIONS_SKIP_LOG=1` lists every wait.
 
 ## The parts
 | File | Part |
@@ -18,6 +23,8 @@ The game started with `FUSIONS_OVERRIDE=original` does not have it.
 | `scripts/port.sh` | always compiles `mods/*.c` in, beside the functions of RECOMP_OVERRIDES |
 
 A further mod is another .c in `mods/`; two mods (or a mod and a glue function) can't override the same address.
+The hook at 0x37A028 also tells `mods/one_screen` that a conversation shows its answers (`fusions_one_screen_choices`), because of
+that rule: One Screen draws them on the top picture.
 
 ## Dialogue object
 Vtable 0x6D8B8C, constructor 0x37A7E8, update **0x37A028(obj)**, used by every conversation.
@@ -48,6 +55,7 @@ the game's own skip, 0x499130.
 
 ## Testing
 `FUSIONS_SKIP_LOG=1` logs to stderr. `FUSIONS_SKIP_CUTSCENES=auto` skips without asking, `=<n>` from the n-th update on.
+`FUSIONS_SKIP_YES=<n,n,..>` answers Yes like a player, once from each of those drawn pictures on, and logs when there is something to ask.
 Window: `tests/window_test.ps1` (the data folder needs that state as slot 1).
 Headless: save a state in the first field (frame 8990 of a button-mashing run), then `ZAKURO_INPUT`: stick right to 9110, up
 to 9240, A every 30 frames. That picks up the Dragon Ball and runs the first long cutscene: dialogue, a choice, summoning

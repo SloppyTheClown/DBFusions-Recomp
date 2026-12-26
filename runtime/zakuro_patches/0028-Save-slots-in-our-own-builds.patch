@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 07:50:12 -0500
+Subject: [PATCH] Save slots in our own builds
+
+---
+ crates/zakuro-core/src/lib.rs |  1 +
+ crates/zakuro/src/lib.rs      | 10 +++++++
+ crates/zakuro/src/menus.rs    | 49 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 60 insertions(+)
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 0fa03ee..2c524f5 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod cheats;
+ pub mod enhancements;
+ pub mod ex_save;
+ pub mod save_backups;
++pub mod save_slots;
+ pub mod version;
+ pub mod cro;
+ pub mod download_play;
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 5b37f4f..efeef41 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -189,6 +189,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         }
+     }
+ 
++    let saves_of = data_dir.clone().filter(|_| zakuro_core::save_slots::DEVELOPER);
+     let mut app = App {
+         keyboard: Keyboard::new(settings.keys.clone()),
+         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
+@@ -221,6 +222,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         menus: {
+             let mut menus = Menus::default();
+             menus.slot = 1;
++            menus.saves_of = saves_of;
+             menus
+         },
+         jobs: Vec::new(),
+@@ -1006,6 +1008,14 @@ impl App {
+         }
+         // a Download Play guest goes with the game
+         self.dlp_guest = None;
++        // nothing has the save open now
++        if let Some(dir) = self.data_dir.as_deref().filter(|_| zakuro_core::save_slots::DEVELOPER) {
++            match zakuro_core::save_slots::change(dir) {
++                Ok(Some(name)) => log::info!("save: {name} is played from now on"),
++                Ok(None) => {}
++                Err(error) => return Err(format!("The save could not be changed: {error}")),
++            }
++        }
+         // one from the command line isn't in the library (or not yet),
+         // and a Download Play child listed apart from its game is there w/ no id
+         let known = self.library.games.iter().find(|game| game.path == path && game.problem.is_none()).map(|game| game.program_id);
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 72e5e20..f04c2f0 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -118,6 +118,10 @@ pub struct Menus {
+     pub save_editor: save_editor_window::SaveEditor,
+     pub settings_open: bool,
+     settings_tab: SettingsTab,
++    /// our own builds only: the data folder whose saves can be chosen, their names while the settings are open, and the new one's
++    pub saves_of: Option<PathBuf>,
++    save_slots: Option<Vec<String>>,
++    new_save: String,
+     /// the regions whose game is in roms\ and can be played
+     pub regions: Vec<&'static str>,
+     /// the game whose own settings are open, its id and its name
+@@ -1004,6 +1008,9 @@ impl Menus {
+                         })
+                         .response
+                         .on_hover_text("A copy is made each time the game or the Save Editor changes the save. The oldest ones go first. 0 turns it off.");
++                        if zakuro_core::save_slots::DEVELOPER {
++                            self.choose_save(ui, &mut actions);
++                        }
+                     }
+                     SettingsTab::Emulation => {
+                         egui::ComboBox::from_label("Cameras").selected_text(settings.camera.name()).show_ui(ui, |ui| {
+@@ -1137,6 +1144,7 @@ impl Menus {
+             });
+         self.settings_open = open;
+         if !open {
++            self.save_slots = None;
+             self.rebinding = None;
+             self.rebinding_pad = None;
+         }
+@@ -1146,6 +1154,47 @@ impl Menus {
+         actions
+     }
+ 
++    /// which save the game starts with, in our own builds (save_slots.rs)
++    fn choose_save(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
++        use zakuro_core::save_slots;
++        let Some(data_dir) = self.saves_of.clone() else { return };
++        let names = self.save_slots.get_or_insert_with(|| save_slots::names(&data_dir)).clone();
++        let wanted = save_slots::wanted(&data_dir);
++        let mut chosen = None;
++        ui.separator();
++        ui.heading("Save slot").on_hover_text(save_slots::MARK);
++        egui::ComboBox::from_label("Save to play").selected_text(wanted.as_str()).show_ui(ui, |ui| {
++            for name in names {
++                if ui.selectable_label(name == wanted, name.as_str()).clicked() {
++                    chosen = Some(name);
++                }
++            }
++        });
++        ui.horizontal(|ui| {
++            ui.add(egui::TextEdit::singleline(&mut self.new_save).hint_text("Name of a new save").desired_width(160.0));
++            let name = self.new_save.trim();
++            if ui.add_enabled(save_slots::is_name(name), egui::Button::new("New save")).clicked() {
++                chosen = Some(name.to_owned());
++                self.new_save.clear();
++            }
++        });
++        if let Some(name) = chosen {
++            if let Err(error) = save_slots::want(&data_dir, &name) {
++                self.message = Some(error);
++            }
++            self.save_slots = None;
++        }
++        let playing = save_slots::current(&data_dir);
++        if playing != save_slots::wanted(&data_dir) {
++            ui.horizontal(|ui| {
++                ui.label(RichText::new(format!("Now playing {playing}. The save changes when the game starts.")).weak());
++                if ui.button("Start again now").on_hover_text("What wasn't saved in the game is lost.").clicked() {
++                    actions.push(Action::Reset);
++                }
++            });
++        }
++    }
++
+     /// the window of what a game has of its own, when open
+     pub fn game_settings(&mut self, ctx: &egui::Context, settings: &mut Settings) -> Vec<Action> {
+         let mut actions = Vec::new();

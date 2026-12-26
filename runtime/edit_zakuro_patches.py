@@ -1,7 +1,10 @@
 """For changing zakuro_patches/: opens them as a git clone of Zakuro with one commit per patch, and saves them back.
 
     python edit_zakuro_patches.py open <zakuro clone> <new dir>
-    python edit_zakuro_patches.py save <that dir>
+    python edit_zakuro_patches.py save <that dir> [--over]
+
+Save refuses when somebody else (another clone) has saved since this dir was opened or last saved: that work would be
+lost. Take their commits over first (git fetch their dir, cherry-pick or rebase), then save with --over.
 
 Between the two, work in the dir as in any repository. A commit more is a patch more; to change an existing patch:
     git commit -a --fixup <its commit>
@@ -11,6 +14,7 @@ compile by itself: save, then build with scripts/port.sh.
 For a newer Zakuro, open with a clone of that version: a patch that doesn't fit stops at a conflict to solve in the dir
 (then `git am --continue`), and save takes the result.
 """
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -24,6 +28,19 @@ def git(folder, *arguments):
     if result.returncode:
         sys.exit(f"edit_zakuro_patches: git {arguments[0]} failed in {folder or Path.cwd()}")
     return result.stdout.decode("utf-8").strip()
+
+
+def fingerprint():
+    """of the patches as they are saved now"""
+    total = hashlib.sha256()
+    for patch in sorted(PATCHES.glob("*.patch")):
+        total.update(patch.name.encode() + b"\0" + patch.read_bytes().replace(b"\r\n", b"\n"))
+    return total.hexdigest()
+
+
+def known(folder):
+    """where a clone keeps the fingerprint of the patches it was made from or saved last"""
+    return folder / ".git" / "patches_known"
 
 
 def open_patches(source, folder):
@@ -43,10 +60,11 @@ def open_patches(source, folder):
             names.append(str(Path(copies).resolve() / patch.name))
             Path(names[-1]).write_bytes(patch.read_bytes().replace(b"\r\n", b"\n"))
         git(folder, "am", "-q", "-3", *names)
+    known(folder).write_text(fingerprint())
     print(f"{len(names)} patches opened as commits after the tag zakuro: {folder}")
 
 
-def save_patches(folder):
+def save_patches(folder, over):
     if not (folder / ".git").is_dir() or not git(folder, "tag", "-l", "zakuro"):
         sys.exit(f"edit_zakuro_patches: {folder} wasn't made by open")
     if any((folder / ".git" / name).exists() for name in ("rebase-apply", "rebase-merge")):
@@ -58,19 +76,24 @@ def save_patches(folder):
         patches = {path.name: path.read_bytes() for path in Path(made).glob("*.patch")}
     if not patches:
         sys.exit("edit_zakuro_patches: no commits after the tag zakuro, nothing saved")
+    unchanged = patches == {path.name: path.read_bytes().replace(b"\r\n", b"\n") for path in PATCHES.glob("*.patch")}
+    if not (over or unchanged or known(folder).is_file() and known(folder).read_text() == fingerprint()):
+        sys.exit("edit_zakuro_patches: the saved patches aren't the ones this clone knows, another clone has saved since. "
+                 "Nothing saved. Take its commits over, then save with --over")
     for old in PATCHES.glob("*.patch"):
         if old.name not in patches:
             old.unlink()
     for name, data in patches.items():
         (PATCHES / name).write_bytes(data)
+    known(folder).write_text(fingerprint())
     print(f"{len(patches)} patches saved: {PATCHES}")
 
 
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "open":
         open_patches(Path(sys.argv[2]), Path(sys.argv[3]))
-    elif len(sys.argv) == 3 and sys.argv[1] == "save":
-        save_patches(Path(sys.argv[2]))
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == "save" and sys.argv[3:] in ([], ["--over"]):
+        save_patches(Path(sys.argv[2]), len(sys.argv) == 4)
     else:
         sys.exit(__doc__)
 

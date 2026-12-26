@@ -56,6 +56,7 @@ struct Opened {
     avatar: usize,
     parts: Vec<Missing>,
     tables: Option<PathBuf>,
+    repair: bool,
 }
 
 /// what a thread brings back
@@ -146,6 +147,7 @@ impl ConvertPage {
                     avatar: 0,
                     parts: Vec::new(),
                     tables: None,
+                    repair: true,
                     download: Arc::new(download),
                 };
                 opened.find_parts(&game.files);
@@ -231,6 +233,7 @@ impl Opened {
             character,
             new,
             tables: self.tables.clone(),
+            repair: self.repair,
         }
     }
 
@@ -263,6 +266,7 @@ impl Opened {
             ui.add(egui::TextEdit::multiline(&mut details.description).desired_rows(3).desired_width(560.0));
             ui.end_row();
         });
+        self.repairs(ui);
         let variants = &self.download.variants;
         if !variants.is_empty() {
             ui.add_space(8.0);
@@ -285,6 +289,31 @@ impl Opened {
             action = self.models(ui);
         }
         action
+    }
+
+    /// what is wrong with the models of the download, and whether the package gets them repaired
+    fn repairs(&mut self, ui: &mut egui::Ui) {
+        let problems = &self.download.problems;
+        if problems.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(format!("\u{26A0} Something is wrong with this mod's models ({})", problems.len())).strong().color(egui::Color32::YELLOW));
+        egui::ScrollArea::vertical().id_salt("problems").max_height(110.0).show(ui, |ui| {
+            for problem in problems {
+                let words = format!("{}.", problem.text);
+                if problem.is_serious {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("{words} This can't be repaired here, the model has to be saved again."));
+                } else {
+                    ui.label(words);
+                }
+            }
+        });
+        if problems.iter().any(|problem| !problem.is_serious) {
+            let words = "Adds the textures the models say they have and don't: the game's own two for light and shadow, which are the same in almost every \
+                model. Without them the game can crash.";
+            ui.checkbox(&mut self.repair, "Repair them in the package").on_hover_text(words);
+        }
     }
 
     fn buttons(&self, ui: &mut egui::Ui) -> Option<ConvertAction> {

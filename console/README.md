@@ -1,0 +1,52 @@
+# Mods on a real 3DS
+
+Compiles the same `mods/<name>/<name>.c` the PC port uses for the console and puts them into the game's own `code.bin`. US update 2.2.0 only.
+Made 2026-12-25. The result contains the game: make it from your own dump and never share it.
+
+**Experimental: it could damage the game or your save on the 3DS.** Back up the save first; [DBFusions Updater](../console_updater/README.md) does it before
+every install, and a save manager such as Checkpoint does it too.
+
+    set ARM_GCC_BIN=<bin folder of an arm-none-eabi gcc>
+    python -X utf8 console/build_code.py <code.bin> <out folder> 0.2.0 [--join <ids>] [--forms <text>] title_version show_added_characters ...
+
+`from_packages.py` prints the texts for `--join` (characters that join by themselves) and `--forms` (transformations) from the mod packages.
+
+## Controls
+| Where | Buttons |
+|---|---|
+| anywhere | L + R + SELECT: the menu |
+| cutscene or notification | START, then A |
+| battle | hold START: everything runs up to four times as fast |
+| Character List | SELECT: keyboard for the search |
+| color page of the character maker or shop | SELECT: colors of your own; X keeps one for later |
+| Options | row "Content": Censored / Uncensored |
+
+Special Move Storage finds the Teachable Characters without standing still.
+
+## The menu
+* **Mods on and off:** from the next start.
+* **Cheats:** the port's Lua scripts (`cheats/lua`), at once. Your own ones go into `/3ds/DBFusions_cheats.lua` on the SD card.
+* **Save Editor:** main character (name, level, type, rank, race, gender, poses, body, moves, EX fusion), characters, teams, energies, Dragon Balls.
+  Changes stay when you save in the game. Not here, but in the PC port: colors, parts, `.avt` files, the free fusion.
+* **Test save:** a second save in `/3ds/DBFusions_test`, new or a copy of the real one, which is not written meanwhile. From the next start.
+
+`/3ds/DBFusions_log.txt` says for each start which save was found, whether it is the one saved last, and what was saved.
+
+## How it works
+* **Place:** our pages follow the game's zeroed memory, from 0x8AF000. The exheader's data section has to cover both, and the game's big memory
+  pool is made smaller by the same size, or its graphics find no memory.
+* **Start (`boot.S`):** the game's first instruction calls us; we ask the system for execute permission on our pages and go on.
+* **A hook:** the function's first instruction becomes a branch to a stub, which saves all registers in a `Context`, calls the override on the
+  game's stack and jumps to the address it returns (`runtime.S`). The replaced instruction is kept in front of a branch to the rest of the
+  function, that is what `RECOMP_ORIGINAL` reaches. `build_code.py` refuses an instruction it cannot move.
+* **Calling the game** (`recomp_call`, `RECOMP_ORIGINAL(x)(ctx)`) is a plain call and always comes back. Overrides open frames right below the
+  game's sp, so our own stack starts 0x100 lower and up to 16 words of stack arguments are copied.
+* **Buttons and drawing:** `frame.c` (hooks), `menus.c` (menus), `screen.c` (boxes and text into the finished picture).
+* **Settings:** `settings.c`, in `/3ds/DBFusions_mods.bin` on the SD card; requests to the file system: `files.c`.
+* **Test save:** `test_save.c` changes the game's requests to the file system just before they are sent.
+* **Lua:** 5.4.8, unchanged, in `lua/`. `lua_host.c` has what scripts can call, `lua_memory.c` gives it 768 KB of its own, `lua_system.c` the few
+  C functions it needs. `pages.lua` makes the lists of the menus. A cheat that takes longer than a millisecond rests ten times as long.
+
+## State
+14 mods, the menus and Lua: 370 KB of code, 1.34 MB in all with Lua's memory. No pictures are made here, only on the PC. Not here: One Screen,
+upscaling, the higher character limit.

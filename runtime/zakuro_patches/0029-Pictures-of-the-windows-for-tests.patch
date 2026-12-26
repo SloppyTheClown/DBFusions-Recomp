@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 08:16:44 -0500
+Subject: [PATCH] Pictures of the windows for tests
+
+---
+ crates/zakuro-gpu/src/backend/gl.rs | 18 ++++++++++++++++++
+ crates/zakuro/src/present.rs        | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 46 insertions(+)
+
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index fb0ec83..4aecaa7 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -150,6 +150,24 @@ pub struct GlPresenter {
+ }
+ 
+ impl GlPresenter {
++    /// the size it draws the window's inside with, in pixels
++    pub fn window_size(&self) -> (u32, u32) {
++        self.window
++    }
++
++    /// What was drawn and isn't shown yet: blue, green, red, the bottom row first, rows filled up to 4 bytes.
++    pub fn read_window(&self) -> Vec<u8> {
++        let (width, height) = self.window;
++        let mut pixels = vec![0; ((width * 3).next_multiple_of(4) * height) as usize];
++        // the context is current while presenting, and the buffer has the room GL's own row filling (4) asks for
++        unsafe {
++            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
++            let target = glow::PixelPackData::Slice(Some(&mut pixels));
++            self.gl.read_pixels(0, 0, width as i32, height as i32, glow::BGR, glow::UNSIGNED_BYTE, target);
++        }
++        pixels
++    }
++
+     /// loader resolves OpenGL function names, like the windowing library provides
+     ///
+     /// # Safety
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 5f89dab..d4f9ce8 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -45,6 +45,33 @@ fn for_a_test(attributes: WindowAttributes) -> WindowAttributes {
+     }
+ }
+ 
++/// a folder where the tests ask for pictures of the windows. Windows only captures what is on a monitor, this also works
++/// beside all of them. OpenGL only (--renderer gl)
++const TEST_CAPTURE: &str = "FUSIONS_TEST_CAPTURE";
++
++/// The file `<width>x<height>.want` asks the window of that size for a picture: it becomes `<width>x<height>.bmp`.
++fn capture_for_a_test(presenter: &GlPresenter) {
++    static FOLDER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
++    let Some(folder) = FOLDER.get_or_init(|| std::env::var_os(TEST_CAPTURE).map(Into::into)) else { return };
++    let (width, height) = presenter.window_size();
++    let asked = folder.join(format!("{width}x{height}.want"));
++    if !asked.exists() {
++        return;
++    }
++    // OpenGL's rows, bottom first and filled up to 4 bytes, are the ones of a bitmap file
++    let pixels = presenter.read_window();
++    const HEADERS: u32 = 14 + 40;
++    let mut file = Vec::with_capacity(HEADERS as usize + pixels.len());
++    file.extend_from_slice(b"BM");
++    for value in [HEADERS + pixels.len() as u32, 0, HEADERS, 40, width, height, 1 | 24 << 16, 0, pixels.len() as u32, 0, 0, 0, 0] {
++        file.extend_from_slice(&value.to_le_bytes());
++    }
++    file.extend_from_slice(&pixels);
++    if let Err(error) = std::fs::write(asked.with_extension("bmp"), file).and_then(|()| std::fs::remove_file(&asked)) {
++        log::warn!("no picture for the test: {error}");
++    }
++}
++
+ /// Shows a window again and gives it the keyboard. A test's window is only shown.
+ pub fn bring_to_front(window: &Window) {
+     window.set_minimized(false);
+@@ -196,6 +223,7 @@ impl Backend {
+             } => {
+                 context.make_current(surface).map_err(|e| PresentError::Backend(e.to_string()))?;
+                 presenter.present(top, bottom, right, overlay)?;
++                capture_for_a_test(presenter);
+                 surface
+                     .swap_buffers(context)
+                     .map_err(|e| PresentError::Backend(e.to_string()))

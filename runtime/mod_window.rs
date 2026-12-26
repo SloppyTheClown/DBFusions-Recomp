@@ -30,6 +30,8 @@ pub enum ModAction {
     Restart,
     /// ask where to, then write the mod w/o its files: its id and a name for the file
     SaveRecipe { id: String, name: String },
+    /// ask where to, then write the mod with its models repaired: as above
+    SaveRepaired { id: String, name: String },
     /// open it in the character editor
     Edit { id: String },
     Profile(ProfileAction),
@@ -68,6 +70,13 @@ pub struct ModWindow {
     older: Vec<PathBuf>,
     /// typed for a new profile
     new_profile: String,
+}
+
+const CAUTION: &str = "\u{26A0}";
+
+/// is there something a player should know before using this mod
+fn has_warning(one: &Mod) -> bool {
+    !one.problems.is_empty() || one.on && (!one.missing.is_empty() || one.left_out.is_some())
 }
 
 fn red(text: impl Into<String>) -> RichText {
@@ -124,7 +133,40 @@ impl ModWindow {
         is_second
     }
 
+    /// what the sign beside the title is for. Of a mod that is off too: to know it before it is used (user, 2026-12-24)
+    fn warnings(ui: &mut egui::Ui, one: &Mod, actions: &mut Vec<ModAction>) {
+        if !has_warning(one) {
+            return;
+        }
+        ui.label(RichText::new(format!("{CAUTION} What is wrong with this mod")).strong().color(Color32::YELLOW));
+        ui.indent("warnings", |ui| {
+            if one.on {
+                for missing in &one.missing {
+                    ui.label(format!("It {missing}"));
+                }
+                if let Some(reason) = &one.left_out {
+                    ui.label(format!("Left out when the game last started: {reason}"));
+                }
+            }
+            for problem in &one.problems {
+                ui.label(format!("{}.", problem.text));
+            }
+            if one.problems.iter().any(|problem| problem.is_serious) {
+                ui.label(red("The game may crash with it. Only its maker can help that, by saving the model again."));
+            }
+            if one.problems.iter().any(|problem| !problem.is_serious) {
+                ui.label("The game could crash with that, so what is missing is added each time it starts. The zip stays as it is.");
+                let words = "Writes this mod once more, with its models repaired. For its maker, or to use it elsewhere.";
+                if ui.button("Save a repaired copy…").on_hover_text(words).clicked() {
+                    actions.push(ModAction::SaveRepaired { id: one.id.clone(), name: one.file.trim_end_matches(".zip").to_string() });
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
     fn details(&mut self, ui: &mut egui::Ui, one: &Mod, actions: &mut Vec<ModAction>) {
+        Self::warnings(ui, one, actions);
         for (what, text) in &one.about {
             let line = if what.is_empty() { text.clone() } else { format!("{what}: {text}") };
             ui.label(line);
@@ -189,6 +231,13 @@ impl ModWindow {
                 if ui.checkbox(&mut on, &one.title).changed() {
                     actions.push(ModAction::Change(Change::Switch { id: one.id.clone(), on }));
                 }
+                // no more than a sign here, lines below the title were small and could belong to either mod (user, 2026-12-25)
+                if has_warning(one) {
+                    let sign = egui::Label::new(RichText::new(CAUTION).size(18.0).color(Color32::YELLOW)).sense(egui::Sense::click());
+                    if ui.add(sign).on_hover_text("Something is wrong with this mod, its Details say what.").clicked() {
+                        self.chosen = Some(one.id.clone());
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let is_chosen = self.chosen.as_ref() == Some(&one.id);
                     if ui.selectable_label(is_chosen, "Details").clicked() {
@@ -197,14 +246,6 @@ impl ModWindow {
                     }
                 });
             });
-            if one.on {
-                for missing in &one.missing {
-                    ui.label(RichText::new(format!("⚠ It {missing}")).small().color(Color32::YELLOW));
-                }
-                if let Some(reason) = &one.left_out {
-                    ui.label(RichText::new(format!("⚠ Left out when the game last started: {reason}")).small().color(Color32::LIGHT_RED));
-                }
-            }
             if self.chosen.as_ref() == Some(&one.id) {
                 ui.indent(&one.id, |ui| self.details(ui, one, actions));
             }
@@ -575,6 +616,25 @@ mod tests {
 
         player.click_in_row("Two 1.0.0", "Two 1.0.0");
         assert!(player.order().contains(r#""enabled": false"#));
+
+        // what is wrong with a mod: a sign beside its title, the words in its details
+        let Ok(library) = &mut player.window.library else { panic!() };
+        library.mods.iter_mut().for_each(|one| one.problems.clear()); // the empty hair isn't a model
+        assert!(!player.reads(CAUTION));
+        let problem = |text: &str, is_serious| zakuro_core::mods::packages::model_repair::Problem { text: text.into(), is_serious };
+        let Ok(library) = &mut player.window.library else { panic!() };
+        library.mods[1].problems = vec![problem("legs.jmdl has only 1 of the 3 textures it says it has", false)];
+        let row = player.sees().into_iter().find(|(text, _)| text == "Two 1.0.0").unwrap().1.center().y;
+        assert!((player.find(CAUTION).center().y - row).abs() < 8.0);
+        assert!(!player.reads("legs.jmdl"));
+        player.click(CAUTION);
+        assert!(player.reads("legs.jmdl has only 1 of the 3 textures it says it has.") && player.reads("Save a repaired copy"));
+        let Ok(library) = &mut player.window.library else { panic!() };
+        library.mods[1].problems = vec![problem("legs.jmdl is damaged", true)];
+        assert!(player.reads("Only its maker can help that") && !player.reads("Save a repaired copy"));
+        let Ok(library) = &mut player.window.library else { panic!() };
+        library.mods[1].problems.clear();
+        player.click_in_row("One 1.0.0", "Details");
 
         player.click("Remove");
         assert!(data.join("mods/One-1.0.0.zip").is_file());

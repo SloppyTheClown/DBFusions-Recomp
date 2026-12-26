@@ -42,6 +42,8 @@ pub struct Mod {
     pub missing: Vec<String>,
     /// why the game left it out when it last started
     pub left_out: Option<String>,
+    /// models that could crash the game
+    pub problems: Vec<super::model_repair::Problem>,
 }
 
 /// one thing in a mod
@@ -197,7 +199,8 @@ impl Library {
             let Some((used, unused)) = folder.versions.get(&entry.id).and_then(|same| same.split_first()) else { continue };
             let missing = used.package.missing(installed);
             let left_out = last_start.reason(&entry.id, &used.package.state(&entry.place)).map(str::to_string);
-            library.mods.push(Mod { missing, left_out, ..describe(entry, used, unused, slots.as_ref()) });
+            let problems = super::model_repair::problems(&used.package);
+            library.mods.push(Mod { missing, left_out, problems, ..describe(entry, used, unused, slots.as_ref()) });
             if entry.enabled {
                 used_ones.push((entry, used));
             }
@@ -446,6 +449,7 @@ fn describe(entry: &Entry, used: &Version, unused: &[Version], slots: Option<&Sl
         avatars: used.package.avatars.iter().map(|(key, name, file)| avatar(key, name, &file.unpacked().unwrap_or_default())).collect(),
         missing: Vec::new(),
         left_out: None,
+        problems: Vec::new(),
     }
 }
 
@@ -489,6 +493,12 @@ fn describe_item(item: &Item, entry: &Entry, slots: Option<&Slots>) -> Content {
         }
         Item::ExFusion { key, first, second, .. } => {
             content("EX fusions", key, format!("of {} and {}", id_text(first), id_text(second)))
+        }
+        Item::BattleFusion { key, first, second, .. } => {
+            content("In-battle fusions", key, format!("of {} and {}", id_text(first), id_text(second)))
+        }
+        Item::Transformation { name, characters, .. } => {
+            content("Transformations", name, format!("for {} in battles", count(characters.len(), "character")))
         }
         Item::Avatar { name, .. } => content("Avatars", name, "can be put into your save".to_string()),
         Item::Texture { file, .. } => content("Textures", textures::name_of(file).unwrap_or(file), String::new()),
@@ -542,6 +552,12 @@ fn claims(item: &Item, choices: &BTreeMap<String, Place>) -> HashSet<String> {
             let is_own = pair.iter().any(|who| who.starts_with('@'));
             Some(format!("the EX fusion of {} and {}", pair[0], pair[1])).filter(|_| !is_own).into_iter().collect()
         }
+        Item::BattleFusion { first, second, .. } => {
+            let mut pair = [id_text(first), id_text(second)];
+            pair.sort();
+            let is_own = pair.iter().any(|who| who.starts_with('@'));
+            Some(format!("the in-battle fusion of {} and {}", pair[0], pair[1])).filter(|_| !is_own).into_iter().collect()
+        }
         Item::Character { replace: Some(who), name, full_name, description, icon, look, fields, moves, .. } => {
             // full_name goes w/ name, it is the same name where there is more room
             let has = [
@@ -556,7 +572,7 @@ fn claims(item: &Item, choices: &BTreeMap<String, Place>) -> HashSet<String> {
             texts.chain(fields.iter().map(|changed| field(BASE_TABLE, who, changed.at))).collect()
         }
         Item::Texture { file, .. } => textures::name_of(file).map(|name| format!("the texture {name}")).into_iter().collect(),
-        Item::Character { .. } | Item::Avatar { .. } | Item::Feature { .. } => HashSet::new(),
+        Item::Character { .. } | Item::Transformation { .. } | Item::Avatar { .. } | Item::Feature { .. } => HashSet::new(),
         Item::Rows { table, rows, .. } => {
             rows.iter().flat_map(|row| row.fields.iter().map(|changed| field(table, &row.id, changed.at))).collect()
         }

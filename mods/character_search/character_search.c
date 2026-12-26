@@ -21,6 +21,9 @@
 enum { LOG_LIMIT = 300 };
 /* shown frames a list counts as open after its last update; the game updates at 30 a second and drops some */
 enum { OPEN_FRAMES = 8 };
+/* the same while the game builds the list again: it doesn't update meanwhile, and a box gone in between loses the keyboard
+ * (user 2026-12-22). Only a limit, the list's next update ends it */
+enum { BUILDING_FRAMES = 300 };
 enum { TEST_UPDATES_EACH = 60 };    /* FUSIONS_SEARCH: updates of the open list from one search to the next */
 
 /* ---- the list, made by 0x382CC4 and built by 0x381398 ---- */
@@ -76,7 +79,11 @@ enum {
     /* 0x58FE3C: cmp r1, #limit. 0x440, more in a code.bin of mods/character_limit, which moves it in all functions */
     LIMIT_INSTRUCTION = 0x58FE3C,
     LIMIT_INSTRUCTION_CMP_R1 = 0xE3510, /* its upper 20 bits, the rest is the immediate */
+#ifdef FUSIONS_CONSOLE
+    LIMIT_MOST = 1152,              /* there the limit is always 1088, and memory is short */
+#else
     LIMIT_MOST = 4096,
+#endif
 
     EX_FUSION_SIZE = 0x4C,
     EX_FUSION_RESULT = 0x00,
@@ -110,6 +117,7 @@ static struct {
     unsigned version;       /* one more with every change; 0 until the first */
     unsigned session;       /* one more with every list made, the box starts empty in each */
     int open;               /* frames left in which a list counts as open */
+    int waited;             /* frames since the open list's last update */
     int shown, total;       /* of the open list, total before searching */
     unsigned lines;
 } search;
@@ -194,6 +202,7 @@ void fusions_search_set(const char *typed) {
 unsigned fusions_search_frame(int *shown, int *total) {
     if (search.open <= 0) return 0;
     search.open--;
+    search.waited++;
     *shown = search.shown;
     *total = search.total;
     return search.session;
@@ -251,6 +260,28 @@ static uint32_t character_limit(Context *ctx) {
     if (turn) value = value >> turn | value << (32 - turn);
     return instruction >> 12 == LIMIT_INSTRUCTION_CMP_R1 ? value : 0;
 }
+
+/* for the console's menus, which have only plain letters: the text of a message, or of a name's key; how long it is, 0 for none */
+int fusions_text_of_message(uint32_t id, char *text, int most) {
+#ifdef FUSIONS_CONSOLE
+    Context *ctx = 0;       /* not looked at there */
+    uint32_t from = message(ctx, id);
+    int length = 0;
+    while (from && length < most - 1) {
+        uint16_t letter = mem_read16(ctx, from + length * 2);
+        if (!letter) break;
+        if (letter > 126) letter = folded(letter);
+        text[length++] = letter >= ' ' && letter <= 126 ? (char)letter : letter == 0x3B1 ? 'a' : letter == 0x3B2 ? 'b' : ' ';
+    }
+    text[length] = 0;
+    return length;
+#else
+    (void)id, (void)most;
+    text[0] = 0;
+    return 0;
+#endif
+}
+int fusions_text_of_key(uint32_t key, char *text, int most) { return fusions_text_of_message(name_message(key), text, most); }
 
 /* which of the words (a bit each) fit this character itself */
 static uint32_t words_fitting(Context *ctx, uint32_t characters, uint32_t record, int hero) {
@@ -323,6 +354,11 @@ static void find_fitting(Context *ctx, uint32_t characters, uint32_t limit) {
 
 /* ---- the lists ---- */
 
+/* mods/one_screen: the Character List has one long row with one screen */
+void fusions_one_screen_character_list(Context *ctx, uint32_t list);
+void fusions_one_screen_character_count(Context *ctx, uint32_t list, int count);
+int fusions_one_screen_character_list_differs(Context *ctx, uint32_t list);
+
 static int known_list(uint32_t list) {
     for (int i = 0; i < LISTS_KNOWN; i++) if (lists[i].list == list) return i;
     int i = (int)(next_list++ % LISTS_KNOWN);
@@ -352,6 +388,7 @@ static void filter(Context *ctx, uint32_t list, uint32_t indices) {
                                    index ? mem_read32(ctx, mem_read32(ctx, characters + CHARACTERS_TABLE) + index * RECORD_SIZE + RECORD_ID) : 0);
     }
     lists[known_list(list)].total = total;
+    fusions_one_screen_character_count(ctx, list, left);
     LOG("list %08X, %d words: %d of %d, limit %u\n", list, search.count, left, total, limit);
 }
 
@@ -379,6 +416,7 @@ RECOMP_OVERRIDE(0x00381398) {
         return recomp_call(ctx);
     }
     uint32_t list = ctx->r[0];
+    fusions_one_screen_character_list(ctx, list);
     if (enabled()) {
         building.list = list;
         building.callback = mem_read32(ctx, list + LIST_CALLBACK);
@@ -420,11 +458,18 @@ static void search_from_environment(void) {
 static int list_open(Context *ctx, uint32_t list) {
     int at = known_list(list);
     if (!search.session) search.session = 1;    /* a saved state with a list open */
+    if (search.waited > OPEN_FRAMES) LOG("the list was not updated for %d frames\n", search.waited);
+    search.waited = 0;
     search.open = OPEN_FRAMES;
     search.shown = (int)mem_read32(ctx, list + LIST_COUNT);
     search.total = lists[at].total > search.shown ? lists[at].total : search.shown;
     search_from_environment();
-    return lists[at].version != search.version;
+    return lists[at].version != search.version || fusions_one_screen_character_list_differs(ctx, list);
+}
+
+/* while the open list is about to be built or its cards come in */
+static void list_building(void) {
+    search.open = BUILDING_FRAMES;
 }
 
 RECOMP_OVERRIDE(0x003802E8) {
@@ -437,6 +482,9 @@ RECOMP_OVERRIDE(0x003802E8) {
         }
         mem_write32(ctx, page + PAGE_REBUILD, REBUILD_BUILD);
     }
+    if (enabled() && mem_read8(ctx, page + PAGE_STATE) == PAGE_STATE_SHOWN
+        && mem_read32(ctx, page + PAGE_REBUILD) != REBUILD_NONE)
+        list_building();
     TAIL_CALL(RECOMP_ORIGINAL(0x003802E8));
 }
 
@@ -445,5 +493,8 @@ RECOMP_OVERRIDE(0x003A72D8) {
     if (enabled() && mem_read32(ctx, panel + PANEL_LAYOUT) && list_open(ctx, panel + PANEL_LIST)
         && mem_read8(ctx, panel + PANEL_REBUILD) == REBUILD_NONE)
         mem_write8(ctx, panel + PANEL_REBUILD, REBUILD_BUILD);
+    if (enabled() && mem_read32(ctx, panel + PANEL_LAYOUT)
+        && mem_read8(ctx, panel + PANEL_REBUILD) != REBUILD_NONE)
+        list_building();
     TAIL_CALL(RECOMP_ORIGINAL(0x003A72D8));
 }

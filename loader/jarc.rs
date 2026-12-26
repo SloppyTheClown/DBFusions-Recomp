@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-const HEADER: usize = 16;
+pub const HEADER: usize = 16;
 const ROW: usize = 20;
 /// the largest in the game's, root.jarc has it; configure.jarc uses 4
 const MAX_ALIGNMENT: usize = 0x80;

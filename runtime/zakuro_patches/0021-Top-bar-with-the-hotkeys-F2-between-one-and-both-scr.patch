@@ -1,0 +1,692 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 18:58:03 -0500
+Subject: [PATCH] Top bar with the hotkeys, F2 between one and both screens
+
+---
+ crates/zakuro-gpu/src/backend/gl.rs     |  9 ++-
+ crates/zakuro-gpu/src/backend/mod.rs    | 50 +++++++++++----
+ crates/zakuro-gpu/src/backend/vulkan.rs |  9 ++-
+ crates/zakuro-gpu/src/lib.rs            |  2 +-
+ crates/zakuro/src/lib.rs                | 80 ++++++++++++++++++++----
+ crates/zakuro/src/menus.rs              | 83 ++++++++++++++++++++++++-
+ crates/zakuro/src/present.rs            |  8 +++
+ crates/zakuro/src/settings.rs           | 46 ++++++++++++++
+ 8 files changed, 258 insertions(+), 29 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index 57b6c42..fb0ec83 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -140,6 +140,8 @@ pub struct GlPresenter {
+     sizes: [(u32, u32); 3],
+     window: (u32, u32),
+     arrangement: ScreenLayout,
++    /// pixels at the window's top that the screens leave free
++    top_bar: u32,
+     orientation: ScreenOrientation,
+     top_width: f32,
+     filter: ScreenFilter,
+@@ -209,6 +211,7 @@ impl GlPresenter {
+             sizes: [(0, 0); 3],
+             window,
+             arrangement: ScreenLayout::default(),
++            top_bar: 0,
+             orientation: ScreenOrientation::default(),
+             top_width: super::TOP_WIDTH,
+             filter: ScreenFilter::default(),
+@@ -342,7 +345,7 @@ impl Presenter for GlPresenter {
+             gl.bind_vertex_array(Some(self.vertex_array));
+         }
+ 
+-        for (viewport, shown) in place(self.window.0, self.window.1, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, has_right) {
++        for (viewport, shown) in place(self.window.0, self.window.1, self.top_bar, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, has_right) {
+             match shown {
+                 Shown::Top if !top.is_empty() => self.draw_screen(0, viewport),
+                 Shown::Bottom if !bottom.is_empty() => self.draw_screen(1, viewport),
+@@ -371,6 +374,10 @@ impl Presenter for GlPresenter {
+         self.orientation = orientation;
+     }
+ 
++    fn set_top_bar(&mut self, pixels: u32) {
++        self.top_bar = pixels;
++    }
++
+     fn set_top_width(&mut self, width: f32) {
+         self.top_width = width;
+     }
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index b60cb43..b1f51b6 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -285,6 +285,16 @@ pub struct Stereo {
+     pub swap: bool,
+ }
+ 
++/// layout under a bar that takes top_bar pixels at the window's top
++#[allow(clippy::too_many_arguments)]
++pub fn layout_under(top_bar: u32, window_width: u32, window_height: u32, arrangement: ScreenLayout, orientation: ScreenOrientation, top_w: f32, integer: bool) -> (Option<Viewport>, Option<Viewport>) {
++    // a window too low for the bar still has a pixel for the screens
++    let top_bar = top_bar.min(window_height.saturating_sub(1));
++    let (top, bottom) = layout(window_width, window_height - top_bar, arrangement, orientation, top_w, integer);
++    let lowered = |viewport: Viewport| Viewport { y: viewport.y + top_bar as f32, ..viewport };
++    (top.map(lowered), bottom.map(lowered))
++}
++
+ /// which picture a place in the window shows
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Shown {
+@@ -300,7 +310,8 @@ pub enum Shown {
+ /// the screens a frame draws, where and from which picture
+ /// the 3D shows when the title drew a picture for the right eye,
+ /// side by side shows the left one's twice otherwise so a 3D TV keeps its halves
+-pub fn place(window_width: u32, window_height: u32, arrangement: ScreenLayout, orientation: ScreenOrientation, top_width: f32, integer: bool, stereo: Stereo, right: bool) -> Vec<(Viewport, Shown)> {
++#[allow(clippy::too_many_arguments)]
++pub fn place(window_width: u32, window_height: u32, top_bar: u32, arrangement: ScreenLayout, orientation: ScreenOrientation, top_width: f32, integer: bool, stereo: Stereo, right: bool) -> Vec<(Viewport, Shown)> {
+     let screens = |(top, bottom): (Option<Viewport>, Option<Viewport>), eye: Shown| {
+         top.map(|viewport| (viewport, eye)).into_iter().chain(bottom.map(|viewport| (viewport, Shown::Bottom)))
+     };
+@@ -310,21 +321,21 @@ pub fn place(window_width: u32, window_height: u32, arrangement: ScreenLayout, o
+         (true, true) => (Shown::Right, Shown::Top),
+     };
+     match stereo.mode {
+-        StereoMode::Off => screens(layout(window_width, window_height, arrangement, orientation, top_width, integer), Shown::Top).collect(),
++        StereoMode::Off => screens(layout_under(top_bar, window_width, window_height, arrangement, orientation, top_width, integer), Shown::Top).collect(),
+         StereoMode::Anaglyph | StereoMode::Interlaced => {
+             let top = if right { Shown::Both } else { Shown::Top };
+-            screens(layout(window_width, window_height, arrangement, orientation, top_width, integer), top).collect()
++            screens(layout_under(top_bar, window_width, window_height, arrangement, orientation, top_width, integer), top).collect()
+         }
+         StereoMode::SideBySide => {
+             // each half a window of its own
+             let half = window_width / 2;
+-            let places = layout(half, window_height, arrangement, orientation, top_width, integer);
++            let places = layout_under(top_bar, half, window_height, arrangement, orientation, top_width, integer);
+             let moved = |(viewport, shown): (Viewport, Shown)| (Viewport { x: viewport.x + half as f32, ..viewport }, shown);
+             screens(places, first).chain(screens(places, second).map(moved)).collect()
+         }
+         StereoMode::HalfSideBySide => {
+             // the whole window's places, squeezed into each half
+-            let places = layout(window_width, window_height, arrangement, orientation, top_width, integer);
++            let places = layout_under(top_bar, window_width, window_height, arrangement, orientation, top_width, integer);
+             let half = window_width as f32 / 2.0;
+             let squeezed = |by: f32| move |(viewport, shown): (Viewport, Shown)| {
+                 (Viewport { x: viewport.x / 2.0 + by, width: viewport.width / 2.0, ..viewport }, shown)
+@@ -361,6 +372,9 @@ pub trait Presenter {
+     /// how the screens are arranged from the next frame on
+     fn set_layout(&mut self, arrangement: ScreenLayout);
+ 
++    /// how many pixels the screens leave free at the window's top, for a bar in the overlay, from the next frame on
++    fn set_top_bar(&mut self, pixels: u32);
++
+     /// sets the orientation of both screens
+     fn set_orientation(&mut self, orientation: ScreenOrientation);
+ 
+@@ -382,6 +396,16 @@ mod tests {
+         (viewport.x, viewport.y, viewport.width, viewport.height)
+     }
+ 
++    /// a bar moves the screens down and leaves them the rest of the window
++    #[test]
++    fn the_screens_go_under_a_bar() {
++        let (top, bottom) = layout_under(24, 400, 504, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false);
++        assert_eq!(bounds(top.unwrap()), (0.0, 24.0, 400.0, 240.0));
++        assert_eq!(bounds(bottom.unwrap()), (40.0, 264.0, 320.0, 240.0));
++        // a window lower than the bar doesn't underflow
++        layout_under(24, 400, 10, ScreenLayout::TopOnly, ScreenOrientation::North, TOP_WIDTH, false);
++    }
++
+     #[test]
+     fn layout_keeps_the_aspect_ratio_and_centers() {
+         // a window exactly 400x480 needs no scaling or offset
+@@ -482,34 +506,34 @@ mod tests {
+         };
+ 
+         // off, or a title drawing no 3D, the screens as ever
+-        let off = place(400, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Off), true);
++        let off = place(400, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Off), true);
+         assert_eq!(shown(&off), [Shown::Top, Shown::Bottom]);
+-        let flat = place(400, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Anaglyph), false);
++        let flat = place(400, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Anaglyph), false);
+         assert_eq!(shown(&flat), [Shown::Top, Shown::Bottom]);
+ 
+         // red and cyan or rows, both pictures where the top screen goes
+-        let mixed = place(400, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Interlaced), true);
++        let mixed = place(400, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::Interlaced), true);
+         assert_eq!(shown(&mixed), [Shown::Both, Shown::Bottom]);
+         assert_eq!(at(&mixed, 0), (0.0, 0.0, 400.0, 240.0));
+ 
+         // side by side, each half a window of its own
+-        let halves = place(800, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::SideBySide), true);
++        let halves = place(800, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::SideBySide), true);
+         assert_eq!(shown(&halves), [Shown::Top, Shown::Bottom, Shown::Right, Shown::Bottom]);
+         assert_eq!(at(&halves, 0), (0.0, 0.0, 400.0, 240.0));
+         assert_eq!(at(&halves, 2), (400.0, 0.0, 400.0, 240.0));
+         assert_eq!(at(&halves, 3), (440.0, 240.0, 320.0, 240.0));
+ 
+         // squeezed, the whole window's places at half width in each half
+-        let squeezed = place(800, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::HalfSideBySide), true);
++        let squeezed = place(800, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::HalfSideBySide), true);
+         assert_eq!(shown(&squeezed), [Shown::Top, Shown::Bottom, Shown::Right, Shown::Bottom]);
+         assert_eq!(at(&squeezed, 0), (100.0, 0.0, 200.0, 240.0));
+         assert_eq!(at(&squeezed, 1), (120.0, 240.0, 160.0, 240.0));
+         assert_eq!(at(&squeezed, 2), (500.0, 0.0, 200.0, 240.0));
+ 
+         // swapped, the right eye on the left, and w/ no 3D drawn both halves are the left eye's
+-        let swapped = place(800, 480, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, Stereo { mode: StereoMode::SideBySide, swap: true }, true);
++        let swapped = place(800, 480, 0, ScreenLayout::Stacked, ScreenOrientation::North, TOP_WIDTH, false, Stereo { mode: StereoMode::SideBySide, swap: true }, true);
+         assert_eq!(shown(&swapped), [Shown::Right, Shown::Bottom, Shown::Top, Shown::Bottom]);
+-        let flat = place(800, 480, ScreenLayout::TopOnly, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::SideBySide), false);
++        let flat = place(800, 480, 0, ScreenLayout::TopOnly, ScreenOrientation::North, TOP_WIDTH, false, on(StereoMode::SideBySide), false);
+         assert_eq!(shown(&flat), [Shown::Top, Shown::Top]);
+     }
+ 
+@@ -546,7 +570,7 @@ mod tests {
+                 (360.0, 0.0, 120.0, 400.0), (240.0, 40.0, 120.0, 320.0),
+             ]),
+         ] {
+-            let places = place(width, 400, ScreenLayout::Stacked, ScreenOrientation::East,
++            let places = place(width, 400, 0, ScreenLayout::Stacked, ScreenOrientation::East,
+                 TOP_WIDTH, false, Stereo { mode, swap: false }, true);
+             let actual: Vec<_> = places.iter().map(|(viewport, _)| bounds(*viewport)).collect();
+             assert_eq!(actual, expected, "{mode:?}");
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 2fac461..643ee88 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -123,6 +123,8 @@ pub struct VulkanPresenter {
+     overlay: Option<OverlayPainter>,
+     window: (u32, u32),
+     arrangement: ScreenLayout,
++    /// pixels at the window's top that the screens leave free
++    top_bar: u32,
+     orientation: ScreenOrientation,
+     top_width: f32,
+     filter: ScreenFilter,
+@@ -402,6 +404,7 @@ impl VulkanPresenter {
+             overlay: Some(overlay),
+             window: size,
+             arrangement: ScreenLayout::default(),
++            top_bar: 0,
+             orientation: ScreenOrientation::default(),
+             top_width: super::TOP_WIDTH,
+             filter: ScreenFilter::default(),
+@@ -763,7 +766,7 @@ impl VulkanPresenter {
+                     Some((self.gpu_sets[self.frame][index], [x, y, width, height, left, top, right, bottom]))
+                 }
+             };
+-            let places = place(self.extent.width, self.extent.height, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, right);
++            let places = place(self.extent.width, self.extent.height, self.top_bar, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, right);
+             for (viewport, shown) in places {
+                 let index = match shown {
+                     Shown::Top | Shown::Both => 0,
+@@ -950,6 +953,10 @@ impl Presenter for VulkanPresenter {
+         self.orientation = orientation;
+     }
+ 
++    fn set_top_bar(&mut self, pixels: u32) {
++        self.top_bar = pixels;
++    }
++
+     fn set_top_width(&mut self, width: f32) {
+         self.top_width = width;
+     }
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 2b4a1e9..0aea102 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -24,7 +24,7 @@ pub mod texture;
+ use format::ColorFormat;
+ pub use interpolation::Matches;
+ use registers::*;
+-pub use backend::{layout, place, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++pub use backend::{layout, layout_under, place, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ pub use renderer::{DrawCall, Renderer, RendererKind, SoftwareRenderer};
+ #[cfg(feature = "vulkan")]
+ pub use device::SharedDevice;
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index bdaa619..0fe22d0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -42,7 +42,7 @@ use winit::window::{Fullscreen, Window, WindowId};
+ use zakuro_common::Screen;
+ use zakuro_core::services::hid::PadState;
+ use zakuro_core::{loader, Config, FrameOutcome, System};
+-use zakuro_gpu::{layout, GpuScreen, Overlay, PresentError, RendererKind, ScreenImage};
++use zakuro_gpu::{layout_under, GpuScreen, Overlay, PresentError, RendererKind, ScreenImage, Viewport};
+ 
+ use gui::Gui;
+ use input::Keyboard;
+@@ -202,6 +202,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         layout: settings.layout,
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
++        top_bar: settings.show_top_bar,
+         options,
+         active: settings.clone(),
+         settings,
+@@ -613,6 +614,8 @@ struct App {
+     /// the layout or the scale changed while the window was full screen, which kept its size,
+     /// so leaving full screen fits the window to them
+     resize_after_full_screen: bool,
++    /// the window's size has room for the bar w/ the hotkeys
++    top_bar: bool,
+ }
+ 
+ /// how long each step of the loop took, its mean and its longest
+@@ -651,6 +654,8 @@ const FRAME_TIME: Duration =
+ const CATCH_UP_LIMIT: Duration = Duration::from_millis(200);
+ /// frames that may go unshown in a row while catching up
+ const MAX_SKIPPED: u32 = 4;
++/// how high the bar w/ the hotkeys is, in points: a line of 12 point text w/ room around it
++const TOP_BAR: u32 = 24;
+ 
+ /// does a frame go unshown, the game running behind the schedule w/ a presenter that waits for the display,
+ /// and fewer than MAX_SKIPPED unshown b4 it
+@@ -1116,6 +1121,9 @@ impl App {
+ 
+     /// arranges the screens another way, for the running game alone when it has an arrangement of its own
+     fn set_layout(&mut self, layout: Screens) {
++        // the one shown until now too, it may come from settings older than F2
++        self.settings.remember_layout(self.active.layout);
++        self.settings.remember_layout(layout);
+         let own = self.program_id().and_then(|id| self.settings.per_game.get_mut(&settings::game_key(id)));
+         match own.filter(|own| own.layout.is_some()) {
+             Some(own) => own.layout = Some(layout),
+@@ -1126,6 +1134,36 @@ impl App {
+         self.apply_layout();
+     }
+ 
++    fn switch_screens(&mut self) {
++        self.set_layout(self.settings.switched_layout(self.active.layout));
++    }
++
++    fn is_full_screen(&self) -> bool {
++        self.window.as_ref().is_some_and(|window| window.fullscreen().is_some())
++    }
++
++    /// how high the bar w/ the hotkeys is, in pixels
++    fn top_bar_pixels(&self) -> u32 {
++        let scale = self.window.as_ref().map_or(1.0, |window| window.scale_factor());
++        (TOP_BAR as f64 * scale).round() as u32
++    }
++
++    /// the pixels the screens leave free for the bar, none in full screen, where it's over the picture while the menu is open
++    fn room_for_bar(&self) -> u32 {
++        if self.top_bar && self.game.is_some() && !self.is_full_screen() { self.top_bar_pixels() } else { 0 }
++    }
++
++    /// where the screens are in the window
++    fn places(&self, size: winit::dpi::PhysicalSize<u32>) -> (Option<Viewport>, Option<Viewport>) {
++        let orientation = self.orientation.screen_orientation();
++        layout_under(self.room_for_bar(), size.width, size.height, self.layout.screens(), orientation, self.top_shape.width(), self.active.integer_scale)
++    }
++
++    fn pause(&mut self) {
++        self.paused = !self.paused;
++        log::info!("{}", if self.paused { "paused" } else { "resumed" });
++    }
++
+     fn key(&mut self, event: KeyEvent, consumed: bool) {
+         let pressed = event.state == ElementState::Pressed;
+         let PhysicalKey::Code(code) = event.physical_key else { return };
+@@ -1168,10 +1206,8 @@ impl App {
+                     self.keyboard.release();
+                     return;
+                 }
+-                KeyCode::F1 => {
+-                    self.paused = !self.paused;
+-                    log::info!("{}", if self.paused { "paused" } else { "resumed" });
+-                }
++                KeyCode::F1 => self.pause(),
++                KeyCode::F2 => self.switch_screens(),
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+@@ -1221,7 +1257,7 @@ impl App {
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+-        let (_, bottom) = layout(size.width, size.height, self.layout.screens(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++        let (_, bottom) = self.places(size);
+         // w/ the top screen alone there's nothing to touch
+         let Some(bottom) = bottom else {
+             self.keyboard.touch(None);
+@@ -1284,6 +1320,8 @@ impl App {
+ 
+     /// saves the settings and puts to use what can change right away
+     fn apply_settings(&mut self) {
++        let layout = self.settings.for_game(self.program_id()).layout;
++        self.settings.remember_layout(layout);
+         self.settings.save();
+         save_backups::keep(self.settings.save_backups);
+         self.active = self.settings.for_game(self.program_id());
+@@ -1362,7 +1400,9 @@ impl App {
+             backend.set_stereo(self.active.stereo());
+         }
+         let scale = if self.options.scale.is_none() { self.active.scale.max(1) } else { self.scale };
+-        if scale != self.scale || self.active.layout != self.layout || self.active.orientation != self.orientation || self.active.top_shape != self.top_shape {
++        let bar_changed = self.top_bar != self.settings.show_top_bar;
++        self.top_bar = self.settings.show_top_bar;
++        if bar_changed || scale != self.scale || self.active.layout != self.layout || self.active.orientation != self.orientation || self.active.top_shape != self.top_shape {
+             self.scale = scale;
+             self.layout = self.active.layout;
+             self.orientation = self.active.orientation;
+@@ -1393,9 +1433,9 @@ impl App {
+         // so the window gets whole multiples of the screens' pixels
+         if let (true, Some(window)) = (self.active.integer_scale, &self.window) {
+             let times = (self.scale as f64 * window.scale_factor()).round().max(1.0) as u32;
+-            return winit::dpi::PhysicalSize::new(width * times, height * times).into();
++            return winit::dpi::PhysicalSize::new(width * times, height * times + if self.top_bar { self.top_bar_pixels() } else { 0 }).into();
+         }
+-        winit::dpi::LogicalSize::new(width * self.scale, height * self.scale).into()
++        winit::dpi::LogicalSize::new(width * self.scale, height * self.scale + if self.top_bar { TOP_BAR } else { 0 }).into()
+     }
+ 
+     /// what to recompile w/, the computer's C compiler, or the Zig Zakuro downloaded,
+@@ -1642,6 +1682,14 @@ impl App {
+             }
+             Action::Library => self.back_to_library(),
+             Action::Fullscreen => self.toggle_fullscreen(),
++            Action::Menu => {
++                self.menus.menu_open = !self.menus.menu_open;
++                self.keyboard.release();
++            }
++            Action::Pause => self.pause(),
++            Action::SwitchScreens => self.switch_screens(),
++            Action::NextLayout => self.set_layout(self.active.layout.next()),
++            Action::OtherScreen => self.set_layout(self.active.layout.other_screen()),
+             Action::CopyReport => {
+                 if let (Some(game), Some(gui)) = (&self.game, &self.gui) {
+                     gui.ctx.copy_text(report::text(&game.name, &game.system));
+@@ -2115,6 +2163,10 @@ impl App {
+             .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+             .map(ago);
+         let program_id = self.program_id();
++        let bottom = self.window.as_ref().and_then(|window| self.places(window.inner_size()).1);
++        let bar = self.top_bar && self.game.is_some() && (!self.is_full_screen() || self.menus.menu_open);
++        let bar_pixels = if bar { self.top_bar_pixels() } else { 0 };
++        let (paused, single) = (self.paused, self.active.layout.is_single());
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+         let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, (without_update(&game.system), game.system.other_version)));
+@@ -2136,8 +2188,8 @@ impl App {
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+         // the bottom screen's top left corner and width, in points, or the window's w/ the top screen alone
+         let size = window.inner_size();
+-        let (_, bottom) = layout(size.width, size.height, self.layout.screens(), self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+         let points = gui.ctx.pixels_per_point();
++        self.menus.top_bar = bar_pixels as f32 / points;
+         let search_at = bottom.map_or((0.0, 0.0, size.width as f32), |screen| (screen.x, screen.y, screen.width));
+         let search_at = (search_at.0 / points, search_at.1 / points, search_at.2 / points);
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+@@ -2149,7 +2201,11 @@ impl App {
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+                 Some((name, fps, (without_update, other_version))) => {
+-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *without_update, *other_version, fast, own, updater, saved.as_deref()));
++                    let fps = show_fps.then_some(*fps);
++                    if bar {
++                        actions.extend(menus.top_bar(ui.ctx(), fps, fast, paused, single));
++                    }
++                    actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, updater, saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+@@ -2194,7 +2250,9 @@ impl App {
+             None => (blank(Screen::Top), blank(Screen::Bottom), None),
+         };
+         let right = right.unwrap_or_else(|| blank(Screen::Top));
++        let room_for_bar = self.room_for_bar();
+         let Some(backend) = &mut self.backend else { return };
++        backend.set_top_bar(room_for_bar);
+         let (((top, top_width, top_height), top_gpu), ((bottom, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);
+         let ((right, right_width, right_height), right_gpu) = right;
+         let result = backend.present(
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 08b7e92..5b2ee18 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -62,6 +62,15 @@ pub enum Action {
+     /// save the game's state to the chosen slot, or load it from there
+     SaveState,
+     LoadState,
++    /// open the menu over the game, or close it
++    Menu,
++    Pause,
++    /// between the last arrangement w/ both screens and the last w/ one
++    SwitchScreens,
++    /// the next arrangement of the screens
++    NextLayout,
++    /// w/ one screen showing, the other one
++    OtherScreen,
+     /// open a room and join it, join someone else's, or leave the one joined
+     HostRoom,
+     JoinRoom,
+@@ -137,6 +146,8 @@ pub struct Menus {
+     pub colours: crate::colour_panel::ColourPicker,
+     /// the slot states get saved to and loaded from, 1 to 9
+     pub slot: u8,
++    /// how high the bar at the window's top is right now, in points
++    pub top_bar: f32,
+     /// the multiplayer window, and the password typed in it
+     pub multiplayer_open: bool,
+     pub room_password: String,
+@@ -541,6 +552,73 @@ impl Menus {
+         actions
+     }
+ 
++    /// the bar at the window's top: the hotkeys, which can be clicked too, and the frame rate at its right
++    pub fn top_bar(&mut self, ctx: &egui::Context, fps: Option<f32>, fast: bool, paused: bool, single: bool) -> Vec<Action> {
++        let mut actions = Vec::new();
++        // the most useful first: a window too narrow for all of them leaves out the last ones
++        let mut hotkeys = vec![
++            ("Esc", "Menu", "Settings, cheats, mods and more", Action::Menu),
++            match single {
++                true => ("F2", "Two screens", "Back to the arrangement with both screens used last", Action::SwitchScreens),
++                false => ("F2", "One screen", "Only one screen, F2 again brings both back", Action::SwitchScreens),
++            },
++            ("F5", "Save", "Saves the state to the slot chosen in the menu", Action::SaveState),
++            ("F8", "Load", "Loads the state from the slot chosen in the menu", Action::LoadState),
++            ("F1", if paused { "Resume" } else { "Pause" }, "Stops the game, or goes on", Action::Pause),
++            ("F9", "Layout", "The next arrangement of the screens", Action::NextLayout),
++        ];
++        if single {
++            hotkeys.push(("F10", "Swap", "The other screen", Action::OtherScreen));
++        }
++        hotkeys.push(("F11", "Fullscreen", "Fills the display, the bar shows there while the menu is open", Action::Fullscreen));
++
++        let width = ctx.content_rect().width();
++        egui::Area::new(egui::Id::new("top bar")).fixed_pos(egui::pos2(0.0, 0.0)).constrain(false).show(ctx, |ui| {
++            let (bar, _) = ui.allocate_exact_size(Vec2::new(width, self.top_bar), egui::Sense::hover());
++            ui.painter().rect_filled(bar, 0.0, ui.visuals().panel_fill);
++            let mut status = String::new();
++            if fast {
++                status.push_str("» ");
++            }
++            if let Some(fps) = fps {
++                // three places, so the bar doesn't jump about
++                status.push_str(&format!("{fps:3.0} fps"));
++            }
++            let colour = ui.visuals().text_color();
++            let status = ui.painter().layout_no_wrap(status, egui::FontId::monospace(12.0), colour);
++            let status_at = egui::pos2(bar.right() - 8.0 - status.size().x, bar.center().y - status.size().y / 2.0);
++            let end = status_at.x - 8.0;
++            ui.painter().galley(status_at, status, colour);
++
++            let mut x = bar.left() + 4.0;
++            for (key, name, hint, action) in hotkeys {
++                let font = egui::FontId::proportional(12.0);
++                let key = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), ui.visuals().weak_text_color());
++                let name = ui.painter().layout_no_wrap(name.to_owned(), font, colour);
++                // 5 points at either side and between the key and what it does
++                let size = Vec2::new(key.size().x + name.size().x + 15.0, bar.height() - 4.0);
++                if x + size.x > end {
++                    break;
++                }
++                let place = egui::Rect::from_min_size(egui::pos2(x, bar.top() + 2.0), size);
++                // not focusable: with the focus on it the game wouldn't get the keyboard any more
++                let response = ui.interact(place, egui::Id::new(("top bar", hint)), egui::Sense::CLICK).on_hover_text(hint);
++                if response.hovered() {
++                    ui.painter().rect_filled(place, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
++                }
++                let text_y = place.center().y - key.size().y / 2.0;
++                let name_x = x + 10.0 + key.size().x;
++                ui.painter().galley(egui::pos2(x + 5.0, text_y), key, colour);
++                ui.painter().galley(egui::pos2(name_x, text_y), name, colour);
++                if response.clicked() {
++                    actions.push(action);
++                }
++                x += size.x + 2.0;
++            }
++        });
++        actions
++    }
++
+     /// what goes over a running game, the menu when it's open and the frame rate when asked for
+     #[allow(clippy::too_many_arguments)]
+     pub fn game(
+@@ -561,7 +639,7 @@ impl Menus {
+         if let Some((text, since)) = &self.toast {
+             if since.elapsed() < std::time::Duration::from_millis(2500) {
+                 egui::Area::new(egui::Id::new("toast"))
+-                    .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 8.0))
++                    .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, self.top_bar + 8.0))
+                     .interactable(false)
+                     .show(&ctx, |ui| {
+                         egui::Frame::popup(ui.style()).show(ui, |ui| {
+@@ -880,7 +958,7 @@ impl Menus {
+                 ui.checkbox(&mut settings.swap_eyes, "Swap eyes")
+                     .on_hover_text("Each eye gets the other's picture, for viewing cross-eyed, glasses worn the other way round, or a monitor whose rows start with the other eye.");
+                 ui.label(
+-                    RichText::new("F9 switches them while playing, F10 between the top and the bottom screen alone.").weak(),
++                    RichText::new("F2 switches between the last arrangement with both screens and the last with one, F9 goes through all of them, F10 swaps the top and the bottom screen alone.").weak(),
+                 );
+                 ui.label(RichText::new("The presenter changes the next time the program starts, the 3D after Reset.").weak());
+ 
+@@ -923,6 +1001,7 @@ impl Menus {
+ 
+                 ui.separator();
+                 ui.heading("Interface");
++                ui.checkbox(&mut settings.show_top_bar, "Show the bar with the hotkeys");
+                 ui.checkbox(&mut settings.show_fps, "Show the frame rate");
+ 
+                 ui.separator();
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 80ed8c3..5f89dab 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -157,6 +157,14 @@ impl Backend {
+         }
+     }
+ 
++    pub fn set_top_bar(&mut self, pixels: u32) {
++        match self {
++            Backend::OpenGl { presenter, .. } => presenter.set_top_bar(pixels),
++            Backend::Vulkan(presenter) => presenter.set_top_bar(pixels),
++            Backend::None => {}
++        }
++    }
++
+     pub fn set_orientation(&mut self, orientation: ScreenOrientation) {
+         match self {
+             Backend::OpenGl { presenter, .. } => presenter.set_orientation(orientation),
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index fafe730..5328e50 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -57,6 +57,11 @@ impl Screens {
+         Screens::ALL[(at + 1) % Screens::ALL.len()]
+     }
+ 
++    /// is only one of the two screens showing
++    pub fn is_single(self) -> bool {
++        matches!(self, Screens::TopOnly | Screens::BottomOnly)
++    }
++
+     /// w/ one screen showing, the other one alone, otherwise the same
+     pub fn other_screen(self) -> Screens {
+         match self {
+@@ -545,6 +550,11 @@ pub struct Settings {
+     pub scale: u32,
+     #[serde(deserialize_with = "or_default")]
+     pub layout: Screens,
++    /// the arrangements last used w/ both screens and w/ one, F2 switches between the two
++    #[serde(deserialize_with = "or_default")]
++    pub last_dual: Screens,
++    #[serde(deserialize_with = "or_default")]
++    pub last_single: Screens,
+     #[serde(deserialize_with = "or_default")]
+     pub orientation: Orientation,
+     /// how the screens' pixels look scaled up
+@@ -565,6 +575,8 @@ pub struct Settings {
+     /// 0 to 1
+     pub volume: f32,
+     pub mute: bool,
++    /// the bar over the screens w/ the hotkeys and the frame rate
++    pub show_top_bar: bool,
+     /// on by default since the alpha. Files written before that have show_fps = false w/o anyone having chosen it,
+     /// so it goes by another name now
+     #[serde(rename = "show_frame_rate")]
+@@ -606,6 +618,27 @@ pub struct Settings {
+     pub room_port: u16,
+ }
+ 
++impl Settings {
++    /// keeps the arrangement as the last one used w/ both screens, or w/ one
++    pub fn remember_layout(&mut self, layout: Screens) {
++        match layout.is_single() {
++            true => self.last_single = layout,
++            false => self.last_dual = layout,
++        }
++    }
++
++    /// from both screens to one, or back: the arrangement last used that way
++    pub fn switched_layout(&self, now: Screens) -> Screens {
++        match now.is_single() {
++            true if !self.last_dual.is_single() => self.last_dual,
++            true => Screens::Stacked,
++            false if self.last_single.is_single() => self.last_single,
++            // never used one screen yet
++            false => Screens::TopOnly,
++        }
++    }
++}
++
+ impl Default for Settings {
+     fn default() -> Self {
+         Settings {
+@@ -619,6 +652,8 @@ impl Default for Settings {
+             recompiled: true,
+             scale: 2,
+             layout: Screens::Stacked,
++            last_dual: Screens::Stacked,
++            last_single: Screens::TopOnly,
+             orientation: Orientation::North,
+             filter: Filter::Smooth,
+             integer_scale: false,
+@@ -628,6 +663,7 @@ impl Default for Settings {
+             swap_eyes: false,
+             volume: 1.0,
+             mute: false,
++            show_top_bar: true,
+             show_fps: true,
+             save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
+             region: None,
+@@ -845,6 +881,16 @@ mod tests {
+         assert_eq!(own.resolution, Some(4));
+     }
+ 
++    #[test]
++    fn both_screens_come_back_the_way_they_were() {
++        let mut settings = Settings::default();
++        assert_eq!(settings.switched_layout(Screens::LargeTop), Screens::TopOnly);
++        settings.remember_layout(Screens::LargeTop);
++        settings.remember_layout(Screens::BottomOnly);
++        assert_eq!(settings.switched_layout(Screens::BottomOnly), Screens::LargeTop);
++        assert_eq!(settings.switched_layout(Screens::LargeTop), Screens::BottomOnly);
++    }
++
+     #[test]
+     fn layouts_go_round() {
+         let mut layout = Screens::Stacked;

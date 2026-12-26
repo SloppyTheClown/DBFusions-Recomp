@@ -1,0 +1,486 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 25 Dec 2026 05:27:03 -0500
+Subject: [PATCH] Sharp photos: the game's studio at the resolution set, and
+ pictures in place of icons
+
+---
+ crates/zakuro-core/src/mods.rs           |  13 ++
+ crates/zakuro-fs/src/layered.rs          |  13 +-
+ crates/zakuro-fs/src/lib.rs              |   8 ++
+ crates/zakuro-gpu/src/lib.rs             |   1 +
+ crates/zakuro-gpu/src/pack.rs            |   5 +
+ crates/zakuro-gpu/src/photo.rs           | 163 +++++++++++++++++++++++
+ crates/zakuro-gpu/src/raster.rs          |  14 +-
+ crates/zakuro-gpu/src/raster/hardware.rs |  24 +++-
+ crates/zakuro/src/lib.rs                 |   5 +
+ crates/zakuro/src/menus.rs               |  13 ++
+ crates/zakuro/src/radar.rs               |   3 +-
+ crates/zakuro/src/settings.rs            |   3 +
+ 12 files changed, 257 insertions(+), 8 deletions(-)
+ create mode 100644 crates/zakuro-gpu/src/photo.rs
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index c99c090..35805b7 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -153,6 +153,19 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     if [crate::version::AMERICAN, crate::version::EUROPEAN].contains(&title.program_id()) {
+         files.extend(packages::original_files::beside(title.image().path(), &files));
+     }
++    let read_many = |paths: &[String]| {
++        let mut found = vec![None; paths.len()];
++        for title in [title.update().map(|update| &update.title), Some(&*title)].into_iter().flatten() {
++            let missing: Vec<usize> = (0..paths.len()).filter(|&at| found[at].is_none()).collect();
++            let wanted: Vec<&str> = missing.iter().map(|&at| paths[at].as_str()).collect();
++            match title.cpk_files(&dir, &wanted) {
++                Ok(files) => missing.into_iter().zip(files).for_each(|(at, file)| found[at] = file),
++                Err(error) => log::warn!("mods: {} files can't be read: {error}", wanted.len()),
++            }
++        }
++        found
++    };
++    packages::portraits::begin(data_dir, &files, &read_many);
+     FILES_STAMP.store(stamp_of(files.iter().map(|file| (file.path.as_str(), file.data.size()))), Ordering::Relaxed);
+     if !dir.is_dir() && files.is_empty() {
+         return;
+diff --git a/crates/zakuro-fs/src/layered.rs b/crates/zakuro-fs/src/layered.rs
+index ae9f5d7..6a6ab99 100644
+--- a/crates/zakuro-fs/src/layered.rs
++++ b/crates/zakuro-fs/src/layered.rs
+@@ -95,17 +95,20 @@ impl Layered {
+ 
+     /// a file of the CPKs, unpacked, as the mod in dir leaves it; the update's CPK goes first
+     pub fn cpk_file(romfs: &RomFs, image: &[u8], dir: &Path, path: &str) -> Result<Option<Vec<u8>>, FsError> {
++        Ok(Self::cpk_files(romfs, image, dir, &[path])?.pop().flatten())
++    }
++
++    /// the same for many, w/ the tables of contents read only once
++    pub fn cpk_files(romfs: &RomFs, image: &[u8], dir: &Path, paths: &[&str]) -> Result<Vec<Option<Vec<u8>>>, FsError> {
+         let mut tree = Tree::with_mod(romfs, image, dir, &mut Changes::default())?;
+         let content = tree.content();
++        let mut found = vec![None; paths.len()];
+         for name in CPKS.iter().rev() {
+             let Some(leaf) = tree.find_file(content, name) else { continue };
+             let Some(original) = tree.source(leaf, romfs) else { continue };
+-            let file = cpk_layer::read_file(&|at, out| read_source(&original, image, at, out), tree.leaves[leaf].size, path)?;
+-            if file.is_some() {
+-                return Ok(file);
+-            }
++            cpk_layer::read_files(&|at, out| read_source(&original, image, at, out), tree.leaves[leaf].size, paths, &mut found)?;
+         }
+-        Ok(None)
++        Ok(found)
+     }
+ 
+     /// as new, w/ files put into the CPKs too
+diff --git a/crates/zakuro-fs/src/lib.rs b/crates/zakuro-fs/src/lib.rs
+index 00a1306..379bde3 100644
+--- a/crates/zakuro-fs/src/lib.rs
++++ b/crates/zakuro-fs/src/lib.rs
+@@ -305,6 +305,14 @@ impl Title {
+         }
+     }
+ 
++    /// the same for many files at once
++    pub fn cpk_files(&self, dir: &Path, paths: &[&str]) -> Result<Vec<Option<Vec<u8>>>, FsError> {
++        match &self.romfs {
++            Some(romfs) => layered::Layered::cpk_files(romfs, self.image.data(), dir, paths),
++            None => Ok(vec![None; paths.len()]),
++        }
++    }
++
+     /// lays the mod in dir over the RomFS and puts files into its CPKs, returns what it changed if it changed anything
+     pub fn lay_mods(&mut self, dir: &Path, files: &[cpk_layer::CpkFile]) -> Result<Option<layered::Changes>, FsError> {
+         let Some(romfs) = &self.romfs else {
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 67f401c..66e56b6 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -13,6 +13,7 @@ pub mod format;
+ mod interpolation;
+ pub mod lighting;
+ pub mod pack;
++pub mod photo;
+ mod neural;
+ pub mod smooth;
+ pub mod raster;
+diff --git a/crates/zakuro-gpu/src/pack.rs b/crates/zakuro-gpu/src/pack.rs
+index 2c8f1ae..669ec84 100644
+--- a/crates/zakuro-gpu/src/pack.rs
++++ b/crates/zakuro-gpu/src/pack.rs
+@@ -158,6 +158,11 @@ impl Pack {
+ }
+ 
+ impl Material {
++    /// a PNG stored w/ its top row first
++    pub(crate) fn file(hash: u64, path: PathBuf) -> Material {
++        Material { hash, source: Source::File(path, false), state: Mutex::new(State::OnDisk) }
++    }
++
+     /// the smooth picture of a menu's texture, may_change keeps it in memory for changed
+     pub fn smooth(hash: u64, texture: Texture, method: Method, may_change: bool) -> Material {
+         let look = Look { method: method.of(&texture), gray: smooth::is_gray(&texture.texels) };
+diff --git a/crates/zakuro-gpu/src/photo.rs b/crates/zakuro-gpu/src/photo.rs
+new file mode 100644
+index 0000000..98cbbba
+--- /dev/null
++++ b/crates/zakuro-gpu/src/photo.rs
+@@ -0,0 +1,163 @@
++//! pictures the port makes itself: the game's photo studio draws a character into a surface of its own, at the resolution set here,
++//! and the game only gets that surface at the console's size. This keeps the large one, and lets pictures made from it stand in
++//! for the game's small icons, like a texture pack's do but one by one while the game runs
++
++use std::collections::HashMap;
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
++
++use crate::pack::Material;
++use crate::texture::TextureFormat;
++
++/// the studio's icon camera (capture_param.bin, "char_icon"), nothing else in the game draws at this size
++pub const SIZE: (u32, u32) = (96, 160);
++/// ui/picture/char_icon_*.jtex
++const ICON: (TextureFormat, u32, u32) = (TextureFormat::Etc1A4, 64, 128);
++
++/// a photo as large as it was drawn, RGBA8, the top row first
++pub struct Photo {
++    pub width: usize,
++    pub height: usize,
++    pub texels: Vec<u8>,
++}
++
++static KEEPS: AtomicBool = AtomicBool::new(false);
++static PHOTO: Mutex<Option<Photo>> = Mutex::new(None);
++static PICTURES: RwLock<Option<HashMap<u64, Arc<Material>>>> = RwLock::new(None);
++/// counts the changes to PICTURES, so the textures decoded already look again
++static CHANGES: AtomicU64 = AtomicU64::new(0);
++/// the icons drawn that have no picture yet, the latest at the end
++static ASKED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
++const MOST_ASKED: usize = 64;
++
++fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// from now on photos are kept, or no longer
++pub fn keep(on: bool) {
++    KEEPS.store(on, Ordering::Relaxed);
++    if !on {
++        *lock(&PHOTO) = None;
++    }
++}
++
++/// ZAKURO_PHOTOS=<folder>, for tests: each photo is also written there, <number>_<width>x<height>.rgba
++fn test_folder() -> Option<&'static PathBuf> {
++    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
++    FOLDER.get_or_init(|| std::env::var_os("ZAKURO_PHOTOS").map(PathBuf::from)).as_ref()
++}
++
++pub(crate) fn keeps() -> bool {
++    KEEPS.load(Ordering::Relaxed) || test_folder().is_some()
++}
++
++/// the last photo that the game read
++pub fn take() -> Option<Photo> {
++    lock(&PHOTO).take()
++}
++
++/// rows from the bottom, as surfaces have them
++pub(crate) fn put(width: usize, height: usize, rows: &[u8]) {
++    let mut texels = Vec::with_capacity(width * height * 4);
++    for row in rows[..width * height * 4].chunks_exact(width * 4).rev() {
++        texels.extend_from_slice(row);
++    }
++    if let Some(folder) = test_folder() {
++        static COUNT: AtomicU64 = AtomicU64::new(0);
++        let name = format!("{:04}_{width}x{height}.rgba", COUNT.fetch_add(1, Ordering::Relaxed));
++        if let Err(error) = std::fs::write(folder.join(&name), &texels) {
++            log::warn!("can't write the photo {name}: {error}");
++        }
++    }
++    *lock(&PHOTO) = Some(Photo { width, height, texels });
++}
++
++pub fn write_png(path: &std::path::Path, width: u32, height: u32, texels: &[u8]) -> std::io::Result<()> {
++    let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
++    encoder.set_color(png::ColorType::Rgba);
++    encoder.set_depth(png::BitDepth::Eight);
++    let mut writer = encoder.write_header()?;
++    writer.write_image_data(texels)?;
++    Ok(writer.finish()?)
++}
++
++/// what tells an icon from all others: its pixels as the file has them, without the header
++pub fn icon_hash(pixels: &[u8]) -> u64 {
++    cityhasher::hash(pixels)
++}
++
++/// this PNG, the top row first, stands in for the icon from now on
++pub fn show(icon: u64, picture: PathBuf) {
++    let mut pictures = PICTURES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
++    pictures.get_or_insert_default().insert(icon, Arc::new(Material::file(icon, picture)));
++    CHANGES.fetch_add(1, Ordering::Release);
++}
++
++/// the game's icons again
++pub fn show_none() {
++    let mut pictures = PICTURES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
++    if pictures.take().is_some() {
++        CHANGES.fetch_add(1, Ordering::Release);
++    }
++    lock(&ASKED).clear();
++}
++
++/// the icons drawn since the last time that have no picture, the latest first
++pub fn asked() -> Vec<u64> {
++    std::mem::take(&mut *lock(&ASKED)).into_iter().rev().collect()
++}
++
++pub(crate) fn changes() -> u64 {
++    CHANGES.load(Ordering::Acquire)
++}
++
++pub(crate) fn is_icon(format: TextureFormat, width: u32, height: u32) -> bool {
++    (format, width, height) == ICON
++}
++
++/// the picture for an icon, None also for any other texture
++pub(crate) fn find(data: &[u8], format: TextureFormat, width: u32, height: u32) -> Option<Arc<Material>> {
++    if !is_icon(format, width, height) || !keeps() && changes() == 0 {
++        return None;
++    }
++    let hash = icon_hash(data);
++    let found = PICTURES.read().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().and_then(|pictures| pictures.get(&hash).cloned());
++    if found.is_none() && keeps() {
++        let mut asked = lock(&ASKED);
++        asked.retain(|&other| other != hash);
++        if asked.len() == MOST_ASKED {
++            asked.remove(0);
++        }
++        asked.push(hash);
++    }
++    found
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn an_icon_gets_its_picture() {
++        let icon = vec![7u8; 64 * 128];
++        let find = || find(&icon, ICON.0, ICON.1, ICON.2);
++        keep(true);
++        assert!(find().is_none());
++        assert_eq!(asked(), [icon_hash(&icon)]);
++        assert!(asked().is_empty());
++        let before = changes();
++        show(icon_hash(&icon), "a.png".into());
++        assert!(changes() > before);
++        assert_eq!(find().unwrap().hash(), icon_hash(&icon));
++        assert!(asked().is_empty());
++        show_none();
++        assert!(find().is_none());
++        // the bottom row comes first from the GPU
++        put(1, 2, &[1, 1, 1, 1, 2, 2, 2, 2]);
++        assert_eq!(take().unwrap().texels, [2, 2, 2, 2, 1, 1, 1, 1]);
++        assert!(take().is_none());
++        keep(false);
++    }
++}
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index fe8f842..dc710c0 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1579,6 +1579,8 @@ pub struct TextureCache {
+     rows: Vec<u8>,
+     /// how menus get smooth pictures, if they do
+     smooth: Method,
++    /// the changes to the port's own pictures seen so far, see photo
++    photos: u64,
+ }
+ 
+ /// addr, format, width, height and how many sizes
+@@ -1629,6 +1631,16 @@ impl TextureCache {
+         self.list += 1;
+         self.written.clear();
+         self.writes = 0;
++        let photos = crate::photo::changes();
++        if self.photos != photos {
++            self.photos = photos;
++            // the few icons among them are decoded again, and get the new pictures
++            let is_icon = |&&(_, format, width, height, _): &&TextureKey| crate::photo::is_icon(format, width, height);
++            let icons: Vec<TextureKey> = self.entries.keys().filter(is_icon).copied().collect();
++            for key in icons {
++                self.texels -= self.entries.remove(&key).map_or(0, |icon| icon.texels.len());
++            }
++        }
+     }
+ 
+     /// a draw writes to size bytes at addr
+@@ -1750,7 +1762,7 @@ fn picture_for(
+     if crate::pack::recording() {
+         crate::pack::record(data, texels, format, width, height);
+     }
+-    pack?.find(data, format, width, height, rows)
++    pack.and_then(|pack| pack.find(data, format, width, height, rows)).or_else(|| crate::photo::find(data, format, width, height))
+ }
+ 
+ /// the most texels of a texture that gets a smooth picture, a sheet of 1024x512
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index 7d4b932..762adc7 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -5502,7 +5502,14 @@ impl Hardware {
+                 Kind::Depth(_) => pixels * 5,
+             }
+         };
+-        let total: u64 = dirty.iter().map(|&i| size_of(&self.surfaces[i])).sum();
++        let native: u64 = dirty.iter().map(|&i| size_of(&self.surfaces[i])).sum();
++        // a photo of the game's studio also comes back as large as it was drawn, see photo
++        let photo = dirty.iter().copied().find(|&i| {
++            let s = &self.surfaces[i];
++            crate::photo::keeps() && matches!(s.kind, Kind::Color(_)) && (s.width, s.height) == crate::photo::SIZE
++        });
++        let photo_size = (crate::photo::SIZE.0 * scale, crate::photo::SIZE.1 * scale);
++        let total = native + photo.map_or(0, |_| (photo_size.0 * photo_size.1 * 4) as u64);
+         if total > self.readback.as_ref().map_or(0, |b| b.size) {
+             if let Some(old) = self.readback.take() {
+                 // safe bc the old buffer was last used by a batch already waited for
+@@ -5549,6 +5556,16 @@ impl Hardware {
+             offsets.push(offset);
+             offset += size_of(s);
+         }
++        if let Some(i) = photo {
++            let region = [vk::BufferImageCopy::default()
++                .buffer_offset(native)
++                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
++                .image_extent(vk::Extent3D { width: photo_size.0, height: photo_size.1, depth: 1 })];
++            // safe bc we're recording, outside rendering, into the room kept for it past the others
++            unsafe {
++                self.device.cmd_copy_image_to_buffer(self.commands, self.surfaces[i].image.image, vk::ImageLayout::GENERAL, readback, &region)
++            };
++        }
+         let to_host = [vk::MemoryBarrier2::default()
+             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+@@ -5566,6 +5583,11 @@ impl Hardware {
+             unsafe { self.device.invalidate_mapped_memory_ranges(&range) }.map_err(vk_error("invalidate memory"))?;
+         }
+         let mapped = readback.mapped;
++        if photo.is_some() {
++            let (width, height) = (photo_size.0 as usize, photo_size.1 as usize);
++            // safe bc the GPU finished writing the buffer, which has this much past the others
++            crate::photo::put(width, height, unsafe { std::slice::from_raw_parts(mapped.add(native as usize), width * height * 4) });
++        }
+         for (&i, &offset) in dirty.iter().zip(&offsets) {
+             // safe bc the GPU finished writing the buffer, and the range was sized for this surface
+             let data = unsafe { std::slice::from_raw_parts(mapped.add(offset as usize), size_of(&self.surfaces[i]) as usize) };
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6034772..1fdacd0 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -61,6 +61,7 @@ use zakuro_core::save_backups;
+ pub use zakuro_core::version;
+ 
+ pub use zakuro_core::memory::Memory;
++pub use zakuro_core::mods::packages::portraits;
+ pub use zakuro_core::recompiled::Linked;
+ 
+ use crate::settings::Orientation;
+@@ -2131,6 +2132,8 @@ impl App {
+         let ours = !game.system.other_version
+             && self.linked.as_ref().is_none_or(|linked| game.system.title.as_ref().is_some_and(|title| title.program_id() == linked.program_id()));
+         if let Some(overlay) = self.overlay.as_mut().filter(|_| ours) {
++            let scale = if game.system.gpu.draws_on_gpu() { game.system.gpu.scale() } else { 0 };
++            portraits::set(self.settings.sharp_portraits && game.replay.is_none(), scale);
+             let text = overlay.frame(&mut game.system.memory);
+             self.overlay_corner = text.corner;
+             let pressed = !input.buttons.is_empty() || input.touch.is_some() || input.circle_x.hypot(input.circle_y) > 0.3;
+@@ -2356,6 +2359,7 @@ impl App {
+             self.unsure_state = Some(path);
+             return;
+         }
++        let from_other_mods = Self::is_from_other_mods(&path);
+         let Some(game) = &mut self.game else { return };
+         let loaded = std::fs::read(&path)
+             .map_err(|error| match error.kind() {
+@@ -2366,6 +2370,7 @@ impl App {
+         match loaded {
+             Ok(()) => {
+                 log::info!("loaded the state from {}", path.display());
++                portraits::state_loaded(from_other_mods);
+                 self.menus.toast = Some((format!("Loaded slot {slot}"), Instant::now()));
+                 // the warning about it, see is_from_other_mods
+                 self.menus.message = None;
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index b6ae6d7..0140972 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1084,6 +1084,7 @@ impl Menus {
+                             resolution(ui, &mut settings.resolution);
+                             texture_packs(ui, &mut settings.texture_packs);
+                             ui.add_enabled_ui(settings.resolution != 1, |ui| menu_pictures(ui, &mut settings.menu_pictures));
++                            sharp_portraits(ui, &mut settings.sharp_portraits);
+                         });
+                         let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+                         ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+@@ -1462,6 +1463,18 @@ fn texture_packs(ui: &mut egui::Ui, value: &mut bool) {
+         .on_hover_text("Draw a game's texture pack, made for Citra or Azahar, put in the textures folder of the game's mods folder.");
+ }
+ 
++fn sharp_portraits(ui: &mut egui::Ui, value: &mut bool) {
++    ui.horizontal(|ui| {
++        ui.checkbox(value, "Sharp character portraits").on_hover_text(
++            "The small portraits on cards and lists are photos of the 3D models, 48x70 pixels each. With this the game takes them again at the resolution set above, a character about every second while a menu or the title screen is open, those on the screen first. They are kept in the portraits folder beside your settings. A texture pack's own portraits go first.",
++        );
++        if let Some((made, all)) = zakuro_core::mods::packages::portraits::progress().filter(|_| *value) {
++            let text = if made < all { format!("{made} of {all} made so far") } else { "all made".to_owned() };
++            ui.label(RichText::new(text).weak());
++        }
++    });
++}
++
+ fn menu_pictures(ui: &mut egui::Ui, value: &mut MenuPictures) {
+     egui::ComboBox::from_label("Menu pictures")
+         .selected_text(value.name())
+diff --git a/crates/zakuro/src/radar.rs b/crates/zakuro/src/radar.rs
+index cf16f46..b762fc5 100644
+--- a/crates/zakuro/src/radar.rs
++++ b/crates/zakuro/src/radar.rs
+@@ -168,10 +168,11 @@ impl Radar {
+         let place = |x: f32, y: f32| Pos2::new(x / points, y / points);
+         let shown = Rect::from_min_max(place(self.top.x, self.top.y), place(self.top.x + self.top.width, self.top.y + self.top.height));
+         let painter = ctx.layer_painter(layer(self.large)).with_clip_rect(shown);
++        // the picture under it is the map over the field until the map is all there. The sixth power leaves 6% of the field at most
+         if map_seen < 1.0 {
+             let [half_width, half_height] = GLASS.map(|half| (half + UNDER_FRAME) * self.unit);
+             let glass = Rect::from_min_max(place(self.x - half_width, self.y - half_height), place(self.x + half_width, self.y + half_height));
+-            painter.rect_filled(glass, 0.0, Color32::from_black_alpha((255.0 * (1.0 - map_seen.max(0.0))) as u8));
++            painter.rect_filled(glass, 0.0, Color32::from_black_alpha((255.0 * (1.0 - map_seen.max(0.0).powi(6))) as u8));
+         }
+         let drawn = case.and_then(|case| {
+             let name = match (self.map, self.large) {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index c456b0e..7053558 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -639,6 +639,8 @@ pub struct Settings {
+     /// how the small pictures of menus are made bigger
+     #[serde(deserialize_with = "or_default")]
+     pub menu_pictures: MenuPictures,
++    /// make sharp portraits of the characters while the game runs, and show them in place of the small icons
++    pub sharp_portraits: bool,
+     /// draw a picture in between each two of a game at 30 fps
+     pub frame_interpolation: bool,
+     /// run a game's recompiled code when it has some, instead of interpreting everything
+@@ -761,6 +763,7 @@ impl Default for Settings {
+             hardware_rasterizer: true,
+             resolution: FITTING,
+             texture_packs: true,
++            sharp_portraits: true,
+             menu_pictures: MenuPictures::default(),
+             frame_interpolation: false,
+             recompiled: true,

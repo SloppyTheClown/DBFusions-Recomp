@@ -215,6 +215,17 @@ extern "C" {
     fn fusions_cutscene_skip();
     // mods/skip_notifications.c
     fn fusions_notifications_hurry() -> i32;
+    // mods/one_screen
+    fn fusions_one_screen_frame(top_only: i32) -> i32;
+    fn fusions_one_screen_map() -> i32;
+    fn fusions_one_screen_map_seen() -> f32;
+    fn fusions_one_screen_message() -> i32;
+    fn fusions_one_screen_search_place(at: *mut f32) -> i32;
+    // mods/character_pictures
+    fn fusions_portrait_finished() -> u32;
+    fn fusions_portrait_want(look: u32, sex: i32, build: i32);
+    // mods/title_version
+    fn fusions_version_set(text: *const std::ffi::c_char);
     // mods/character_search
     fn fusions_search_frame(found: *mut i32, total: *mut i32) -> u32;
     fn fusions_search_set(text: *const std::ffi::c_char);
@@ -324,6 +335,10 @@ impl Cutscenes {
 
 impl zakuro::GameOverlay for Cutscenes {
     fn data_folder(&mut self, folder: &std::path::Path) {
+        if let Ok(version) = std::ffi::CString::new(zakuro::VERSION.trim()) {
+            // SAFETY: the game doesn't run yet, and the text is copied
+            unsafe { fusions_version_set(version.as_ptr()) }
+        }
         let file = folder.join(CENSORED_FILE);
         if let Ok(kept) = std::fs::read_to_string(&file) {
             // SAFETY: the game doesn't run yet
@@ -348,6 +363,12 @@ impl zakuro::GameOverlay for Cutscenes {
     }
 
     fn frame(&mut self, _memory: &mut zakuro::Memory) -> zakuro::OverlayText {
+        // SAFETY: called between frames on the thread that runs the game, as the C side expects
+        let finished = unsafe { fusions_portrait_finished() };
+        let next = zakuro::portraits::step((finished != 0).then_some(finished));
+        let (look, sex, build) = next.map_or((0, 0, 0), |wish| (wish.look, wish.sex, wish.build));
+        // SAFETY: as above
+        unsafe { fusions_portrait_want(look, sex.into(), build.into()) };
         // SAFETY: called between frames on the thread that runs the game, as the C side expects
         let censored = unsafe { fusions_censored_changed() };
         let mut text = zakuro::OverlayText::default();
@@ -379,12 +400,46 @@ impl zakuro::GameOverlay for Cutscenes {
         unsafe { fusions_notifications_hurry() != 0 }
     }
 
+    fn touches_top(&mut self, top_only: bool) -> bool {
+        // SAFETY: as above
+        unsafe { fusions_one_screen_frame(top_only as i32) != 0 }
+    }
+
+    fn shows_map(&mut self) -> Option<zakuro::ShownMap> {
+        // SAFETY: as above
+        match unsafe { fusions_one_screen_map() } {
+            0 => None,
+            2 => Some(zakuro::ShownMap::Battle),
+            3 => Some(zakuro::ShownMap::Warp),
+            _ => Some(zakuro::ShownMap::Field),
+        }
+    }
+
+    fn shows_message(&mut self) -> bool {
+        // SAFETY: as above
+        unsafe { fusions_one_screen_message() != 0 }
+    }
+
+    fn map_seen(&mut self) -> f32 {
+        // SAFETY: as above
+        unsafe { fusions_one_screen_map_seen() }
+    }
+
     fn search(&mut self) -> Option<zakuro::SearchBox> {
         let (mut found, mut total) = (0, 0);
         // SAFETY: as above, and it writes the two numbers only
         let id = unsafe { fusions_search_frame(&mut found, &mut total) };
         let hint = "Search name, No. or fusion (Ctrl+F / L-Stick Press)";
-        (id != 0).then(|| zakuro::SearchBox { id, hint, found: found as u32, total: total as u32 })
+        let mut at = [0.0; 3];
+        // SAFETY: as above, and it writes the three numbers only
+        let place = match unsafe { fusions_one_screen_search_place(at.as_mut_ptr()) } {
+            0 => None,
+            // the page has no list at the moment
+            8 => return None,
+            // 1 its upper edge is there, 2 its lower one, and 4 more while it waits
+            edge => Some(zakuro::SearchPlace { x: at[0], y: at[1], width: at[2], above: edge & 2 != 0, waits: edge & 4 != 0 }),
+        };
+        (id != 0).then(|| zakuro::SearchBox { id, hint, found: found as u32, total: total as u32, place })
     }
 
     fn set_search(&mut self, text: &str) {

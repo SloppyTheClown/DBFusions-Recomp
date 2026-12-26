@@ -13,6 +13,7 @@ use serde::Serialize;
 use super::avatars::AVATAR_SIZE;
 use super::character_editor::GameData;
 use super::character_names::{self, Character};
+use super::model_repair::{self, Problem};
 use super::parts::{part_id, part_name, Kind, LOOK_SIZE, PART_FIELDS};
 use super::{characters, jarc, parts, textures, MAX_FILE};
 
@@ -62,11 +63,13 @@ pub struct GameFiles {
     by_name: HashMap<String, Vec<String>>,
     /// a part_v* id, as looks and avatars have them: the plain ids it can stand for
     shown: HashMap<u32, [u32; 6]>,
+    /// what models of mods lack most often, see model_repair.rs
+    ramps: Vec<Vec<u8>>,
 }
 
 impl GameFiles {
     pub fn from_paths(paths: impl IntoIterator<Item = String>) -> GameFiles {
-        let mut files = GameFiles { paths: HashMap::new(), by_name: HashMap::new(), shown: HashMap::new() };
+        let mut files = GameFiles { paths: HashMap::new(), by_name: HashMap::new(), shown: HashMap::new(), ramps: Vec::new() };
         for path in paths {
             let name = path.rsplit('/').next().unwrap_or(&path).to_ascii_uppercase();
             if files.paths.insert(path.to_ascii_uppercase(), path.clone()).is_none() {
@@ -112,41 +115,66 @@ impl GameFiles {
     }
 }
 
-/// the paths of the game and the update that is beside it (as the game finds it, zakuro's library.rs addons_beside), its characters, and
-/// what the character editor needs
-pub fn read_game(rom: &Path) -> Result<(GameFiles, Vec<Character>, GameData), String> {
-    let bad = |error: &dyn std::fmt::Display| format!("{} can't be read as the game ({error}). It has to be a decrypted dump of Dragon Ball Fusions.", rom.display());
-    let mut title = zakuro_fs::Title::load(rom).map_err(|error| bad(&error))?;
-    if crate::version::known(title.program_id()).is_none() {
-        return Err(format!("{} is not Dragon Ball Fusions.", rom.display()));
+fn not_the_game(rom: &Path, error: &dyn std::fmt::Display) -> String {
+    format!("{} can't be read as the game ({error}). It has to be a decrypted dump of Dragon Ball Fusions.", rom.display())
+}
+
+/// the game with the update that is beside it (as the game finds it, zakuro's library.rs addons_beside)
+pub struct OpenGame {
+    rom: PathBuf,
+    title: zakuro_fs::Title,
+}
+
+impl OpenGame {
+    pub fn open(rom: &Path) -> Result<OpenGame, String> {
+        let mut title = zakuro_fs::Title::load(rom).map_err(|error| not_the_game(rom, &error))?;
+        if crate::version::known(title.program_id()).is_none() {
+            return Err(format!("{} is not Dragon Ball Fusions.", rom.display()));
+        }
+        // the game runs without its update too: it has the same tables then, some with fewer rows
+        if let Some(update_file) = update_beside(rom, title.program_id()) {
+            let update = zakuro_fs::Update::load(&update_file).map_err(|error| format!("The update {} can't be read ({error}).", update_file.display()))?;
+            title.attach_update(update);
+        }
+        Ok(OpenGame { rom: rom.into(), title })
     }
-    // the game runs without its update too: it has the same tables then, some with fewer rows
-    if let Some(update_file) = update_beside(rom, title.program_id()) {
-        let update = zakuro_fs::Update::load(&update_file).map_err(|error| format!("The update {} can't be read ({error}).", update_file.display()))?;
-        title.attach_update(update);
+
+    fn update(&self) -> Option<&zakuro_fs::Title> {
+        self.title.update().map(|update| &update.title)
     }
-    let patch = title.update().map(|update| &update.title);
-    let mut paths = cpk_paths(&title, "DOF.cpk")?;
-    if let Some(patch) = patch {
-        paths.extend(cpk_paths(patch, "DOF_patch.cpk")?);
-    }
-    // the update's files go before the game's own; no mods: the folder would be inside the rom, which is a file
-    let find = |path: &str| -> Result<Option<Vec<u8>>, String> {
-        for title in patch.into_iter().chain([&title]) {
-            if let Some(content) = title.cpk_file(rom, path).map_err(|error| bad(&error))? {
+
+    /// a file of the CPKs as the game has it, None when it has none; the update's go before the game's own
+    pub fn find(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        for title in self.update().into_iter().chain([&self.title]) {
+            // no mods: the folder would be inside the rom, which is a file
+            if let Some(content) = title.cpk_file(&self.rom, path).map_err(|error| not_the_game(&self.rom, &error))? {
                 return Ok(Some(content));
             }
         }
         Ok(None)
-    };
-    let file = |path: &str| find(path)?.ok_or_else(|| bad(&format!("no {path}")));
-    let root = file(parts::ROOT)?;
-    let system = file(parts::SYSTEM)?;
-    let loose_texts = characters::loose_texts(&|path| find(path).ok().flatten());
+    }
+
+    pub fn file(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.find(path)?.ok_or_else(|| not_the_game(&self.rom, &format!("no {path}")))
+    }
+}
+
+/// the paths of the game and its update, its characters, and what the character editor needs
+pub fn read_game(rom: &Path) -> Result<(GameFiles, Vec<Character>, GameData), String> {
+    let bad = |error: &dyn std::fmt::Display| not_the_game(rom, error);
+    let game = OpenGame::open(rom)?;
+    let mut paths = cpk_paths(&game.title, "DOF.cpk")?;
+    if let Some(patch) = game.update() {
+        paths.extend(cpk_paths(patch, "DOF_patch.cpk")?);
+    }
+    let root = game.file(parts::ROOT)?;
+    let system = game.file(parts::SYSTEM)?;
+    let loose_texts = characters::loose_texts(&|path| game.find(path).ok().flatten());
     let texts = characters::main_texts(&system, &loose_texts).map_err(|error| bad(&error))?;
     let characters = character_names::read(&root, texts).map_err(|error| bad(&error))?;
     let mut data = GameData::read(&root, texts, characters.clone()).map_err(|error| bad(&error))?;
-    let files = GameFiles::from_paths(paths).with_parts(&root).map_err(|error| bad(&error))?;
+    let mut files = GameFiles::from_paths(paths).with_parts(&root).map_err(|error| bad(&error))?;
+    files.ramps = model_repair::ramps_of(&game.find(model_repair::WHOLE_MODEL)?.unwrap_or_default());
     // the model each character wears in each slot (the one the game takes first), so a mod that replaces model files
     // can be shown as changing those characters
     for one in characters.iter().filter(|one| one.look_file.len() == LOOK_SIZE) {
@@ -214,6 +242,8 @@ pub struct Download {
     pub avatars: Vec<String>,
     /// .jmdl and .jtex outside a DOF folder
     pub models: Vec<String>,
+    /// what is wrong with its models
+    pub problems: Vec<Problem>,
     /// path in the download ('/' separated): the file
     files: BTreeMap<String, PathBuf>,
     _unpacked: Unpacked,
@@ -250,6 +280,8 @@ pub struct Choices {
     pub new: Option<NewCharacter>,
     /// the parts to add; one without a file is left out
     pub parts: Vec<Missing>,
+    /// the package gets the models with what they lack
+    pub repair: bool,
     /// where the mod's parts have their rows (a root.jarc, or the zip that has it); without it they get the usual row
     pub tables: Option<PathBuf>,
 }
@@ -357,6 +389,9 @@ impl Download {
             details.name = without_number(&stem).to_string();
         }
         let unpacked = Unpacked::open(&archive)?;
+        if unpacked.root.join("mod.json").is_file() {
+            return Err(format!("{} is a mod package already, install it on the page \"Mods\". Its Details there tell what is wrong with it, and can repair it.", name_of(&archive)));
+        }
         let files = gather(&unpacked.root)?;
         if files.is_empty() {
             return Err(format!("{} has no files in it.", source.display()));
@@ -376,7 +411,12 @@ impl Download {
         };
         let avatars = files.iter().filter(is_avatar).map(|(path, _)| path.clone()).collect();
         let models = files.keys().filter(loose).filter(|path| ["jmdl", "jtex"].iter().any(|ext| has_extension(Path::new(path), ext))).cloned().collect();
-        Ok(Download { details, variants, look, avatars, models, files, _unpacked: unpacked })
+        let mut problems = Vec::new();
+        for (path, file) in files.iter().filter(|(path, _)| is_character_model(path)) {
+            let model = std::fs::read(file).map_err(|error| format!("{path} can't be read: {error}"))?;
+            problems.extend(model_repair::problem(path, &model));
+        }
+        Ok(Download { details, variants, look, avatars, models, problems, files, _unpacked: unpacked })
     }
 
     /// who the mod's character is most like, as far as the download tells: whose look the .bin is, the first parent of an avatar,
@@ -719,6 +759,20 @@ impl Download {
         }
         items.extend(made);
         items.extend(extras);
+
+        for (name, content) in zipped.iter_mut().filter(|(name, _)| is_character_model(name)) {
+            let Content::File(file) = content else { continue };
+            let model = std::fs::read(&*file).map_err(|error| format!("{name} can't be read: {error}"))?;
+            let short = name.rsplit('/').next().unwrap_or(name);
+            let Some(problem) = model_repair::problem(short, &model) else { continue };
+            match model_repair::whole(&model, &game.ramps).filter(|_| choices.repair) {
+                Some(whole) => {
+                    notes.push(format!("Repaired: {}. The package has it with all of them.", problem.text));
+                    *content = Content::Made(whole);
+                }
+                None => notes.push(format!("Not repaired: {}. The game may crash with it.", problem.text)),
+            }
+        }
 
         let count = items.len();
         let manifest = Manifest {
@@ -1224,6 +1278,76 @@ fn part_rows(source: &Path) -> Result<HashMap<u32, [u8; PART_FIELDS]>, String> {
     Ok(rows)
 }
 
+// ---- repairs ----------------------------------------------------------------------------------------------------------------
+
+/// a model of a character's part, in a download or a package: those are what model_repair.rs knows
+fn is_character_model(path: &str) -> bool {
+    let is_inside = |folder: &str| path.to_ascii_lowercase().split('/').any(|part| part == folder);
+    has_extension(Path::new(path), "jmdl") && (is_inside("chara") || is_inside("parts") || kind_of_model(path).is_some())
+}
+
+/// An installed mod once more, with the models as they should be, for its maker or whoever asks. It stays the same mod and version, everything
+/// else in the zip is copied as it is. What was done
+pub fn save_repaired(rom: &Path, data_dir: &Path, id: &str, target: &Path) -> Result<String, String> {
+    let game = OpenGame::open(rom)?;
+    let ramps = model_repair::ramps_of(&game.file(model_repair::WHOLE_MODEL)?);
+    let (package, title) = super::library::zip_of(data_dir, id)?;
+    if std::fs::canonicalize(&package).ok().is_some_and(|own| std::fs::canonicalize(target).is_ok_and(|other| own == other)) {
+        return Err("Choose another name: this is the zip the loader uses.".into());
+    }
+    let count = repair_zip(&package, target, &ramps)?;
+    Ok(format!("{} of {title} {} repaired. The copy is {}.", if count == 1 { "1 model".into() } else { format!("{count} models") },
+        if count == 1 { "is" } else { "are" }, target.display()))
+}
+
+/// how many models were repaired; writes nothing when there was none
+fn repair_zip(package: &Path, target: &Path, ramps: &[Vec<u8>]) -> Result<usize, String> {
+    let bad = |error: &dyn std::fmt::Display| format!("{} can't be written: {error}", target.display());
+    let mut name = target.file_name().unwrap_or_default().to_owned();
+    name.push(".partial");
+    let partial = target.with_file_name(name);
+    let result = (|| {
+        let mut zip = super::open_zip(std::fs::File::open(package).map_err(|error| format!("{}: {error}", package.display()))?)?;
+        let mut repaired = zip::ZipWriter::new(std::fs::File::create(&partial).map_err(|error| bad(&error))?);
+        let mut count = 0;
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).map_err(|error| error.to_string())?;
+            let name = entry.name().map_err(|error| error.to_string())?.to_string();
+            let whole = if is_character_model(&name) && entry.size() <= MAX_FILE {
+                let mut model = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut model).map_err(|error| format!("{name}: {error}"))?;
+                model_repair::whole(&model, ramps)
+            } else {
+                None
+            };
+            drop(entry);
+            match whole {
+                Some(model) => {
+                    let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+                    repaired.start_file(name, options.compression_method(zip::CompressionMethod::Deflated)).map_err(|error| bad(&error))?;
+                    std::io::Write::write_all(&mut repaired, &model).map_err(|error| bad(&error))?;
+                    count += 1;
+                }
+                None => {
+                    let entry = zip.by_index_raw(index).map_err(|error| error.to_string())?;
+                    repaired.raw_copy_file(entry).map_err(|error| bad(&error))?;
+                }
+            }
+        }
+        repaired.finish().map_err(|error| bad(&error))?;
+        if count == 0 {
+            return Err("Nothing in this mod can be repaired.".to_string());
+        }
+        super::read(&partial).map_err(|error| format!("The repaired copy can't be read back, this is a bug: {error}"))?;
+        std::fs::rename(&partial, target).map_err(|error| bad(&error))?;
+        Ok(count)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result
+}
+
 // ---- the package --------------------------------------------------------------------------------------------------------
 
 /// mod.json first, 1980 dates, deflate. The file gets its name when the reader has read it back, so a package that can't be read
@@ -1386,6 +1510,43 @@ mod tests {
         assert_eq!(content(&done.zip, "files/chara/face/face_126a.jtex"), b"face");
         // the finished package is what the loader reads
         assert!(super::super::read(&done.zip).is_ok());
+    }
+
+    /// a model with one of the three textures it says it has goes into the package whole, or as it was if the maker wants that; the copy of
+    /// an installed mod is repaired too
+    #[test]
+    fn models_are_repaired() {
+        let texture = |fill: u8| [&b"jIMG"[..], &0x100u32.to_le_bytes(), &[fill; 0xF8]].concat();
+        let model = |count: u16, textures: &[Vec<u8>]| {
+            let mut model = vec![0; 0x80];
+            model[..4].copy_from_slice(b"jMDL");
+            model[4..8].copy_from_slice(&0x80u32.to_le_bytes());
+            model[0x14..0x18].copy_from_slice(&0x40u32.to_le_bytes());
+            model[0x42..0x44].copy_from_slice(&count.to_le_bytes());
+            [model, textures.concat()].concat()
+        };
+        let (damaged, whole) = (model(3, &[texture(9)]), model(3, &[texture(9), texture(1), texture(2)]));
+        let game = GameFiles { ramps: model_repair::ramps_of(&model(3, &[texture(7), texture(1), texture(2)])), ..game() };
+        let folder = Scratch::new("repair");
+        let name = "files/chara/body_23_l0_f_a_0/body_23_l0_f_a_0.jmdl";
+        folder.put("Mod/DOF/chara/body_23_l0_f_a_0/body_23_l0_f_a_0.jmdl", &damaged);
+        folder.put("Mod/DOF/chara/face/face_126a.jtex", b"face");
+        let download = open(&folder);
+        assert_eq!(download.problems.iter().map(|problem| problem.is_serious).collect::<Vec<_>>(), [false]);
+        let done = download.convert(&game, &details("21"), &Choices { repair: true, ..Choices::default() }, &folder.out()).unwrap();
+        assert_eq!(content(&done.zip, name), whole);
+        assert!(done.notes.iter().any(|note| note.starts_with("Repaired: body_23_l0_f_a_0.jmdl has only 1 of the 3 textures")), "{:?}", done.notes);
+        assert!(repair_zip(&done.zip, &folder.0.join("none.zip"), &game.ramps).is_err() && !folder.0.join("none.zip").exists());
+
+        let as_it_was = download.convert(&game, &details("21"), &Choices::default(), &folder.out()).unwrap();
+        assert_eq!(content(&as_it_was.zip, name), damaged);
+        assert!(as_it_was.notes.iter().any(|note| note.starts_with("Not repaired")));
+        let copy = folder.0.join("copy.zip");
+        assert_eq!(repair_zip(&as_it_was.zip, &copy, &game.ramps), Ok(1));
+        assert_eq!((content(&copy, name), content(&copy, "files/chara/face/face_126a.jtex")), (whole, b"face".to_vec()));
+        assert_eq!(manifest(&copy), manifest(&as_it_was.zip));
+        // a package isn't converted once more
+        assert!(Download::open(&copy, &game).is_err_and(|error| error.contains("mod package already")));
     }
 
     /// a new one that starts as a character with these parts

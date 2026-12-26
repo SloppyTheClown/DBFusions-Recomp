@@ -1,5 +1,6 @@
 # Rebuilds _Releases/DragonBallFusions from the current decomp checkout: bash scripts/update_release.sh   (about 6 min)
 #   --files   only refresh the launchers and copies, don't rebuild the program
+#   --public  build what goes to players: without what is only for us (loader/save_slots.rs)
 # The functions put in are those of the two lists that were run and compared against the original (glue/functions/).
 # The result holds your ROMs: private, never shared or committed. scripts/release/make_public_zip.py makes the one without.
 set -e
@@ -10,6 +11,9 @@ built=$RECOMP_WORK/port/target/release/dragon-ball-fusions.exe
 loader=$RECOMP_WORK/loader/release/mod_loader.exe
 lists=$port/glue/functions
 mkdir -p "$release" "$RECOMP_WORK/overrides"
+# read when the program is compiled; make_public_zip.py refuses a program built with it
+unset FUSIONS_DEVELOPER
+[ "$1" = --public ] || export FUSIONS_DEVELOPER=1
 if [ "$1" != --files ]; then
   [ -f "$RECOMP_FUSIONS" ] || (unset CC; bash "$port/recompiler/build_tool.sh")
   cat "$lists/called_leaf_functions.txt" "$lists/called_caller_functions.txt" > "$RECOMP_WORK/overrides_list.txt"
@@ -40,6 +44,18 @@ for file in "$GAME" "$GAME_UPDATE" "$GAME_JP" "$GAME_JP_UPDATE"; do
   copy=$release/roms/$(basename "$file")
   [ "$(stat -c %s "$copy" 2>/dev/null)" = "$(stat -c %s "$file")" ] || cp "$file" "$copy"
 done
+# for a 3DS with console_updater/: the port sends the newest console build of this folder (console/README.md)
+console=$(ls -t "$FUSIONS_ROOT"/_Releases/3DS_Test/*.cia 2>/dev/null | head -1)
+if [ -n "$console" ] && [ "$1" != --public ]; then
+  mkdir -p "$release/3ds"
+  cmp -s "$console" "$release/3ds/$(basename "$console")" || cp -p "$console" "$release/3ds/"
+fi
+# the updater program itself (console_updater/build.py): the 3DS is offered a newer one. It has nothing of the game, so players get it too
+updater=${UPDATER_BUILD:-F:/.LLMWorkspace/Builds/3ds_updater}/app/DBFusions_Updater.cia
+if [ -f "$updater" ]; then
+  mkdir -p "$release/3ds"
+  cmp -s "$updater" "$release/3ds/DBFusions_Updater.cia" || cp -p "$updater" "$release/3ds/"
+fi
 count=$(sed -n 's/^wrote \([0-9]*\) overrides.*/\1/p' "$RECOMP_WORK/overrides.log")
 repo=$FUSIONS_DECOMP
 state="$(git -C "$repo" log -1 --format='%h %s'), plus $(git -C "$repo" status --short | wc -l) uncommitted files"

@@ -4,7 +4,7 @@ How the port's search box for the character list works, the game's list object a
 All addresses are v2.2.0's. Made 2026-12-19.
 
 ## What it does
-While a list of characters is open, a search box lies over the top left of the bottom screen. Click it, press Ctrl+F, or press the left
+While a list of characters is open, a search box lies over the top left of the bottom screen (One Screen: below "Sort"). Click it, press Ctrl+F, or press the left
 stick in if that has no button of the game's. It shows how many characters are left. Enter, or the stick again, goes back to
 the game with the search kept, Escape (or the x) empties the box and goes back. Opening a list starts
 with an empty box. Nothing found: the game's own "There are no characters to sort."

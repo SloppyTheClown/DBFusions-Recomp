@@ -3,6 +3,7 @@
 //! fix_zakuro.py puts this file into the port's copy of Zakuro, the program is src/bin/mod_loader.rs
 
 mod steam;
+pub(crate) mod preview_window;
 pub(crate) mod voice_player;
 
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 use zakuro_common::Screen;
-use zakuro_core::mods::packages::{library, profiles, recipes, session, game};
+use zakuro_core::mods::packages::{converter, library, profiles, recipes, session, game};
 use zakuro_gpu::{Overlay, PresentError, RendererKind, ScreenImage};
 
 use crate::character_page::{CharacterAction, CharacterPage, Source};
@@ -144,8 +145,6 @@ struct Loader {
     characters: CharacterPage,
     page: Page,
     last_look: Instant,
-    /// the hidden game that takes the photos for the lists was started, once per run (photo_maker.rs)
-    asked_photos: bool,
     gui: Option<Gui>,
     // before window: its surface has to go first
     backend: Option<Backend>,
@@ -170,7 +169,6 @@ pub fn run() {
             places,
             page: Page::Mods,
             last_look: Instant::now(),
-            asked_photos: false,
             gui: None,
             backend: None,
             window: None,
@@ -390,6 +388,11 @@ impl Loader {
                 let Some(target) = zips("Save the recipe").set_file_name(format!("{name}-recipe.zip")).save_file() else { return };
                 self.window_content.tell(recipes::save(&data_dir, &id, &target));
             }
+            ModAction::SaveRepaired { id, name } => {
+                let Some(rom) = self.rom() else { return };
+                let Some(target) = zips("Save the repaired mod").set_file_name(format!("{name}-repaired.zip")).save_file() else { return };
+                self.window_content.tell(converter::save_repaired(&rom, &data_dir, &id, &target));
+            }
             ModAction::Edit { id } => self.character(CharacterAction::Edit(id)),
             ModAction::Profile(ProfileAction::Export(name)) => {
                 let Some(target) = zips("Export the profile").set_file_name(format!("{name}-profile.zip")).save_file() else { return };
@@ -443,13 +446,6 @@ impl Loader {
         if self.last_look.elapsed() >= LOOK {
             self.last_look = Instant::now();
             self.window_content.look_at_game();
-            // a running game takes them itself
-            if let (false, false, Some(game), Some(rom)) =
-                (self.asked_photos, self.window_content.is_game_running(), &self.places.game, &self.places.rom)
-            {
-                self.asked_photos = true;
-                crate::photo_maker::start(game, self.window_content.data_dir(), rom);
-            }
         }
         self.take_converted();
         // gui and window go out of self for the frame, the pages need the rest

@@ -430,6 +430,8 @@ class Translator:
         if name.startswith(("llvm.lifetime", "llvm.assume", "llvm.dbg", "llvm.experimental.noalias")):
             return ";"
         if name.startswith("llvm."):
+            if not args:  # llvm.trap: Clang saw undefined behaviour (0x479848), the original function stays
+                raise Refused("call of " + name)
             pairs = [typed(a) for a in args]
             v, t, base = [self.value(*p) for p in pairs], pairs[0][0], name.split(".")[1]
             if base in ("memcpy", "memmove"):

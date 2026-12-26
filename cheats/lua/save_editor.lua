@@ -13,10 +13,12 @@ local RECORD_OF_INDEX   = 0x5904F0  -- (characters, index) -> its parameters, th
 local LOOK_OF_ID        = 0x58D1F0  -- (looks, crc) -> its look
 
 -- the created main character's record (library hero.record()): its name, and two rows like a base_param row that are the
--- same in both (the character it was made with and the present one). Both are written, the DBF Save Editor 1.5 only one
-local NAME_AT, NAME_UNITS = 0xC, 15  -- UTF-16, 15 characters and a 0
+-- same in both until an EX fusion: the second is then the fused one, and the first keeps the unfused character for later
+local NAME_AT, NAME_UNITS = 0xC, 7  -- UTF-16, 7 characters and a 0. At +0x1C comes the EX fusion's id, at +0x20 FLAGS: a longer write undoes the fusion
 local HERO_ROWS = { 0x50, 0xB0 }
-local ROW = { rank = 5, race = 6, gender = 8, body_class = 9, pose = 0xA, second_pose = 0xB, type = 0xC }
+-- what a fusion has of its own is written only where the game reads it, as the DBF Save Editor 1.5 does; the rest in both rows
+local OF_THE_FUSION = { rank = true, type = true }
+local ROW = { rank = 5, race = 6, gender = 8, body_class = 9, pose = 0xA, second_pose = 0xB, type = 0xC, victory_pose = 0x4E }  -- the last is ours (mods/pose_options)
 -- the same rows inside the character data, what the game uses at once: the hero's and the free fusion's (record 1)
 local EARLIER = game.version == "jp-1.0.0" and 4 or 0  -- as in library.lua
 local LIVE_ROWS = { [0] = 0x350 - EARLIER, [1] = 0x3A4 - EARLIER }
@@ -41,6 +43,18 @@ local FLAG = { USED = 1, SECOND = 2, PRESENT = 4, FREE_FUSION = 0x10 }
 -- the game's own functions that read a record of the save again: (records, to, -1 = the row or look in use)
 local RECORDS_OBJECT, RECORD_CHOSEN = 0xC2C - EARLIER, 0xF20  -- in the character data; in that object: the record its functions work on
 local READ_ROW, READ_LOOK, IS_FREE_FUSION, SET_PARENTS = 0x42C7E8, 0x42C860, 0x590ED4, 0x426A20
+-- the EX fusion of the hero, as the game's own menus do it (0x3C353C fuses, 0x3E3CC4 releases)
+local EX_TABLE = 0x2FC - EARLIER  -- in the character data: the EX fusions, +4 the rows, +8 how many (ex_fusion_chara_no_param)
+local EX_ROW = { size = 0x4C, first = 4, second = 8 }
+local UNUSED_FILLER = 0x5110  -- the partner in rows that only fill the table up (loader/characters.rs)
+local HERO_FUSED = { list = 0x328 - EARLIER, count = 0x330 - EARLIER, id = 0x40000 }  -- the fused hero, made when a save is loaded
+local EX_MAKE     = 0x592164  -- (EX table, 0 = the hero, partner) -> the fused character, 0 when there is no such fusion
+local SET_EXPERIENCE, FIND_LEVEL, FIND_VALUES = 0x408980, 0x4089A8, 0x40D460  -- (character[, experience]), called in this order by EX_MAKE
+local EX_DONE_BIT = 0x42B060  -- (records, partner): marks the fusion as done
+local EX_KEEP     = 0x4249B4  -- (characters, fused character): puts it into the save, takes the energies the first time
+local EX_RELEASE  = 0x425598  -- (characters, the hero)
+local CHARACTER_OF_ID = 0x590A70  -- (characters, id, -1) -> the character the game works with
+local READ_CHARACTER  = 0x422F0C  -- (characters, character, 0): reads its values and moves from the save again
 local FUSION_LOOK = 0x02D8484A  -- the free fusion's model
 local IN_USE = 0xFFFFFFFF
 local OWNED_FREE_FUSION = 1        -- the owned-character entry of the free fusion (the hero's is 0)
@@ -49,6 +63,7 @@ local FUSION_ACTIVE, EX_DONE = 0x0B, 0x20  -- flags byte (+0xC) of an entry: 0x0
 local TEAMS_FIELD = { "character", 0xAA0BF71B }
 local TEAMS, TEAM_SIZE, TEAM_NAME_AT, TEAM_NAME_UNITS, TEAM_COUNT_AT, TEAM_MEMBERS_AT = 8, 5, 0x24, 7, 0xA4, 0xAC
 local NO_MEMBER = 0xFFFFFFFF
+local JOINED = 3  -- flags of an owned character (+0xC): met and joined; bit 3 is off while they are in a fusion
 
 local function parameters()
   local value = mem.read32(CHARACTERS_GLOBAL)
@@ -77,7 +92,7 @@ local function read_name(address, units)
   return table.concat(text)
 end
 
--- most: how many characters fit before the 0 (a team's name has 7, the default is a character's 15)
+-- most: how many characters fit before the 0 (the default is a character's; a team's is as long)
 local function write_name(address, name, most)
   most = most or NAME_UNITS
   local units = {}
@@ -113,6 +128,18 @@ local function row_in_use(record)
   return record + HERO_ROWS[mem.read8(record + FLAGS) & FLAG.SECOND ~= 0 and 2 or 1]
 end
 
+-- the address of move 1 of the three the game reads (0x42CECC) and writes (0x42CA88): an EX fusion has its own
+local MOVES_AT = 0xA4
+local function moves_in_use(record)
+  return record + MOVES_AT + (mem.read8(record + FLAGS) & FLAG.SECOND ~= 0 and RECORD.move_copy_gap or 0)
+end
+
+local function moves_view(record)
+  local moves, first = {}, moves_in_use(record)
+  for slot = 1, MOVE_SLOTS do moves[slot] = mem.read16(first + (slot - 1) * 2) end
+  return moves
+end
+
 -- the whole record as hex text, what a .avt file is
 local function record_text(record)
   local text = {}
@@ -142,13 +169,12 @@ local function fusion_view()
     second = mem.read32(record + RECORD.second),
     experience = mem.read32(record + RECORD.experience),
     name = read_name(record + NAME_AT),
-    moves = {},
+    moves = moves_view(record),
     look = look_view(record),
     record = record_text(record),
   }
   for field, offset in pairs(ROW) do view[field] = mem.read8(row_in_use(record) + offset) end
   view.size = mem.read32(look_in_use(record) + LOOK_WORD) & SIZE_MASK
-  for slot = 1, MOVE_SLOTS do view.moves[slot] = mem.read16(record + 0xA2 + slot * 2) end
   return view
 end
 
@@ -165,14 +191,34 @@ end
 local function hero_view()
   local record = hero.record()
   local row = row_in_use(record)
-  local view = { name = read_name(record + NAME_AT), moves = {} }
+  local view = { name = read_name(record + NAME_AT), moves = moves_view(record) }
   for field, offset in pairs(ROW) do view[field] = mem.read8(row + offset) end
+  -- an EX fusion the game makes has none, the mod takes the hero's own
+  view.victory_pose = mem.read8(record + HERO_ROWS[1] + ROW.victory_pose)
   view.size = mem.read32(look_in_use(record) + LOOK_WORD) & SIZE_MASK
   view.record = record_text(record)
   view.experience = mem.read32(record + RECORD.experience)
   view.look = look_view(record)
-  for slot = 1, MOVE_SLOTS do view.moves[slot] = mem.read16(record + 0xA2 + slot * 2) end
+  -- who the hero is in an EX fusion with; the record keeps nobody as FFFFFFFF
+  local fused = mem.read8(record + FLAGS) & FLAG.SECOND ~= 0
+  view.fused_with = fused and mem.read32(record + RECORD.second) or NO_MEMBER
   return view
+end
+
+-- who the hero can be in an EX fusion with: the partners of the hero's rows, those of the mods too
+local function hero_partners()
+  local live = mem.read32(CHARACTERS_GLOBAL)
+  local ex = live ~= 0 and mem.read32(live + EX_TABLE) or 0
+  if ex == 0 then return {} end
+  local rows, partners = mem.read32(ex + 4), {}
+  for number = 0, mem.read32(ex + 8) - 1 do
+    local row = rows + number * EX_ROW.size
+    if mem.read32(row) & 0xFFFFFF == 0 and mem.read32(row + EX_ROW.first) == 0 then
+      local partner = mem.read32(row + EX_ROW.second)
+      if partner ~= 0 and partner ~= UNUSED_FILLER then partners[#partners + 1] = partner end
+    end
+  end
+  return partners
 end
 
 local function characters_view()
@@ -191,10 +237,13 @@ local function characters_view()
   return list
 end
 
+-- for the console's Save Editor (console/pages.lua), which shows a page at a time
+M.views = { hero = hero_view, hero_partners = hero_partners, teams = teams_view }
+
 -- everything the window shows; waits (game.wait) while the save isn't loaded
 function M.snapshot()
   local view = {
-    hero = hero_view(), fusion = fusion_view(), teams = teams_view(), characters = characters_view(), energies = {}, dragon_balls = {},
+    hero = hero_view(), hero_partners = hero_partners(), fusion = fusion_view(), teams = teams_view(), characters = characters_view(), energies = {}, dragon_balls = {},
   }
   local events = save.events()
   for energy = 0, ENERGIES - 1 do
@@ -205,10 +254,14 @@ function M.snapshot()
 end
 
 ---------------------------------------------------------------------------------------------------- writing
--- a field of a created character's row: both rows of the record, and the live one
+-- a field of a created character's row: in the record, and in the live one (the row in use)
 local function set_row(index, field, value)
   local record = avatar_record(index)
-  for _, row in ipairs(HERO_ROWS) do mem.write8(record + row + ROW[field], value) end
+  if OF_THE_FUSION[field] then
+    mem.write8(row_in_use(record) + ROW[field], value)
+  else
+    for _, row in ipairs(HERO_ROWS) do mem.write8(record + row + ROW[field], value) end
+  end
   local live = mem.read32(CHARACTERS_GLOBAL)
   if live ~= 0 then mem.write8(live + LIVE_ROWS[index] + ROW[field], value) end
 end
@@ -333,7 +386,7 @@ local function set_fusion_active(on)
     local row, look = row_in_use(from), look_in_use(from)
     for at = 0, 0x50, 4 do mem.write32(record + HERO_ROWS[1] + at, mem.read32(row + at)) end
     for at = 0, LOOK_WORD, 4 do mem.write32(record + hero.ORIGINAL + at, mem.read32(look + at)) end
-    for at = 0xA4, 0xA8, 2 do mem.write16(record + at, mem.read16(from + at)) end
+    for at = 0, (MOVE_SLOTS - 1) * 2, 2 do mem.write16(record + MOVES_AT + at, mem.read16(moves_in_use(from) + at)) end
     if read_name(record + NAME_AT) == "" then write_name(record + NAME_AT, read_name(from + NAME_AT)) end
     flags = 0
   end
@@ -368,17 +421,75 @@ local function set_record(index, text)
   for _, offset in pairs(ROW) do mem.write8(live + LIVE_ROWS[0] + offset, mem.read8(row_in_use(record) + offset)) end
 end
 
+-- slot 1 to 3, only the moves in use: an unfused character's own ones stay as they are
+local function set_created_move(index, slot, value)
+  mem.write16(moves_in_use(avatar_record(index)) + (slot - 1) * 2, value)
+end
+
+-- What the game does with a partner's flags, but only for one who has joined: anybody else stays as they were
+local function keep_unless_joined(partner, change)
+  local index = characters.index(partner)
+  local entry = index and characters.entry(index)
+  local flags = entry and mem.read8(entry + 0xC)
+  change()
+  if entry and flags & JOINED ~= JOINED then mem.write8(entry + 0xC, flags) end
+end
+
+-- The game gives a fusion the higher experience of the two, and the hero keeps it when released. Here the hero stays on
+-- the level the save has, otherwise trying a strong partner would raise it for good
+local function with_own_experience(character, experience)
+  game.call(SET_EXPERIENCE, character, experience)
+  game.call(FIND_LEVEL, character)
+  game.call(FIND_VALUES, character)
+end
+
+-- the hero's EX fusion partner, an id or 0xFFFFFFFF to release it. The game makes the values, look and moves
+local function set_hero_partner(partner)
+  local record = hero.record()
+  local now = mem.read8(record + FLAGS) & FLAG.SECOND ~= 0 and mem.read32(record + RECORD.second) or NO_MEMBER
+  if partner == now then return end
+  local live = mem.read32(CHARACTERS_GLOBAL)
+  local object = live ~= 0 and mem.read32(live + RECORDS_OBJECT) or 0
+  if object == 0 then game.wait("the character data isn't there yet") end
+  local there = partner == NO_MEMBER
+  for _, id in ipairs(hero_partners()) do there = there or id == partner end
+  if not there then error(("the hero has no EX fusion with 0x%X"):format(partner), 0) end
+  -- the game doesn't look whether its list has the fused hero, and works with address 0 then
+  local list, fused_there = mem.read32(live + HERO_FUSED.list), false
+  for number = 0, mem.read32(live + HERO_FUSED.count) - 1 do
+    fused_there = fused_there or mem.read32(mem.read32(list + number * 4) + 4) == HERO_FUSED.id
+  end
+  if not fused_there then game.wait("the fused hero isn't there yet") end
+
+  local chosen, experience = mem.read32(object + RECORD_CHOSEN), mem.read32(record + RECORD.experience)
+  mem.write32(object + RECORD_CHOSEN, 0)
+  local ok, problem = pcall(function()
+    if now ~= NO_MEMBER then
+      local who = game.call(CHARACTER_OF_ID, live, 0, NO_MEMBER)
+      with_own_experience(who, experience)
+      keep_unless_joined(now, function() game.call(EX_RELEASE, live, who) end)
+      -- it takes the moves off the hero, the ones in the save come back with this
+      game.call(READ_CHARACTER, live, who, 0)
+    end
+    if partner ~= NO_MEMBER then
+      local fused = game.call(EX_MAKE, mem.read32(live + EX_TABLE), 0, partner)
+      if fused == 0 then error(("the game made no EX fusion with 0x%X"):format(partner), 0) end
+      with_own_experience(fused, experience)
+      -- done already, so it costs no energies
+      game.call(EX_DONE_BIT, object, partner)
+      keep_unless_joined(partner, function() game.call(EX_KEEP, live, fused) end)
+    end
+  end)
+  mem.write32(object + RECORD_CHOSEN, chosen)
+  if not ok then error(problem, 0) end
+end
+
 -- the same change for every field is one function: [field] = function(edit)
 local WRITERS = {
   -- record = edit.index, 0 the hero or 1 the free fusion
   ["avatar.experience"] = function(edit) mem.write32(avatar_record(edit.index or 0) + RECORD.experience, edit.value) end,
   ["avatar.name"] = function(edit) write_name(avatar_record(edit.index or 0) + NAME_AT, tostring(edit.value)) end,
-  -- slot 1 to 3, in both copies of the moves like hero.set_move
-  ["avatar.move"] = function(edit)
-    local record, slot = avatar_record(edit.index or 0), slot_of(edit)
-    mem.write16(record + 0xA2 + slot * 2, edit.value)
-    mem.write16(record + 0xA2 + RECORD.move_copy_gap + slot * 2, edit.value)
-  end,
+  ["avatar.move"] = function(edit) set_created_move(edit.index or 0, slot_of(edit), edit.value) end,
   -- the look in use only; slot 1 to 6 (top, bottom, head, hair, EX bracelet, face), value the part id
   ["avatar.part"] = function(edit)
     mem.write32(look_in_use(avatar_record(edit.index or 0)) + (in_slots(edit, LOOK_PARTS) - 1) * 4, edit.value)
@@ -418,8 +529,9 @@ local WRITERS = {
     recount_team(base, team)
   end,
   ["hero.name"] = function(edit) write_name(hero.record() + NAME_AT, tostring(edit.value)) end,
+  ["hero.fused_with"] = function(edit) set_hero_partner(edit.value) end,
   ["hero.size"] = function(edit) set_hero_size(edit.value) end,
-  ["hero.move"] = function(edit) hero.set_move(slot_of(edit), edit.value) end,
+  ["hero.move"] = function(edit) set_created_move(0, slot_of(edit), edit.value) end,
   ["character.experience"] = function(edit) characters.set_experience(characters.entry(edit.index), edit.value) end,
   -- slot 1 to 3, value the move's id (0xFFFF = none)
   ["character.move"] = function(edit) characters.set_move(characters.entry(edit.index), slot_of(edit), edit.value) end,
@@ -447,13 +559,14 @@ for field in pairs(ROW) do
 end
 
 -- edits: array of { field = "hero.pose", index = 0, slot = 0, value = 0x2B } (value a number, a string for hero.name).
--- Fields: hero.name|rank|race|gender|body_class|size|pose|second_pose|type, hero.move (slot 1 to 3),
+-- Fields: hero.name|rank|race|gender|body_class|size|pose|second_pose|victory_pose|type|fused_with (an id of hero_partners or 0xFFFFFFFF, before
+-- the other changes of the hero), hero.move (slot 1 to 3),
 -- character.experience|move|recruit (index = the character's number in the save), energy.amount|cap (index 1 to 5),
 -- dragon_ball (index 1 to 7, value 0 or 1), all.recruit, all.level100,
 -- avatar.experience|name|move (slot 1 to 3)|part (slot 1 to 6)|colour (slot 1 to 14, 0xRRGGBB) with index 0 = the hero, 1 = the free
 -- fusion, avatar.bracelet (0 or a part id)|tail (0 or 1)|record (hex text of a .avt), fusion.first|second|active|size and the
 -- fields of hero's row, team.name (index 1 to 8, text), team.member (index 1 to 8, slot 1 to 5, value an id or 0xFFFFFFFF).
--- Snapshot, besides these: hero.experience|look|record, fusion = {active, first, second, and the hero's},
+-- Snapshot, besides these: hero.experience|look|record|fused_with (the EX fusion's other character, FFFFFFFF = not fused), hero_partners = {ids}, fusion = {active, first, second, and the hero's},
 -- teams = {{name, members}} x 8, per character ex_done; look = {parts = 6 ids, colours = 14 {r, g, b}, tail, bracelet}. An unknown field is an error; writing is
 -- repeatable, so a wait for the save in the middle just means it's done again in the next frame
 function M.apply(edits)

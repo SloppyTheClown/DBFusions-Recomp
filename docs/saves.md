@@ -26,6 +26,10 @@ The folder is `00040000001AA900` for the American game, `00040000001AAA00` for t
 10 are kept; Settings > Saves changes the number, 0 turns it off. The files are written one after another, so a copy that is
 seconds old is replaced instead of keeping half a save.
 
+**From a 3DS:** DBFusions Updater backs up the save on the 3DS before every install, and when you press **Back up the 3DS save now** in the port's
+Nintendo 3DS window. The copies are in `<data>/save_backups/3ds/<number of the 3DS>/<date and time>/` and on the SD card
+([more](../console_updater/README.md#backups-of-the-save)).
+
 **When mods add things:** when the mods bring other new parts, characters or fusions than at the last start, the save and `slots.json` (the numbers of the new things)
 are first copied to `<data>/save_backups/<date and time>/`. Those copies are never deleted.
 

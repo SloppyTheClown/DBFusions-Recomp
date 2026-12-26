@@ -9,11 +9,13 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{ComboBox, RichText, Ui};
 use zakuro_core::mods::packages::character_editor::{
-    body_picture, character_text, pose_picture, read_photo, Asks, Condition, Draft, Edited, Fusion, GameData, Move, Other, Stale, BODY_CLASSES, COLOURS, CONDITIONS, GENDER, GENDERS,
+    character_text, with_build, Asks, Condition, Draft, Edited, Fusion, GameData, Move, Other, Stale, BODY_CLASSES, COLOURS, CONDITIONS, GENDER, GENDERS,
     EX_BRACELET_SLOT, MOST_CONDITIONS, MOST_FUSIONS, MOST_MOVES, MOST_SIZE, NONE, RACE, RACES, RANK, RANKS, SKILLS, SLOTS, STRENGTH, TYPE, TYPES, VOICE,
 };
+use zakuro_core::mods::packages::character_preview::{Pose, Subject};
 use zakuro_core::mods::packages::converter;
 
+use crate::mod_loader::preview_window::{ListPictures, PreviewWindow, PICTURE_BACKGROUND};
 use crate::mod_loader::voice_player::VoicePlayer;
 
 /// things in a list at once, a word narrows it down
@@ -25,12 +27,10 @@ const PICKER_MIN: egui::Vec2 = egui::vec2(200.0, 120.0);
 const PICKER_MAX: egui::Vec2 = egui::vec2(1600.0, 1200.0);
 /// in the data folder: "width height" of the lists
 const PICKER_FILE: &str = "loader_list_size.txt";
-/// the loader's data folder, set by CharacterPage::new: the photos of the poses and bodies are in there (read_photo)
+/// the loader's data folder, set by CharacterPage::new: the parts of other mods are in there
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
-/// a photo next to its line in a list: the game's 96x160, a bit bigger (user 2026-12-20: 36x60 was far too small, "3x at least")
-const PICTURE_SHOWN: egui::Vec2 = egui::vec2(120.0, 200.0);
-/// seconds until a photo that isn't there is looked for again: the game takes them while it runs
-const LOOK_AGAIN: f64 = 5.0;
+/// the side of the moving picture next to its line in a list (user 2026-12-20 about the photos before: 36x60 was far too small)
+const PICTURE_SHOWN: f32 = 170.0;
 /// the created character is not somebody others can be made from
 const HERO: u32 = 0;
 const ENERGIES: [&str; 5] = ["Red", "Blue", "Purple", "Yellow", "Green"];
@@ -114,6 +114,10 @@ pub struct CharacterPage {
     others: Vec<Other>,
     error: Option<String>,
     voice: VoicePlayer,
+    /// shows the character in its pose
+    preview: PreviewWindow,
+    /// in the lists of poses and bodies
+    list_pictures: ListPictures,
     /// where the lists' size is kept between runs, and the size last written there
     picker_file: Option<PathBuf>,
     picker_saved: Option<egui::Vec2>,
@@ -368,6 +372,7 @@ impl CharacterPage {
             }
             let people = People { game: &game, others: &self.others, own: tab.draft.characters.iter().map(|one| (one.key.clone(), one.name.clone())).collect() };
             let own_parts: Vec<Vec<String>> = (0..SLOTS.len()).map(|slot| tab.draft.own_parts(slot)).collect();
+            let subject = DATA_DIR.get().and_then(|data_dir| tab.draft.subject(tab.shown, Pose::Standing, data_dir));
             let Some(one) = tab.draft.characters.get_mut(tab.shown) else { return };
             ui.separator();
             ui.horizontal(|ui| {
@@ -383,9 +388,14 @@ impl CharacterPage {
                 Tab::Strength => strength(ui, one, &game, error),
                 Tab::Look => look(ui, one, &people, &own_parts, error),
                 Tab::Fusion if !one.is_change => fusion(ui, one, &people, error),
-                _ => basics(ui, one, &game, &mut self.voice, self.rom.as_deref(), error),
+                _ => basics(ui, one, &game, &mut self.voice, self.rom.as_deref(), subject.filter(|_| self.rom.is_some()).map(|subject| (&mut self.list_pictures, subject)), error),
             });
         });
+        if let (Some(rom), Some(data_dir)) = (&self.rom, DATA_DIR.get()) {
+            let tab = &self.tabs[index];
+            self.preview.show(ui.ctx(), &tab.draft, tab.shown, rom, data_dir);
+            self.list_pictures.finish(ui.ctx(), rom);
+        }
         match next {
             Some(Next::Leave(leave)) => return self.close(index, leave),
             Some(Next::Confirmed) => {
@@ -581,16 +591,19 @@ fn title(number: Option<u16>, name: &str) -> String {
 
 /// a list that opens, w/ a line to look for something in it; a number only finds that number of the Character List
 fn pick<T>(ui: &mut Ui, id: &str, now: &str, choices: impl Iterator<Item = (T, String)>) -> Option<T> {
-    pick_pictured(ui, id, now, choices, |_| None)
+    pick_pictured(ui, id, now, choices, None)
 }
 
-/// the same, w/ the photo of a choice (picture_of: its name in the photos' folder) in front of it when the game has taken it
+/// where a list's moving pictures come from, and the character as a choice would make it; None: that one has no picture
+type RowPictures<'a, T> = Option<(&'a mut ListPictures, &'a dyn Fn(&T) -> Option<Subject>)>;
+
+/// the same, w/ a moving picture of what each choice makes of the character in front of it
 fn pick_pictured<T>(
     ui: &mut Ui,
     id: &str,
     now: &str,
     choices: impl Iterator<Item = (T, String)>,
-    picture_of: impl Fn(&T) -> Option<String>,
+    mut pictures: RowPictures<T>,
 ) -> Option<T> {
     let mut picked = None;
     let list_id = ui.make_persistent_id(id);
@@ -629,7 +642,10 @@ fn pick_pictured<T>(
             let mut found = choices.filter(|(_, name)| fits(name));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (row, (value, name)) in found.by_ref().take(SHOWN).enumerate() {
-                    if picker_line(ui, list_id.with(row), &name, name == now, picture_of(&value).and_then(|picture| photo(ui, &picture))) {
+                    let subject = pictures.as_ref().and_then(|(_, subject_of)| subject_of(&value));
+                    let mut next = |size| pictures.as_mut().zip(subject.clone()).and_then(|((pictures, _), subject)| pictures.picture(list_id.with(&name), subject, size));
+                    let picture: Option<&mut dyn FnMut(usize) -> Option<egui::TextureId>> = if subject.is_some() { Some(&mut next) } else { None };
+                    if picker_line(ui, list_id.with(row), &name, name == now, picture) {
                         picked = Some(value);
                     }
                 }
@@ -655,13 +671,20 @@ fn pick_pictured<T>(
     picked
 }
 
-/// a line of a list: its photo, if any, and its name; the whole line clicks (user 2026-12-20: only the name did)
-fn picker_line(ui: &mut Ui, id: egui::Id, name: &str, chosen: bool, photo: Option<egui::TextureHandle>) -> bool {
+/// a line of a list: its picture, if any (asked for w/ its side in pixels, only when the line is in view), and its name; the whole line clicks (user 2026-12-20: only the name did)
+fn picker_line(ui: &mut Ui, id: egui::Id, name: &str, chosen: bool, picture: Option<&mut dyn FnMut(usize) -> Option<egui::TextureId>>) -> bool {
     let background = ui.painter().add(egui::Shape::Noop);
     let content = ui
         .horizontal(|ui| {
-            if let Some(photo) = &photo {
-                ui.add(egui::Image::from_texture(photo).fit_to_exact_size(PICTURE_SHOWN));
+            if let Some(picture) = picture {
+                let (place, _) = ui.allocate_exact_size(egui::Vec2::splat(PICTURE_SHOWN), egui::Sense::hover());
+                if ui.is_rect_visible(place) {
+                    ui.painter().rect_filled(place, 4.0, PICTURE_BACKGROUND);
+                    if let Some(texture) = picture((PICTURE_SHOWN * ui.ctx().pixels_per_point()) as usize) {
+                        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                        ui.painter().image(texture, place, whole, egui::Color32::WHITE);
+                    }
+                }
             }
             ui.add(egui::Label::new(name).selectable(false));
         })
@@ -681,23 +704,6 @@ fn picker_line(ui: &mut Ui, id: egui::Id, name: &str, chosen: bool, photo: Optio
         ui.painter().set(background, egui::Shape::rect_filled(rect, visuals.widgets.hovered.corner_radius, fill));
     }
     response.clicked()
-}
-
-/// a photo the game took for the loader, kept in egui's memory once it is read; none while the game hasn't taken it
-fn photo(ui: &Ui, name: &str) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new(("loader photo", name));
-    let now = ui.input(|input| input.time);
-    let known: Option<(Option<egui::TextureHandle>, f64)> = ui.data(|data| data.get_temp(id));
-    if let Some((texture, when)) = known {
-        if texture.is_some() || now - when < LOOK_AGAIN {
-            return texture;
-        }
-    }
-    let texture = DATA_DIR.get().and_then(|data_dir| read_photo(data_dir, name)).map(|(size, pixels)| {
-        ui.ctx().load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, &pixels), egui::TextureOptions::LINEAR)
-    });
-    ui.data_mut(|data| data.insert_temp(id, (texture.clone(), now)));
-    texture
 }
 
 /// where the lists' size is, in egui's memory
@@ -826,10 +832,11 @@ fn pose_name(game: &GameData, value: u32) -> String {
     game.poses.iter().find(|pose| pose.value == value).map_or_else(|| format!("Pose {value}"), |pose| pose.name.clone())
 }
 
-fn basics(ui: &mut Ui, one: &mut Edited, game: &GameData, voice: &mut VoicePlayer, rom: Option<&Path>, error: &mut Option<String>) {
+fn basics(ui: &mut Ui, one: &mut Edited, game: &GameData, voice: &mut VoicePlayer, rom: Option<&Path>, mut pictured: Option<(&mut ListPictures, Subject)>, error: &mut Option<String>) {
     if one.is_change {
         ui.weak(format!("This changes {} of the game.", name_of(game, one.like)));
     }
+    let pictured_subject = pictured.as_ref().map(|(_, subject)| subject.clone());
     load_from(ui, "load basics", game, error, |from| one.load_basics(game, from));
     egui::Grid::new("basics").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         row(ui, "Name", |ui| drop(line(ui, &mut one.name)));
@@ -845,7 +852,9 @@ fn basics(ui: &mut Ui, one: &mut Edited, game: &GameData, voice: &mut VoicePlaye
         row(ui, "Body type", |ui| {
             let now = game.builds.iter().find(|build| build.value == one.build()).map_or("Its own", |build| build.name.as_str());
             let builds = game.builds.iter().map(|build| (build.value, build.name.clone()));
-            if let Some(build) = pick_pictured(ui, "build", now, builds, |build| body_picture(*build)) {
+            let subject_of = |build: &u32| pictured_subject.as_ref().and_then(|subject| with_build(subject, *build));
+            let pictures: RowPictures<u32> = pictured.as_mut().map(|(pictures, _)| (&mut **pictures, &subject_of as _));
+            if let Some(build) = pick_pictured(ui, "build", now, builds, pictures) {
                 one.set_build(build);
             }
         });
@@ -873,18 +882,22 @@ fn basics(ui: &mut Ui, one: &mut Edited, game: &GameData, voice: &mut VoicePlaye
             });
         });
         // base_param +0xA and +0xB, through motion_change_param.bin (0x587720): the first is the stance a character stands in on the
-        // field (motion 0), the second changes one more motion (0x27) whose place in the game isn't found yet
+        // field (motion 0), which is also the idle pose in flight and in battle; the second is motion 0x27
         row(ui, "Standing pose", |ui| {
             let now = pose_name(game, one.pose());
             let poses = game.poses.iter().map(|pose| (pose.value, pose.name.clone()));
-            if let Some(pose) = pick_pictured(ui, "pose", &now, poses, |pose| pose_picture(*pose, false)) {
+            let subject_of = |pose: &u32| pictured_subject.as_ref().and_then(|subject| Some(Subject { poses: [*pose as u8, subject.poses[1]], pose: Pose::Standing, ..subject.clone() }));
+            let pictures: RowPictures<u32> = pictured.as_mut().map(|(pictures, _)| (&mut **pictures, &subject_of as _));
+            if let Some(pose) = pick_pictured(ui, "pose", &now, poses, pictures) {
                 one.set_pose(pose);
             }
         });
         row(ui, "Second pose", |ui| {
             let now = pose_name(game, one.second_pose());
             let poses = game.poses.iter().map(|pose| (pose.value, pose.name.clone()));
-            if let Some(pose) = pick_pictured(ui, "second pose", &now, poses, |pose| pose_picture(*pose, true)) {
+            let subject_of = |pose: &u32| pictured_subject.as_ref().and_then(|subject| Some(Subject { poses: [subject.poses[0], *pose as u8], pose: Pose::Second, ..subject.clone() }));
+            let pictures: RowPictures<u32> = pictured.as_mut().map(|(pictures, _)| (&mut **pictures, &subject_of as _));
+            if let Some(pose) = pick_pictured(ui, "second pose", &now, poses, pictures) {
                 one.set_second_pose(pose);
             }
         });

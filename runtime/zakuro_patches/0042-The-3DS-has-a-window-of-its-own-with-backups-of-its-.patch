@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sat, 26 Dec 2026 14:38:22 -0500
+Subject: [PATCH] The 3DS has a window of its own, with backups of its save
+
+---
+ crates/zakuro/src/lib.rs      | 90 +++++++++++++++++++++++++++--------
+ crates/zakuro/src/menus.rs    |  4 +-
+ crates/zakuro/src/present.rs  |  3 +-
+ crates/zakuro/src/settings.rs |  3 ++
+ 4 files changed, 78 insertions(+), 22 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e76d2ff..b7d836c 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -4,7 +4,7 @@
+ mod audio;
+ mod camera;
+ mod cli;
+-mod editor_window;
++mod side_window;
+ mod gamepad;
+ mod gui;
+ mod input;
+@@ -14,6 +14,7 @@ mod menus;
+ mod microphone;
+ mod character_page;
+ mod colour_panel;
++mod console_saves;
+ mod console_sync;
+ mod console_window;
+ mod convert_page;
+@@ -288,6 +289,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         download_compiler: false,
+         gui: None,
+         save_editor: None,
++        console_side: None,
+         backend: None,
+         window: None,
+         audio: None,
+@@ -579,7 +581,9 @@ struct App {
+     /// the state the player was warned about, the next try loads it
+     unsure_state: Option<PathBuf>,
+     /// the Save Editor in a window of its own
+-    save_editor: Option<editor_window::EditorWindow>,
++    save_editor: Option<side_window::SideWindow>,
++    /// the window for the 3DS, what it shows is in `console`
++    console_side: Option<side_window::SideWindow>,
+     data_dir: Option<PathBuf>,
+     game: Option<Running>,
+     library: Library,
+@@ -796,6 +800,9 @@ impl ApplicationHandler for App {
+         if self.save_editor.as_ref().is_some_and(|editor| editor.id() == id) {
+             return self.save_editor_event(event_loop, &event);
+         }
++        if self.console_side.as_ref().is_some_and(|side| side.id() == id) {
++            return self.console_event(event_loop, &event);
++        }
+         if self.window.as_ref().is_some_and(|window| window.id() != id) {
+             // the last events of a window that was closed
+             return;
+@@ -871,6 +878,7 @@ impl ApplicationHandler for App {
+ 
+     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+         self.tend_save_editor(event_loop);
++        self.tend_console(event_loop);
+         if let Some(window) = &self.window {
+             window.request_redraw();
+         }
+@@ -887,19 +895,67 @@ impl App {
+             if wanted {
+                 editor.to_front();
+             }
+-            editor.redraw_when_due();
++            if editor.is_due() {
++                self.save_editor_event(event_loop, &WindowEvent::RedrawRequested);
++            }
+         } else if wanted {
+-            let renderer = match &self.backend {
+-                Some(Backend::Vulkan(_)) => RendererKind::Vulkan,
+-                _ => RendererKind::OpenGl,
+-            };
+-            match editor_window::EditorWindow::open(event_loop, renderer) {
++            match side_window::SideWindow::open(event_loop, self.side_renderer(), side_window::SAVE_EDITOR) {
+                 Ok(editor) => self.save_editor = Some(editor),
+                 Err(error) => self.menus.message = Some(format!("The Save Editor's window couldn't be opened: {error}")),
+             }
+         }
+     }
+ 
++    /// what a window beside the game's is drawn with
++    fn side_renderer(&self) -> RendererKind {
++        match &self.backend {
++            Some(Backend::Vulkan(_)) => RendererKind::Vulkan,
++            _ => RendererKind::OpenGl,
++        }
++    }
++
++    /// opens the window for the 3DS when it's asked for, w/ or w/o a game running
++    fn tend_console(&mut self, event_loop: &ActiveEventLoop) {
++        self.console.follow(self.console_side.as_ref().is_some_and(|side| !side.is_minimized()));
++        let wanted = self.console.is_wanted();
++        if let Some(side) = &self.console_side {
++            if wanted {
++                side.to_front();
++            }
++            if side.is_due() {
++                self.console_event(event_loop, &WindowEvent::RedrawRequested);
++            }
++        } else if wanted {
++            match side_window::SideWindow::open(event_loop, self.side_renderer(), console_window::WINDOW) {
++                Ok(side) => self.console_side = Some(side),
++                Err(error) => self.menus.message = Some(format!("The window for the 3DS couldn't be opened: {error}")),
++            }
++        }
++    }
++
++    fn console_event(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
++        let Some(side) = &mut self.console_side else { return };
++        if side.event(event) {
++            self.console_side = None;
++            return self.console.closed();
++        }
++        if matches!(event, WindowEvent::RedrawRequested) {
++            let (console, settings, data_dir) = (&mut self.console, &mut self.settings, self.data_dir.as_deref());
++            let mut wanted = console_window::Wanted::default();
++            side.draw(|ui| {
++                let more = console.page(ui, &mut settings.console_address, &mut settings.console_backups, data_dir);
++                wanted.save |= more.save;
++                wanted.show_folder = more.show_folder.or(wanted.show_folder.take());
++            });
++            if wanted.save {
++                self.settings.save();
++            }
++            if let Some(folder) = wanted.show_folder {
++                self.act(Action::ShowConsoleFolder(folder), event_loop);
++            }
++        }
++    }
++
+     fn close_save_editor(&mut self) {
+         if self.save_editor.take().is_some() {
+             self.menus.save_editor.closed();
+@@ -913,7 +969,9 @@ impl App {
+         }
+         if matches!(event, WindowEvent::RedrawRequested) {
+             // it reads the names of things from the files of the game it was started from
+-            for request in editor.draw(&mut self.menus.save_editor, &game.system.scripts, &game.path) {
++            let (page, mut asked) = (&mut self.menus.save_editor, Vec::new());
++            editor.draw(|ui| asked.extend(page.show(ui, &game.system.scripts, &game.path)));
++            for request in asked {
+                 self.act(Action::SaveEditor(request), event_loop);
+             }
+         }
+@@ -1798,8 +1856,8 @@ impl App {
+             Action::InstallUpdate => self.install_update(event_loop),
+             Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
+             Action::Console => self.console.open(),
+-            Action::ShowConsoleBuilds => {
+-                if let Some(folder) = console_window::folder().filter(|folder| std::fs::create_dir_all(folder).is_ok()) {
++            Action::ShowConsoleFolder(folder) => {
++                if std::fs::create_dir_all(&folder).is_ok() {
+                     show_folder(&folder);
+                 }
+             }
+@@ -2477,7 +2535,7 @@ impl App {
+         let case = self.radar_case.as_ref();
+         let (back_button, map_closes) = (self.back_button.as_ref(), self.map_closes);
+         menus.hotkeys = settings.hotkeys.clone();
+-        let (console, data_dir) = (&mut self.console, self.data_dir.clone());
++        let console = &mut self.console;
+         let own = program_id.is_some_and(|id| settings.has_own(id));
+         let stopped = paused || menus.over_game();
+         let mut actions = Vec::new();
+@@ -2526,13 +2584,7 @@ impl App {
+                 actions.extend(menus.keyboard(ui.ctx(), request));
+             }
+             actions.extend(updater.window(ui.ctx()));
+-            let wanted = console.window(ui.ctx(), &mut settings.console_address, data_dir.as_deref());
+-            if wanted.save {
+-                settings.save();
+-            }
+-            if wanted.show_folder {
+-                actions.push(Action::ShowConsoleBuilds);
+-            }
++            console.bar(ui.ctx());
+             menus.skip_question(ui.ctx());
+             menus.message(ui.ctx());
+         });
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index ad1210d..eb561a7 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -48,8 +48,8 @@ pub enum Action {
+     ShowReleases,
+     /// open the window that sends the console build to a 3DS
+     Console,
+-    /// show the folder for the console build
+-    ShowConsoleBuilds,
++    /// show the folder for the console build, or the one with the backups of its save
++    ShowConsoleFolder(PathBuf),
+     /// recompile these games of the library, one after another
+     Recompile(Vec<Wanted>),
+     /// download a compiler, then recompile these games of the library w/ it
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index 18938ba..8fdcb80 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -74,8 +74,9 @@ fn capture_for_a_test(presenter: &GlPresenter) {
+ 
+ /// Shows a window again and gives it the keyboard. A test's window is only shown.
+ pub fn bring_to_front(window: &Window) {
+-    window.set_minimized(false);
+     if std::env::var_os(TEST_WINDOW).is_none() {
++        // this activates it as well
++        window.set_minimized(false);
+         window.focus_window();
+     }
+ }
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 76bb93b..f37c68c 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -694,6 +694,8 @@ pub struct Settings {
+     pub check_for_updates: bool,
+     /// the address of a 3DS for the console build, when it isn't found by itself
+     pub console_address: String,
++    /// how many backups of a 3DS's save are kept, there and here
++    pub console_backups: u32,
+     /// a picture behind the library
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+@@ -793,6 +795,7 @@ impl Default for Settings {
+             set_up: std::collections::BTreeSet::new(),
+             check_for_updates: true,
+             console_address: String::new(),
++            console_backups: crate::console_saves::DEFAULT_KEPT,
+             background: None,
+             background_opacity: 0.35,
+             hotkeys: Hotkeys::default(),

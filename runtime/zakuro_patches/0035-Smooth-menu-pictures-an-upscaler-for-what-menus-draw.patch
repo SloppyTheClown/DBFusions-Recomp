@@ -1,0 +1,1183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 23:51:57 -0500
+Subject: [PATCH] Smooth menu pictures: an upscaler for what menus draw
+
+---
+ crates/zakuro-core/src/lib.rs            |   3 +
+ crates/zakuro-core/src/loader.rs         |   3 +
+ crates/zakuro-gpu/src/lib.rs             |  12 +
+ crates/zakuro-gpu/src/pack.rs            | 160 +++++--
+ crates/zakuro-gpu/src/raster.rs          |  50 ++-
+ crates/zakuro-gpu/src/raster/hardware.rs |  23 +-
+ crates/zakuro-gpu/src/smooth.rs          | 546 +++++++++++++++++++++++
+ crates/zakuro/src/lib.rs                 |   5 +
+ crates/zakuro/src/menus.rs               |   7 +
+ crates/zakuro/src/settings.rs            |   5 +
+ 10 files changed, 771 insertions(+), 43 deletions(-)
+ create mode 100644 crates/zakuro-gpu/src/smooth.rs
+
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 2c524f5..7c15637 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -60,6 +60,8 @@ pub struct Config {
+     pub hardware_renderer: bool,
+     /// swap the title's textures for the texture pack in its mods folder, needs the host GPU
+     pub texture_packs: bool,
++    /// draw menus w/ their pictures made bigger and smooth, needs the host GPU and more than the console's res
++    pub smooth_menus: bool,
+     /// the title's update CIA, whose code and data it runs
+     pub update: Option<std::path::PathBuf>,
+     /// the title's DLC CIAs
+@@ -102,6 +104,7 @@ impl Default for Config {
+             data_dir: None,
+             hardware_renderer: false,
+             texture_packs: true,
++            smooth_menus: false,
+             update: None,
+             dlc: Vec::new(),
+             enhancements: std::collections::BTreeMap::new(),
+diff --git a/crates/zakuro-core/src/loader.rs b/crates/zakuro-core/src/loader.rs
+index f501818..3b64fd5 100644
+--- a/crates/zakuro-core/src/loader.rs
++++ b/crates/zakuro-core/src/loader.rs
+@@ -232,6 +232,9 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
+             false => log::warn!("frame interpolation takes the 3D drawn on the GPU and shown with Vulkan, it is off"),
+         }
+     }
++    if system.config.smooth_menus {
++        system.gpu.set_smooth_menus(true);
++    }
+     if let Some(data_dir) = system.config.data_dir.as_deref().filter(|_| system.config.texture_packs) {
+         let dir = crate::mods::textures(data_dir, title.program_id());
+         if !on_gpu {
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 4159dea..4676701 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -13,6 +13,7 @@ pub mod format;
+ mod interpolation;
+ pub mod lighting;
+ pub mod pack;
++pub mod smooth;
+ pub mod raster;
+ pub mod registers;
+ pub mod renderer;
+@@ -692,6 +693,17 @@ impl Gpu {
+         drawn
+     }
+ 
++    /// draws menus with their pictures made bigger and smooth, or as the game has them, can change while a game runs
++    /// takes the host's GPU and more than the console's resolution, there is nothing to see of it otherwise, and says if it's done
++    pub fn set_smooth_menus(&mut self, smooth: bool) -> bool {
++        #[cfg(feature = "vulkan")]
++        let smooth = smooth && self.resources.hardware.as_ref().is_some_and(|hardware| hardware.scale() > 1);
++        #[cfg(not(feature = "vulkan"))]
++        let smooth = smooth && false;
++        self.resources.textures.set_smooth_menus(smooth);
++        smooth
++    }
++
+     /// is the 3D drawn on the host's GPU (enable_hardware_renderer worked) instead of in software
+     pub fn draws_on_gpu(&self) -> bool {
+         #[cfg(feature = "vulkan")]
+diff --git a/crates/zakuro-gpu/src/pack.rs b/crates/zakuro-gpu/src/pack.rs
+index d454dc0..f251667 100644
+--- a/crates/zakuro-gpu/src/pack.rs
++++ b/crates/zakuro-gpu/src/pack.rs
+@@ -8,8 +8,10 @@
+ use std::collections::{HashMap, HashSet};
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex, OnceLock};
++use std::time::{Duration, Instant};
+ 
+ use crate::format::morton_interleave;
++use crate::smooth::{self, Part, Texture};
+ use crate::texture::TextureFormat;
+ 
+ /// how a pack's hashes were taken
+@@ -29,14 +31,34 @@ pub struct Pack {
+ }
+ 
+ /// one picture of a pack, read from disk once a texture it replaces gets drawn w/, and dropped once the GPU has it
++/// or one made from a menu's texture, see smooth
+ pub struct Material {
+     hash: u64,
+-    path: PathBuf,
+-    /// are the rows stored bottom up, so they get flipped on reading
+-    flipped: bool,
++    source: Source,
+     state: Mutex<State>,
+ }
+ 
++enum Source {
++    /// the file, and if its rows are stored bottom up, so they get flipped on reading
++    File(PathBuf, bool),
++    Menu(Menu),
++}
++
++/// a menu's texture that gets a smooth picture
++struct Menu {
++    texture: Texture,
++    gray: bool,
++    /// a movie's frame is gone b4 SETTLED has passed since then, it gets no picture
++    since: Instant,
++    /// the picture, kept when the game may write more letters into the texture, see changed
++    kept: Option<Mutex<Option<Arc<Picture>>>>,
++    /// the hash of the texture this one was b4 it changed
++    before: Option<u64>,
++}
++
++/// how long a texture stays the same b4 it gets a smooth picture
++const SETTLED: Duration = Duration::from_millis(80);
++
+ enum State {
+     OnDisk,
+     /// being read, and if it's still wanted once it has been
+@@ -97,8 +119,7 @@ impl Pack {
+                     std::collections::hash_map::Entry::Vacant(entry) => {
+                         entry.insert(Arc::new(Material {
+                             hash,
+-                            path: path.clone(),
+-                            flipped: !config.upright,
++                            source: Source::File(path.clone(), !config.upright),
+                             state: Mutex::new(State::OnDisk),
+                         }));
+                     }
+@@ -137,6 +158,49 @@ impl Pack {
+ }
+ 
+ impl Material {
++    /// the smooth picture of a menu's texture, may_change keeps it in memory for changed
++    pub fn smooth(hash: u64, texture: Texture, may_change: bool) -> Material {
++        let gray = smooth::is_gray(&texture.texels);
++        let kept = may_change.then(Mutex::default);
++        let source = Source::Menu(Menu { texture, gray, since: Instant::now(), kept, before: None });
++        Material { hash, source, state: Mutex::new(State::OnDisk) }
++    }
++
++    /// the picture of the texture after a part of it changed, made right away from this one, so letters added to a text's sheet
++    /// don't have the whole text go back to how the game has it for a moment, none when there's nothing to make it from
++    pub fn changed(&self, hash: u64, texture: Texture, part: Part) -> Option<Material> {
++        let Source::Menu(menu) = &self.source else { return None };
++        let before = menu.kept.as_ref()?.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()?;
++        let start = Instant::now();
++        let picture = readers().install(|| smooth::changed(&before, &texture, part, menu.gray)).map(Arc::new);
++        log::debug!("{part:?} of a menu's picture changed, {}, {} us", if picture.is_some() { "done" } else { "too much" }, start.elapsed().as_micros());
++        let picture = picture?;
++        let kept = Some(Mutex::new(Some(picture.clone())));
++        let source = Source::Menu(Menu { texture, gray: menu.gray, since: menu.since, kept, before: Some(self.hash) });
++        Some(Material { hash, source, state: Mutex::new(State::Read(picture)) })
++    }
++
++    /// is it for menus alone, the 3D world keeps the game's textures
++    pub fn is_for_menus(&self) -> bool {
++        matches!(self.source, Source::Menu(_))
++    }
++
++    /// has its texture been the same for long enough to be worth a picture
++    pub fn is_settled(&self) -> bool {
++        match &self.source {
++            Source::File(..) => true,
++            Source::Menu(menu) => menu.before.is_some() || menu.since.elapsed() >= SETTLED,
++        }
++    }
++
++    /// the hash of the texture this one was b4 it changed, whose picture isn't needed any more once this one's is there
++    pub fn before(&self) -> Option<u64> {
++        match &self.source {
++            Source::File(..) => None,
++            Source::Menu(menu) => menu.before,
++        }
++    }
++
+     /// the hash of the textures it replaces, which tells its pictures apart
+     pub fn hash(&self) -> u64 {
+         self.hash
+@@ -168,15 +232,31 @@ impl Material {
+     }
+ 
+     fn read(&self, kept: u32) {
+-        let read = read_png(&self.path, self.flipped, kept);
++        let read = match &self.source {
++            Source::File(path, flipped) => read_png(path, *flipped, kept),
++            Source::Menu(menu) => {
++                let start = Instant::now();
++                let picture = smooth::picture(&menu.texture, menu.gray);
++                log::debug!("a smooth picture of {}x{} took {} ms", menu.texture.width, menu.texture.height, start.elapsed().as_millis());
++                Ok(picture)
++            }
++        };
+         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+         *state = match (&*state, read) {
+             (State::Broken, _) => return,
+             (_, Err(error)) => {
+-                log::warn!("could not read the texture pack's {}, {error}", self.path.display());
++                if let Source::File(path, _) = &self.source {
++                    log::warn!("could not read the texture pack's {}, {error}", path.display());
++                }
+                 State::Broken
+             }
+-            (State::Reading { wanted: true }, Ok(picture)) => State::Read(Arc::new(picture)),
++            (State::Reading { wanted: true }, Ok(picture)) => {
++                let picture = Arc::new(picture);
++                if let Source::Menu(Menu { kept: Some(kept), .. }) = &self.source {
++                    *kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(picture.clone());
++                }
++                State::Read(picture)
++            }
+             // let go of while it was read
+             _ => State::OnDisk,
+         };
+@@ -199,13 +279,13 @@ impl Material {
+     }
+ }
+ 
+-/// the threads pictures get read on, half the cores and at most four, so the game goes on meanwhile
++/// the threads pictures get read or made on, half the cores and at most eight, so the game goes on meanwhile
+ fn readers() -> &'static rayon::ThreadPool {
+     static READERS: OnceLock<rayon::ThreadPool> = OnceLock::new();
+     READERS.get_or_init(|| {
+         let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
+         rayon::ThreadPoolBuilder::new()
+-            .num_threads((cores / 2).clamp(1, 4))
++            .num_threads((cores / 2).clamp(1, 8))
+             .thread_name(|index| format!("texture pack {index}"))
+             .build()
+             .expect("threads to read texture packs on")
+@@ -541,7 +621,7 @@ fn etc1_colors(block: u64) -> [[[u8; 3]; 4]; 2] {
+ }
+ 
+ /// a PNG as RGBA8 rows from the top, flipped when stored from the bottom, halved down to kept, w/ its smaller sizes after it
+-fn read_png(path: &Path, flipped: bool, kept: u32) -> Result<Picture, String> {
++pub(crate) fn read_png(path: &Path, flipped: bool, kept: u32) -> Result<Picture, String> {
+     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+     let mut decoder = png::Decoder::new_with_limits(std::io::BufReader::new(file), png::Limits { bytes: 1 << 30 });
+     decoder.set_transformations(png::Transformations::normalize_to_color8());
+@@ -596,36 +676,42 @@ fn read_png(path: &Path, flipped: bool, kept: u32) -> Result<Picture, String> {
+ /// adds the level half the size of above to texels, each of its texels the average of 2x2 of above's,
+ /// colors weighed by their alpha, so the color of clear texels (black in most pictures) doesn't darken the edges
+ /// of what shows
+-fn halve(texels: &mut Vec<u8>, above: Level) -> Level {
++pub(crate) fn halve(texels: &mut Vec<u8>, above: Level) -> Level {
+     let level = Level { offset: texels.len(), width: (above.width / 2).max(1), height: (above.height / 2).max(1) };
+-    let (above_width, above_height) = (above.width as usize, above.height as usize);
+     for y in 0..level.height as usize {
+-        // a level one texel high or wide takes the same texel twice
+-        let rows = [(2 * y).min(above_height - 1), (2 * y + 1).min(above_height - 1)];
+         for x in 0..level.width as usize {
+-            let columns = [(2 * x).min(above_width - 1), (2 * x + 1).min(above_width - 1)];
+-            let (mut weighed, mut plain, mut alpha) = ([0u32; 3], [0u32; 3], 0u32);
+-            for row in rows {
+-                for column in columns {
+-                    let at = above.offset + (row * above_width + column) * 4;
+-                    let a = texels[at + 3] as u32;
+-                    for channel in 0..3 {
+-                        weighed[channel] += texels[at + channel] as u32 * a;
+-                        plain[channel] += texels[at + channel] as u32;
+-                    }
+-                    alpha += a;
+-                }
+-            }
+-            let [r, g, b] = match alpha {
+-                0 => plain.map(|total| ((total + 2) / 4) as u8),
+-                _ => weighed.map(|total| ((total + alpha / 2) / alpha) as u8),
+-            };
+-            texels.extend_from_slice(&[r, g, b, ((alpha + 2) / 4) as u8]);
++            let texel = average(texels, above, x, y);
++            texels.extend_from_slice(&texel);
+         }
+     }
+     level
+ }
+ 
++/// one texel of the level half the size of above
++pub(crate) fn average(texels: &[u8], above: Level, x: usize, y: usize) -> [u8; 4] {
++    let (above_width, above_height) = (above.width as usize, above.height as usize);
++    // a level one texel high or wide takes the same texel twice
++    let rows = [(2 * y).min(above_height - 1), (2 * y + 1).min(above_height - 1)];
++    let columns = [(2 * x).min(above_width - 1), (2 * x + 1).min(above_width - 1)];
++    let (mut weighed, mut plain, mut alpha) = ([0u32; 3], [0u32; 3], 0u32);
++    for row in rows {
++        for column in columns {
++            let at = above.offset + (row * above_width + column) * 4;
++            let a = texels[at + 3] as u32;
++            for channel in 0..3 {
++                weighed[channel] += texels[at + channel] as u32 * a;
++                plain[channel] += texels[at + channel] as u32;
++            }
++            alpha += a;
++        }
++    }
++    let [r, g, b] = match alpha {
++        0 => plain.map(|total| ((total + 2) / 4) as u8),
++        _ => weighed.map(|total| ((total + alpha / 2) / alpha) as u8),
++    };
++    [r, g, b, ((alpha + 2) / 4) as u8]
++}
++
+ /// ZAKURO_TEXTURE_HASHES=<file> writes each texture's hashes there when first seen, its size and format,
+ /// then by its bytes and as Citra uploaded it, to check them against a pack's names
+ /// ZAKURO_DUMP_TEXTURES=<folder> saves each one there like Citra names a picture w/o a pack.json,
+@@ -842,7 +928,7 @@ mod tests {
+         let mut hashes: Vec<u64> = pack.materials.keys().copied().collect();
+         hashes.sort();
+         assert_eq!(hashes, vec![0xAA, 0xCC, 0xEE]);
+-        assert!(pack.materials[&0xAA].path.ends_with("UI/PAL/tex1_8x8_00000000000000AA_13.png"));
++        assert!(matches!(&pack.materials[&0xAA].source, Source::File(path, _) if path.ends_with("UI/PAL/tex1_8x8_00000000000000AA_13.png")));
+         std::fs::remove_dir_all(&dir).unwrap();
+         assert!(Pack::open(&dir).is_none());
+     }
+@@ -861,7 +947,7 @@ mod tests {
+         std::os::unix::fs::symlink(&dir, inner.join("UI/up")).unwrap();
+         let pack = Pack::open(&dir).unwrap();
+         assert_eq!(pack.hashing, Hashing::Bytes);
+-        assert!(pack.materials[&0xAA].flipped);
++        assert!(matches!(&pack.materials[&0xAA].source, Source::File(_, true)));
+         assert_eq!(pack.materials.len(), 1);
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+@@ -875,7 +961,7 @@ mod tests {
+         let format = TextureFormat::Rgba8;
+         let bytes = hash(Hashing::Bytes, &data, format, 8, 8, &mut rows).unwrap();
+         let laid_out = hash(Hashing::Rows, &data, format, 8, 8, &mut rows).unwrap();
+-        let material = |hash| Arc::new(Material { hash, path: PathBuf::new(), flipped: false, state: Mutex::new(State::OnDisk) });
++        let material = |hash| Arc::new(Material { hash, source: Source::File(PathBuf::new(), false), state: Mutex::new(State::OnDisk) });
+         for hashing in [Hashing::Bytes, Hashing::Rows] {
+             for named in [bytes, laid_out] {
+                 let pack = Pack { hashing, materials: HashMap::from([(named, material(named))]) };
+@@ -889,7 +975,7 @@ mod tests {
+     fn a_picture_let_go_of_while_read_is_not_kept() {
+         let path = std::env::temp_dir().join(format!("zakuro-material-{}.png", std::process::id()));
+         write_png(&path, 1, 1, &[1, 2, 3, 255]);
+-        let material = Material { hash: 1, path: path.clone(), flipped: false, state: Mutex::new(State::Reading { wanted: true }) };
++        let material = Material { hash: 1, source: Source::File(path.clone(), false), state: Mutex::new(State::Reading { wanted: true }) };
+         material.release();
+         material.read(4096);
+         assert!(matches!(*material.state.lock().unwrap(), State::OnDisk));
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 97e2f48..c4123f6 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -10,6 +10,7 @@ use crate::lighting::{Lighting, Tables};
+ 
+ #[cfg(feature = "vulkan")]
+ pub(crate) mod hardware;
++use crate::smooth::Part;
+ use crate::texture::TextureFormat;
+ use crate::shader::{self, ShaderUnit, Vec4};
+ use crate::{format::ColorFormat, GpuMemory};
+@@ -1576,6 +1577,8 @@ pub struct TextureCache {
+     /// the texture pack whose pictures replace textures, and where a texture is laid out to hash it like Citra did
+     pack: Option<Arc<crate::pack::Pack>>,
+     rows: Vec<u8>,
++    /// do menus get smooth pictures
++    smooth: bool,
+ }
+ 
+ /// addr, format, width, height and how many sizes
+@@ -1607,6 +1610,14 @@ impl TextureCache {
+         self.texels = 0;
+     }
+ 
++    /// draws menus w/ smooth pictures from now on, or w/ the game's own
++    pub fn set_smooth_menus(&mut self, smooth: bool) {
++        if self.smooth != smooth {
++            self.smooth = smooth;
++            self.forget();
++        }
++    }
++
+     /// drops every texture, memory having been put back like a save state had it
+     pub fn forget(&mut self) {
+         self.entries.clear();
+@@ -1667,6 +1678,7 @@ impl TextureCache {
+             if decoded.hash != hash && decoded.bytes.len() == data.len() && width % 8 == 0 && height % 8 == 0 {
+                 // a title changing a few sprites of an atlas rewrites a handful of its 8x8 tiles,
+                 // only those get decoded again, into a copy, since the old texels may still be uploading
++                let mut changed: Option<Part> = None;
+                 let mut copy: Arc<[[u8; 4]]> = Arc::from(&decoded.texels[..]);
+                 let texels = Arc::get_mut(&mut copy).expect("a copy no one else holds");
+                 let tile = 64 * format.bits_per_pixel() as usize / 8;
+@@ -1677,6 +1689,9 @@ impl TextureCache {
+                     for (index, _) in tiles.filter(|(_, (old, new))| old != new) {
+                         let columns = level.width / 8;
+                         let (tile_x, tile_y) = (index as u32 % columns * 8, index as u32 / columns * 8);
++                        let (left, top) = (tile_x as usize, tile_y as usize);
++                        let part = Part { left, top, right: left + 8, bottom: top + 8 };
++                        changed = Some(changed.map_or(part, |changed| changed.with(part)));
+                         for y in tile_y..tile_y + 8 {
+                             for x in tile_x..tile_x + 8 {
+                                 texels[level.texels + (y * level.width + x) as usize] =
+@@ -1688,7 +1703,9 @@ impl TextureCache {
+                 decoded.bytes.copy_from_slice(data);
+                 decoded.texels = copy;
+                 decoded.hash = hash;
+-                decoded.replacement = picture_for(self.pack.as_deref(), data, &decoded.texels, key, &mut self.rows);
++                let before = decoded.replacement.take().zip(changed);
++                decoded.replacement = picture_for(self.pack.as_deref(), data, &decoded.texels, key, &mut self.rows)
++                    .or_else(|| smooth_picture(self.smooth, hash, &decoded.texels, key, before));
+             }
+             if decoded.hash == hash {
+                 decoded.checked = checked;
+@@ -1708,7 +1725,8 @@ impl TextureCache {
+             self.entries.clear();
+             self.texels = 0;
+         }
+-        let replacement = picture_for(self.pack.as_deref(), data, &texels, key, &mut self.rows);
++        let replacement = picture_for(self.pack.as_deref(), data, &texels, key, &mut self.rows)
++            .or_else(|| smooth_picture(self.smooth, hash, &texels, key, None));
+         let decoded = Decoded { hash, bytes: data.to_vec(), texels: texels.clone(), checked, replacement: replacement.clone(), watch: None };
+         if let Some(old) = self.entries.insert(key, decoded) {
+             self.texels -= old.texels.len();
+@@ -1735,6 +1753,31 @@ fn picture_for(
+     pack?.find(data, format, width, height, rows)
+ }
+ 
++/// the most texels of a texture that gets a smooth picture, a sheet of 1024x512
++const SMOOTH_TEXELS: u32 = 512 * 1024;
++
++/// the smooth picture of a texture, should a menu draw w/ it, made from the one it had b4 when a part of it changed
++/// it gets made once a menu does, see bind_texture, this only notes from what
++fn smooth_picture(
++    smooth: bool,
++    hash: u64,
++    texels: &Arc<[[u8; 4]]>,
++    key: TextureKey,
++    before: Option<(Arc<crate::pack::Material>, Part)>,
++) -> Option<Arc<crate::pack::Material>> {
++    let (_, format, width, height, levels) = key;
++    // a menu's pictures have the one size
++    if !smooth || levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS {
++        return None;
++    }
++    // the same bytes are another picture in another format or shape
++    let hash = fingerprint(format!("{hash:X} {format:?} {width} {height}").as_bytes());
++    let texture = crate::smooth::Texture { texels: texels.clone(), width: width as usize, height: height as usize };
++    let changed = before.and_then(|(before, part)| before.changed(hash, texture.clone(), part));
++    // a game writes text into sheets of its own in RGBA8, what it has in files is packed smaller
++    Some(Arc::new(changed.unwrap_or_else(|| crate::pack::Material::smooth(hash, texture, format == TextureFormat::Rgba8))))
++}
++
+ /// a quick hash of a texture's bytes, to notice when they change, four running hashes side by side so the CPU works on them at once
+ fn fingerprint(bytes: &[u8]) -> u64 {
+     const K: u64 = 0x517C_C1B7_2722_0A95;
+@@ -1956,7 +1999,8 @@ fn bind_texture<M: GpuMemory>(
+         // the border color register comes first in each unit's block, RGBA8
+         border: registers[base].to_le_bytes().map(|c| c as f32 / 255.0),
+         // a buffer drawn into is the GPU's, not a pack's picture
+-        replacement: replacement.filter(|_| drawn.is_none()),
++        // menus are what gets drawn w/o the depth test, the only thing smooth pictures are for
++        replacement: replacement.filter(|picture| drawn.is_none() && (registers[REG_DEPTH_COLOR_MASK] & 1 == 0 || !picture.is_for_menus())),
+         levels,
+         lod: Lod::read(registers, base, levels),
+     })
+diff --git a/crates/zakuro-gpu/src/raster/hardware.rs b/crates/zakuro-gpu/src/raster/hardware.rs
+index f3be908..7d4b932 100644
+--- a/crates/zakuro-gpu/src/raster/hardware.rs
++++ b/crates/zakuro-gpu/src/raster/hardware.rs
+@@ -924,6 +924,8 @@ struct Replaced {
+     width: u32,
+     height: u32,
+     levels: u32,
++    /// its texture changed and has another picture now
++    old: bool,
+ }
+ 
+ impl Replaced {
+@@ -2829,9 +2831,10 @@ impl Hardware {
+         let (hash, batch) = (material.hash(), self.batch);
+         if let Some(replaced) = self.replaced.get_mut(&hash) {
+             replaced.used = batch;
++            replaced.old = false;
+             return Some((replaced.image.view, replaced.smallest(size)));
+         }
+-        if self.crowded() || batch < self.replacing_from {
++        if self.crowded() || batch < self.replacing_from || !material.is_settled() {
+             return None;
+         }
+         // read meanwhile, uploaded in a batch w/ room for it
+@@ -2848,7 +2851,9 @@ impl Hardware {
+             return None;
+         }
+         let (spent, uploaded) = self.replacing;
+-        if spent >= REPLACING_TIME || uploaded >= REPLACING_BYTES || self.replaced_bytes + bytes > self.replaced_budget {
++        // a text w/ a letter more has its picture at once, or it would flicker
++        let later = material.before().is_none() && (spent >= REPLACING_TIME || uploaded >= REPLACING_BYTES);
++        if later || self.replaced_bytes + bytes > self.replaced_budget {
+             return None;
+         }
+         let start = std::time::Instant::now();
+@@ -2860,7 +2865,10 @@ impl Hardware {
+                 material.release();
+                 self.waiting.remove(&hash);
+                 self.replaced_bytes += bytes;
+-                let replaced = Replaced { image, bytes, used: batch, width, height, levels: picture.levels.len() as u32 };
++                let replaced = Replaced { image, bytes, used: batch, width, height, levels: picture.levels.len() as u32, old: false };
++                if let Some(before) = material.before().and_then(|before| self.replaced.get_mut(&before)) {
++                    before.old = true;
++                }
+                 let found = (replaced.image.view, replaced.smallest(size));
+                 self.replaced.insert(hash, replaced);
+                 Some(found)
+@@ -5343,6 +5351,15 @@ impl Hardware {
+             }
+             wanted
+         });
++        // of a sheet of letters only the newest picture is of any use
++        let old = |replaced: &Replaced| replaced.old && batch - replaced.used > REPLACED_IDLE;
++        let old: Vec<u64> = self.replaced.iter().filter(|(_, replaced)| old(replaced)).map(|(&hash, _)| hash).collect();
++        for hash in old {
++            if let Some(replaced) = self.replaced.remove(&hash) {
++                self.destroy_image(&replaced.image);
++                self.replaced_bytes -= replaced.bytes;
++            }
++        }
+         if !self.crowded() {
+             return;
+         }
+diff --git a/crates/zakuro-gpu/src/smooth.rs b/crates/zakuro-gpu/src/smooth.rs
+new file mode 100644
+index 0000000..ead1988
+--- /dev/null
++++ b/crates/zakuro-gpu/src/smooth.rs
+@@ -0,0 +1,546 @@
++//! makes a menu's small pictures four times as wide and high with smooth edges, instead of the console's pixels drawn bigger
++//! a picture is enlarged with a cubic curve, then every edge gets blurred along itself, which takes the steps out of it,
++//! and sharpened across itself, which takes the blur of enlarging away
++//! pictures w/o color are letters for the most part, too small to blur along: those get less of it and more contrast
++//! everything here works on colors multiplied by their alpha, so what a clear texel holds doesn't show at an edge
++
++use std::sync::Arc;
++
++use rayon::prelude::*;
++
++use crate::pack::{halve, average, Level, Picture};
++
++/// how many times wider and higher
++pub const TIMES: usize = 4;
++/// the picture is worked on in squares this many texels wide, most of a sheet of sprites is empty and skipped
++const BLOCK: usize = 64;
++/// the same for a change, which is small, so there's a square for more than one thread
++const SMALL_BLOCK: usize = 24;
++/// texels around a square that are worked on with it, what is further away changes nothing one can see
++const AROUND: usize = 8;
++/// texels around a change that come out different
++const TOUCHED: usize = 4;
++/// a change of more texels than this isn't made while the game waits
++const MOST_AT_ONCE: usize = 4096;
++
++type Color = [f32; 4];
++
++/// a part of a texture in texels, the ends not in it
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Part {
++    pub left: usize,
++    pub top: usize,
++    pub right: usize,
++    pub bottom: usize,
++}
++
++impl Part {
++    fn grown(self, by: usize, width: usize, height: usize) -> Part {
++        Part {
++            left: self.left.saturating_sub(by),
++            top: self.top.saturating_sub(by),
++            right: (self.right + by).min(width),
++            bottom: (self.bottom + by).min(height),
++        }
++    }
++
++    /// the smallest part with both in it
++    pub fn with(self, other: Part) -> Part {
++        Part {
++            left: self.left.min(other.left),
++            top: self.top.min(other.top),
++            right: self.right.max(other.right),
++            bottom: self.bottom.max(other.bottom),
++        }
++    }
++}
++
++/// a texture to make smooth, its texels row by row from the top
++#[derive(Clone)]
++pub struct Texture {
++    pub texels: Arc<[[u8; 4]]>,
++    pub width: usize,
++    pub height: usize,
++}
++
++/// is there no color to speak of in what shows
++pub fn is_gray(texels: &[[u8; 4]]) -> bool {
++    let shown = texels.iter().filter(|texel| texel[3] > 0);
++    let (mut count, mut colored) = (0usize, 0usize);
++    for &[r, g, b, _] in shown {
++        count += 1;
++        colored += (r.max(g).max(b) - r.min(g).min(b) > 24) as usize;
++    }
++    colored * 50 <= count
++}
++
++/// the whole picture, with its half sizes down to the texture's own
++pub fn picture(texture: &Texture, gray: bool) -> Picture {
++    let (width, height) = (texture.width, texture.height);
++    let mut texels = vec![0u8; width * height * TIMES * TIMES * 4];
++    let whole = Part { left: 0, top: 0, right: width, bottom: height };
++    make(&mut texels, texture, whole, BLOCK, gray);
++    let (wide, high) = ((width * TIMES) as u32, (height * TIMES) as u32);
++    let mut levels = vec![Level { offset: 0, width: wide, height: high }];
++    for level in 0..TIMES.ilog2() as usize {
++        let smaller = halve(&mut texels, levels[level]);
++        levels.push(smaller);
++    }
++    Picture { width: wide, height: high, texels, levels }
++}
++
++/// the picture of a texture that changed in one part, from the picture it had, none when the part is too big to do it at once
++pub fn changed(before: &Picture, texture: &Texture, part: Part, gray: bool) -> Option<Picture> {
++    let part = part.grown(TOUCHED, texture.width, texture.height);
++    if (part.right - part.left) * (part.bottom - part.top) > MOST_AT_ONCE {
++        return None;
++    }
++    let mut texels = before.texels.clone();
++    make(&mut texels, texture, part, SMALL_BLOCK, gray);
++    for (index, pair) in before.levels.windows(2).enumerate() {
++        let (above, level) = (pair[0], pair[1]);
++        let times = TIMES >> (index + 1);
++        for y in part.top * times..part.bottom * times {
++            for x in part.left * times..part.right * times {
++                let texel = average(&texels, above, x, y);
++                let at = level.offset + (y * level.width as usize + x) * 4;
++                texels[at..at + 4].copy_from_slice(&texel);
++            }
++        }
++    }
++    Some(Picture { width: before.width, height: before.height, texels, levels: before.levels.clone() })
++}
++
++/// makes a part and puts it into the big picture, in squares of size on as many threads as the pool this runs on has
++fn make(out: &mut [u8], texture: &Texture, part: Part, size: usize, gray: bool) {
++    let squares: Vec<Part> = (part.top..part.bottom)
++        .step_by(size)
++        .flat_map(|top| (part.left..part.right).step_by(size).map(move |left| (left, top)))
++        .map(|(left, top)| Part { left, top, right: (left + size).min(part.right), bottom: (top + size).min(part.bottom) })
++        .collect();
++    let made: Vec<Vec<u8>> = squares.par_iter().map(|&square| pixels(texture, square, gray)).collect();
++    let row = texture.width * TIMES * 4;
++    for (square, made) in squares.iter().zip(&made) {
++        let wide = (square.right - square.left) * TIMES * 4;
++        for (y, line) in made.chunks_exact(wide).enumerate() {
++            out[(square.top * TIMES + y) * row + square.left * TIMES * 4..][..wide].copy_from_slice(line);
++        }
++    }
++}
++
++/// the pixels of one part of the big picture
++fn pixels(texture: &Texture, part: Part, gray: bool) -> Vec<u8> {
++    let count = (part.right - part.left) * (part.bottom - part.top) * TIMES * TIMES;
++    let texel = |x: usize, y: usize| texture.texels[y * texture.width + x];
++    let whole = part.grown(AROUND, texture.width, texture.height);
++    let first = texel(whole.left, whole.top);
++    if (whole.top..whole.bottom).all(|y| (whole.left..whole.right).all(|x| texel(x, y) == first)) {
++        return first.repeat(count);
++    }
++    let (width, height) = (whole.right - whole.left, whole.bottom - whole.top);
++    let small = Colors {
++        width,
++        height,
++        colors: (0..width * height)
++            .map(|at| {
++                let [r, g, b, a] = texel(whole.left + at % width, whole.top + at / width).map(|c| c as f32 / 255.0);
++                [r * a, g * a, b * a, a]
++            })
++            .collect(),
++    };
++    let big = enlarge(&small, gray);
++    let mut out = Vec::with_capacity(count * 4);
++    for y in part.top * TIMES..part.bottom * TIMES {
++        for x in part.left * TIMES..part.right * TIMES {
++            let [r, g, b, a] = big.colors[(y - whole.top * TIMES) * big.width + x - whole.left * TIMES];
++            let color = match a > 0.5 / 255.0 {
++                true => [r / a, g / a, b / a, a].map(|c| (c * 255.0 + 0.5).clamp(0.0, 255.0) as u8),
++                // clear, but the GPU blends it with the texels beside it, so it keeps its color
++                false => {
++                    let [r, g, b, _] = texel(x / TIMES, y / TIMES);
++                    [r, g, b, 0]
++                }
++            };
++            out.extend_from_slice(&color);
++        }
++    }
++    out
++}
++
++/// colors row by row, multiplied by their alpha
++struct Colors {
++    width: usize,
++    height: usize,
++    colors: Vec<Color>,
++}
++
++fn mix(a: Color, b: Color, t: f32) -> Color {
++    std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
++}
++
++/// how bright a color is, alpha counting too, since the edge of a white picture on nothing is one as well
++fn weight(color: Color) -> f32 {
++    color[0] * 0.3 + color[1] * 0.59 + color[2] * 0.11 + color[3] * 0.6
++}
++
++impl Colors {
++    /// the color between texels, blended, the border going on past the edge
++    fn at(&self, x: f32, y: f32) -> Color {
++        let (x, y) = (x.clamp(0.0, (self.width - 1) as f32), y.clamp(0.0, (self.height - 1) as f32));
++        let (left, top) = (x as usize, y as usize);
++        let (right, bottom) = ((left + 1).min(self.width - 1), (top + 1).min(self.height - 1));
++        let (across, down) = (x - left as f32, y - top as f32);
++        let texel = |x: usize, y: usize| self.colors[y * self.width + x];
++        mix(mix(texel(left, top), texel(right, top), across), mix(texel(left, bottom), texel(right, bottom), across), down)
++    }
++}
++
++/// how an edge is worked on
++struct Way {
++    rounds: usize,
++    /// how far it's blurred along itself, in pixels of the big picture
++    along: f32,
++    /// how far around a pixel its direction is taken from
++    around: f32,
++    /// how far to both sides the color comes from that sharpens it
++    across: f32,
++    /// how much steeper it gets in the end
++    steeper: Option<f32>,
++}
++
++const COLORED: Way = Way { rounds: 2, along: 2.7, around: 2.3, across: 1.0, steeper: None };
++const GRAY: Way = Way { rounds: 1, along: 1.2, around: 1.0, across: 0.7, steeper: Some(1.7) };
++/// a pixel whose surroundings differ by less than this is no edge
++const FLAT: f32 = 0.02;
++/// an edge changes most of what it does from one texel to the next, a glow or a shade does it over many and stays soft:
++/// how much of the change in the 7x7 texels around has to be in the 3x3 to be sharpened, from not at all to fully
++const EDGE: (f32, f32) = (0.4, 0.65);
++
++fn enlarge(small: &Colors, gray: bool) -> Colors {
++    let way = if gray { &GRAY } else { &COLORED };
++    // no pixel leaves the range of the texels around it, so nothing rings
++    let (low, high) = ranges(small.width, &small.colors, &small.colors);
++    let under = |at: usize, width: usize| at / width / TIMES * small.width + at % width / TIMES;
++    let differs: Vec<f32> = low.iter().zip(&high).map(|(low, high)| (0..4).map(|c| high[c] - low[c]).fold(0.0, f32::max)).collect();
++    let firm = firmness(small, &low, &high);
++    let mut big = cubic(small);
++    let width = big.width;
++    let within = |at: usize, color: Color| -> Color {
++        let texel = under(at, width);
++        std::array::from_fn(|c| color[c].clamp(low[texel][c], high[texel][c]))
++    };
++    for (at, color) in big.colors.iter_mut().enumerate() {
++        *color = within(at, *color);
++    }
++    let edges: Vec<usize> = (0..big.colors.len()).filter(|&at| differs[under(at, width)] > FLAT).collect();
++    // between two pixels the GPU's way of reading a texture gives both at once, half the work
++    let shares = [1.5f32, 3.5, 5.5].map(|step| (step, 2.0 * (-step * step / (2.0 * way.along * way.along)).exp()));
++    for _ in 0..way.rounds {
++        let directions = directions(&big, way.around);
++        let mut blurred = big.colors.clone();
++        for &at in &edges {
++            let (x, y) = ((at % width) as f32, (at / width) as f32);
++            let [across_x, across_y, sure] = directions[at];
++            if sure < 0.01 {
++                continue;
++            }
++            let (mut color, mut total) = (big.colors[at], 1.0);
++            for (step, share) in shares {
++                let share = share * sure;
++                let ahead = big.at(x - across_y * step, y + across_x * step);
++                let behind = big.at(x + across_y * step, y - across_x * step);
++                for c in 0..4 {
++                    color[c] += (ahead[c] + behind[c]) * share;
++                }
++                total += 2.0 * share;
++            }
++            blurred[at] = color.map(|c| c / total);
++        }
++        let blurred = Colors { colors: blurred, ..big };
++        let mut sharp = blurred.colors.clone();
++        for &at in &edges {
++            let (x, y) = ((at % width) as f32, (at / width) as f32);
++            let [across_x, across_y, sure] = directions[at];
++            if sure < 0.01 {
++                continue;
++            }
++            let to = |far: f32| blurred.at(x + across_x * far, y + across_y * far);
++            // which side of the edge's middle the pixel is on, it takes the color of that side
++            let bend = weight(to(2.0)) + weight(to(-2.0)) - 2.0 * weight(blurred.colors[at]);
++            let (one, other) = (to(way.across), to(-way.across));
++            let (darker, brighter) = if weight(one) < weight(other) { (one, other) } else { (other, one) };
++            sharp[at] = mix(blurred.colors[at], if bend > 0.0 { darker } else { brighter }, (bend.abs() * 30.0).min(1.0) * sure * firm[at]);
++        }
++        big = Colors { colors: sharp, ..blurred };
++    }
++    if let Some(steeper) = way.steeper {
++        let spread = |of: &[Color]| {
++            let mut wide = Colors { width: big.width, height: big.height, colors: (0..big.colors.len()).map(|at| of[under(at, width)]).collect() };
++            blur(&mut wide.colors, width, 1.5);
++            wide.colors
++        };
++        let (low, high) = (spread(&low), spread(&high));
++        for &at in &edges {
++            for c in 0..4 {
++                let (low, range) = (low[at][c], high[at][c] - low[at][c]);
++                let color = &mut big.colors[at][c];
++                let place = ((*color - low) / range.max(1e-4)).clamp(0.0, 1.0);
++                let steep = low + range * ((place - 0.5) * steeper + 0.5).clamp(0.0, 1.0);
++                *color += (steep - *color) * ((range - 0.04) / 0.12).clamp(0.0, 1.0) * firm[at];
++            }
++        }
++    }
++    for &at in &edges {
++        big.colors[at] = within(at, big.colors[at]);
++        // color multiplied by alpha is never more than the alpha
++        let alpha = big.colors[at][3];
++        big.colors[at] = big.colors[at].map(|c| c.min(alpha));
++    }
++    big
++}
++
++/// for each pixel of the big picture if it's at an edge (1) or in something soft (0), from the least and most around each texel
++fn firmness(small: &Colors, low: &[Color], high: &[Color]) -> Vec<f32> {
++    let most = |low: &Color, high: &Color| (0..4).map(|c| high[c] - low[c]).fold(0.0, f32::max);
++    // the range of ranges goes a texel further each time
++    let (wide_low, wide_high) = ranges(small.width, low, high);
++    let (wide_low, wide_high) = ranges(small.width, &wide_low, &wide_high);
++    let share: Vec<Color> = (0..low.len())
++        .map(|at| {
++            let share = most(&low[at], &high[at]) / (most(&wide_low[at], &wide_high[at]) + 1e-4);
++            [((share - EDGE.0) / (EDGE.1 - EDGE.0)).clamp(0.0, 1.0); 4]
++        })
++        .collect();
++    let (_, colors) = ranges(small.width, &share, &share);
++    let share = Colors { width: small.width, height: small.height, colors };
++    let texel = |pixel: usize| (pixel as f32 + 0.5) / TIMES as f32 - 0.5;
++    let (width, height) = (small.width * TIMES, small.height * TIMES);
++    (0..width * height).map(|at| share.at(texel(at % width), texel(at / width))[0]).collect()
++}
++
++/// the least of low and the most of high in the 3x3 texels around each, channel by channel
++fn ranges(width: usize, low: &[Color], high: &[Color]) -> (Vec<Color>, Vec<Color>) {
++    let height = low.len() / width;
++    (0..low.len())
++        .map(|at| {
++            let (x, y) = (at % width, at / width);
++            let (mut least, mut most) = (low[at], high[at]);
++            for y in y.saturating_sub(1)..(y + 2).min(height) {
++                for x in x.saturating_sub(1)..(x + 2).min(width) {
++                    let at = y * width + x;
++                    least = std::array::from_fn(|c| least[c].min(low[at][c]));
++                    most = std::array::from_fn(|c| most[c].max(high[at][c]));
++                }
++            }
++            (least, most)
++        })
++        .unzip()
++}
++
++/// enlarged with a Catmull-Rom curve through the texels
++fn cubic(small: &Colors) -> Colors {
++    // for each place in a texel, how much of the four texels around it goes in, and how far from the texel the first is
++    let shares: [([f32; 4], isize); TIMES] = std::array::from_fn(|place| {
++        let from = (place as f32 + 0.5) / TIMES as f32 - 0.5;
++        let (t, first) = if from < 0.0 { (from + 1.0, -2) } else { (from, -1) };
++        let (t2, t3) = (t * t, t * t * t);
++        ([-0.5 * t + t2 - 0.5 * t3, 1.0 - 2.5 * t2 + 1.5 * t3, 0.5 * t + 2.0 * t2 - 1.5 * t3, -0.5 * t2 + 0.5 * t3], first)
++    });
++    let blend = |place: usize, count: usize, texel: &dyn Fn(usize) -> Color| -> Color {
++        let (share, first) = shares[place % TIMES];
++        let mut color = [0.0; 4];
++        for (step, share) in share.into_iter().enumerate() {
++            let from = texel((place as isize / TIMES as isize + first + step as isize).clamp(0, count as isize - 1) as usize);
++            color = std::array::from_fn(|c| color[c] + from[c] * share);
++        }
++        color
++    };
++    let (width, height) = (small.width * TIMES, small.height * TIMES);
++    let mut wide = Vec::with_capacity(width * small.height);
++    for y in 0..small.height {
++        wide.extend((0..width).map(|x| blend(x, small.width, &|from| small.colors[y * small.width + from])));
++    }
++    let mut colors = Vec::with_capacity(width * height);
++    for y in 0..height {
++        colors.extend((0..width).map(|x| blend(y, small.height, &|from| wide[from * width + x])));
++    }
++    Colors { width, height, colors }
++}
++
++/// for each pixel the direction across the edge it's at, and how sure that is from 0 to 1 (0 in a corner or where nothing is)
++fn directions(big: &Colors, around: f32) -> Vec<[f32; 3]> {
++    let (width, height) = (big.width, big.height);
++    let mut slopes: Vec<[f32; 3]> = Vec::with_capacity(big.colors.len());
++    for y in 0..height {
++        let rows = [y.saturating_sub(1) * width, y * width, (y + 1).min(height - 1) * width];
++        for x in 0..width {
++            let columns = [x.saturating_sub(1), x, (x + 1).min(width - 1)];
++            let texel = |row: usize, column: usize| &big.colors[rows[row] + columns[column]];
++            let mut slope = [0.0; 3];
++            for c in 0..4 {
++                let side = |column: usize| texel(0, column)[c] + 2.0 * texel(1, column)[c] + texel(2, column)[c];
++                let end = |row: usize| texel(row, 0)[c] + 2.0 * texel(row, 1)[c] + texel(row, 2)[c];
++                let (across, down) = ((side(2) - side(0)) / 8.0, (end(2) - end(0)) / 8.0);
++                slope[0] += across * across;
++                slope[1] += across * down;
++                slope[2] += down * down;
++            }
++            slopes.push(slope);
++        }
++    }
++    blur(&mut slopes, width, around);
++    slopes
++        .into_iter()
++        .map(|[xx, xy, yy]| {
++            let apart = ((xx - yy) * (xx - yy) + 4.0 * xy * xy).sqrt();
++            if apart < 1e-7 {
++                return [1.0, 0.0, 0.0];
++            }
++            let (sin, cos) = (0.5 * (2.0 * xy).atan2(xx - yy)).sin_cos();
++            [cos, sin, apart / (xx + yy + 1e-5)]
++        })
++        .collect()
++}
++
++/// a Gaussian blur, the border going on past the edge
++fn blur<const N: usize>(values: &mut Vec<[f32; N]>, width: usize, size: f32) {
++    let reach = (size * 3.0).ceil() as usize;
++    let mut shares: Vec<f32> = (0..=reach).map(|step| (-((step * step) as f32) / (2.0 * size * size)).exp()).collect();
++    let total = shares[0] + 2.0 * shares[1..].iter().sum::<f32>();
++    shares.iter_mut().for_each(|share| *share /= total);
++    let height = values.len() / width;
++    let mut out = vec![[0.0; N]; values.len()];
++    // along the rows, then along the columns a row at a time, which the CPU reads in order
++    for (row, out) in values.chunks(width).zip(out.chunks_mut(width)) {
++        for (x, out) in out.iter_mut().enumerate() {
++            *out = std::array::from_fn(|c| row[x][c] * shares[0]);
++            for (step, share) in shares.iter().enumerate().skip(1) {
++                let (before, after) = (&row[x.saturating_sub(step)], &row[(x + step).min(width - 1)]);
++                for c in 0..N {
++                    out[c] += (before[c] + after[c]) * share;
++                }
++            }
++        }
++    }
++    for y in 0..height {
++        let to = &mut values[y * width..][..width];
++        for (to, from) in to.iter_mut().zip(&out[y * width..]) {
++            *to = from.map(|v| v * shares[0]);
++        }
++        for (step, share) in shares.iter().enumerate().skip(1) {
++            let above = &out[y.saturating_sub(step) * width..][..width];
++            let below = &out[(y + step).min(height - 1) * width..][..width];
++            for ((to, above), below) in to.iter_mut().zip(above).zip(below) {
++                for c in 0..N {
++                    to[c] += (above[c] + below[c]) * share;
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn texture(width: usize, height: usize, texel: impl Fn(usize, usize) -> [u8; 4]) -> Texture {
++        Texture { texels: (0..width * height).map(|at| texel(at % width, at / width)).collect(), width, height }
++    }
++
++    fn texel(picture: &Picture, level: usize, x: usize, y: usize) -> [u8; 4] {
++        let level = picture.levels[level];
++        let at = level.offset + (y * level.width as usize + x) * 4;
++        picture.texels[at..at + 4].try_into().unwrap()
++    }
++
++    /// a disc of a color on nothing
++    fn disc(size: usize, color: [u8; 3]) -> Texture {
++        texture(size, size, |x, y| {
++            let far = ((x as f32 + 0.5 - size as f32 / 2.0).powi(2) + (y as f32 + 0.5 - size as f32 / 2.0).powi(2)).sqrt();
++            let alpha = (size as f32 * 0.35 - far + 0.5).clamp(0.0, 1.0);
++            [color[0], color[1], color[2], (alpha * 255.0) as u8]
++        })
++    }
++
++    #[test]
++    fn one_color_stays_that_color() {
++        for color in [[200, 30, 90, 255], [1, 2, 3, 77], [255, 255, 255, 0]] {
++            let picture = picture(&texture(16, 8, |_, _| color), false);
++            assert_eq!((picture.width, picture.height, picture.levels.len()), (64, 32, 3));
++            assert!(picture.texels.as_chunks::<4>().0.iter().all(|&texel| texel == color));
++        }
++    }
++
++    #[test]
++    fn an_edge_gets_sharp_and_stays_in_place() {
++        for (color, gray) in [([220, 40, 40], false), ([255, 255, 255], true)] {
++            let disc = disc(32, color);
++            assert_eq!(is_gray(&disc.texels), gray);
++            let picture = picture(&disc, gray);
++            // inside, outside, and as many covered pixels as the disc has
++            assert_eq!(texel(&picture, 0, 64, 64), [color[0], color[1], color[2], 255]);
++            assert_eq!(texel(&picture, 0, 2, 2)[3], 0);
++            let top = &picture.texels[..128 * 128 * 4];
++            let covered = top.as_chunks::<4>().0.iter().map(|texel| texel[3] as f32 / 255.0).sum::<f32>() / 16.0;
++            let before = disc.texels.iter().map(|texel| texel[3] as f32 / 255.0).sum::<f32>();
++            assert!((covered - before).abs() < before * 0.03, "{covered} instead of {before}");
++            // the pixels neither in nor out are a thin line now
++            let between = top.as_chunks::<4>().0.iter().filter(|texel| (26..230).contains(&texel[3])).count() as f32;
++            let around = std::f32::consts::TAU * 32.0 * 0.35 * 4.0;
++            assert!(between < around * 2.5, "{between} pixels of an edge {around} long");
++            // no other color comes in
++            assert!(top.as_chunks::<4>().0.iter().filter(|texel| texel[3] > 60).all(|texel| (0..3).all(|c| texel[c].abs_diff(color[c]) < 4)));
++        }
++    }
++
++    #[test]
++    fn a_glow_stays_soft() {
++        // over 16 texels from nothing to all, no two pixels beside each other may be further apart than before
++        let glow = texture(32, 16, |x, _| [255, 200, 40, (x.clamp(8, 24) as u32 * 255 / 24).min(255) as u8]);
++        let picture = picture(&glow, false);
++        let row: Vec<u8> = (0..128).map(|x| texel(&picture, 0, x, 32)[3]).collect();
++        let most = row.windows(2).skip(36).take(56).map(|pair| pair[1].abs_diff(pair[0])).max().unwrap();
++        assert!(most <= 5, "a step of {most} where a texel changes by 11");
++    }
++
++    #[test]
++    fn a_change_gives_what_the_whole_gives() {
++        let mark = |x: usize, y: usize| [200, 20, 20, if (40..48).contains(&x) && (24..32).contains(&y) { 255 } else { 0 }];
++        let dot = |x: usize, y: usize| [200, 20, 20, if (12..15).contains(&x) && (9..14).contains(&y) { 255 } else { 0 }];
++        let before = picture(&texture(64, 64, dot), false);
++        let after = texture(64, 64, |x, y| if x > 30 { mark(x, y) } else { dot(x, y) });
++        let part = Part { left: 40, top: 24, right: 48, bottom: 32 };
++        let (new, whole) = (changed(&before, &after, part, false).unwrap(), picture(&after, false));
++        assert_eq!(new.levels, whole.levels);
++        let most = new.texels.iter().zip(&whole.texels).map(|(a, b)| a.abs_diff(*b)).max();
++        assert!(most.unwrap() <= 6, "{most:?} apart");
++        let all = Part { left: 0, top: 0, right: 128, bottom: 128 };
++        assert!(changed(&before, &texture(128, 128, mark), all, false).is_none(), "too much to do while the game waits");
++    }
++
++    /// ZAKURO_SMOOTH=<folder> makes a picture of each PNG in it (textures from ZAKURO_DUMP_TEXTURES) into its folder "smooth", and tells how long each took
++    #[test]
++    #[ignore = "needs a folder of textures"]
++    fn the_pictures_of_a_folder() {
++        let folder = std::path::PathBuf::from(std::env::var_os("ZAKURO_SMOOTH").expect("ZAKURO_SMOOTH, a folder of textures"));
++        std::fs::create_dir_all(folder.join("smooth")).unwrap();
++        for file in std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().path()).filter(|path| path.extension().is_some_and(|e| e == "png")) {
++            let read = crate::pack::read_png(&file, false, 8192).unwrap();
++            let count = (read.width * read.height) as usize;
++            let texture = Texture {
++                texels: read.texels.as_chunks::<4>().0[..count].iter().copied().collect(),
++                width: read.width as usize,
++                height: read.height as usize,
++            };
++            let gray = is_gray(&texture.texels);
++            let start = std::time::Instant::now();
++            let made = picture(&texture, gray);
++            println!("{:4} ms {}x{} gray {gray} {}", start.elapsed().as_millis(), read.width, read.height, file.display());
++            let out = std::fs::File::create(folder.join("smooth").join(file.file_name().unwrap())).unwrap();
++            let mut encoder = png::Encoder::new(std::io::BufWriter::new(out), made.width, made.height);
++            encoder.set_color(png::ColorType::Rgba);
++            encoder.set_depth(png::BitDepth::Eight);
++            encoder.write_header().unwrap().write_image_data(&made.texels[..count * TIMES * TIMES * 4]).unwrap();
++        }
++    }
++}
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 6eea3a9..ebbe3a7 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -907,6 +907,7 @@ impl App {
+             find_recompiled: !interpret,
+             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
+             texture_packs: settings.texture_packs,
++            smooth_menus: settings.smooth_menus,
+             interpolate: settings.frame_interpolation,
+             enhancements: settings
+                 .enhancements
+@@ -1487,6 +1488,10 @@ impl App {
+                 let on = game.system.set_interpolation(self.active.frame_interpolation);
+                 log::info!("frame interpolation {}", if on { "on" } else { "off" });
+             }
++            if game.system.config.smooth_menus != self.active.smooth_menus {
++                game.system.config.smooth_menus = self.active.smooth_menus;
++                game.system.gpu.set_smooth_menus(self.active.smooth_menus);
++            }
+             // games read the 3D slider every frame
+             let slider = self.active.slider_3d();
+             if game.system.config.slider_3d != slider {
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index fe72354..d7e6ff7 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1060,6 +1060,7 @@ impl Menus {
+                         ui.add_enabled_ui(settings.hardware_rasterizer, |ui| {
+                             resolution(ui, &mut settings.resolution);
+                             texture_packs(ui, &mut settings.texture_packs);
++                            ui.add_enabled_ui(settings.resolution > 1, |ui| smooth_menus(ui, &mut settings.smooth_menus));
+                         });
+                         let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+                         ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+@@ -1252,6 +1253,7 @@ impl Menus {
+                 own(ui, &mut game.hardware_rasterizer, &general.hardware_rasterizer, rasterizer);
+                 own(ui, &mut game.resolution, &general.resolution, resolution);
+                 own(ui, &mut game.texture_packs, &general.texture_packs, texture_packs);
++                own(ui, &mut game.smooth_menus, &general.smooth_menus, smooth_menus);
+                 own(ui, &mut game.frame_interpolation, &general.frame_interpolation, interpolation);
+                 own(ui, &mut game.scale, &general.scale, window_scale);
+                 own(ui, &mut game.layout, &general.layout, screens);
+@@ -1426,6 +1428,11 @@ fn texture_packs(ui: &mut egui::Ui, value: &mut bool) {
+         .on_hover_text("Draw a game's texture pack, made for Citra or Azahar, put in the textures folder of the game's mods folder.");
+ }
+ 
++fn smooth_menus(ui: &mut egui::Ui, value: &mut bool) {
++    ui.checkbox(value, "Smooth menu pictures")
++        .on_hover_text("Menus, letters and icons are small pictures made for the console's screens. This redraws them at four times their size with smooth edges. It needs a resolution of 2x or more, and changes right away.");
++}
++
+ fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
+     ui.checkbox(value, "Frame interpolation")
+         .on_hover_text("A game at 30 frames a second gets a picture drawn in between each two of its own, with everything halfway between where it was in both, so it moves at 60. The screens show a 60th of a second late. It takes the 3D drawn on the GPU and the Vulkan presenter.");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 1a50062..e5b7d2d 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -560,6 +560,7 @@ pub struct GameSettings {
+     pub hardware_rasterizer: Option<bool>,
+     pub resolution: Option<u32>,
+     pub texture_packs: Option<bool>,
++    pub smooth_menus: Option<bool>,
+     pub frame_interpolation: Option<bool>,
+     pub scale: Option<u32>,
+     #[serde(deserialize_with = "or_default")]
+@@ -595,6 +596,8 @@ pub struct Settings {
+     pub resolution: u32,
+     /// draw the texture packs put in games' mods folders
+     pub texture_packs: bool,
++    /// draw menus with their small pictures made bigger and smooth
++    pub smooth_menus: bool,
+     /// draw a picture in between each two of a game at 30 fps
+     pub frame_interpolation: bool,
+     /// run a game's recompiled code when it has some, instead of interpreting everything
+@@ -717,6 +720,7 @@ impl Default for Settings {
+             hardware_rasterizer: true,
+             resolution: 3,
+             texture_packs: true,
++            smooth_menus: true,
+             frame_interpolation: false,
+             recompiled: true,
+             scale: 2,
+@@ -775,6 +779,7 @@ impl GameSettings {
+         settings.hardware_rasterizer = self.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer);
+         settings.resolution = self.resolution.unwrap_or(settings.resolution);
+         settings.texture_packs = self.texture_packs.unwrap_or(settings.texture_packs);
++        settings.smooth_menus = self.smooth_menus.unwrap_or(settings.smooth_menus);
+         settings.frame_interpolation = self.frame_interpolation.unwrap_or(settings.frame_interpolation);
+         settings.scale = self.scale.unwrap_or(settings.scale);
+         settings.layout = self.layout.unwrap_or(settings.layout);

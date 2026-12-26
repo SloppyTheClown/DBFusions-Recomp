@@ -166,7 +166,12 @@ static void skip_page(Context *ctx, uint32_t page) {
     }
 }
 
+void fusions_one_screen_menu(Context *ctx, uint32_t menu); /* mods/one_screen */
+void fusions_title_first_menu(Context *ctx, uint32_t menu); /* mods/title_first */
+
 RECOMP_OVERRIDE(0x00370E50) {
+    fusions_title_first_menu(ctx, ctx->r[0]);
+    fusions_one_screen_menu(ctx, ctx->r[0]);
     uint32_t menu = ctx->r[0], depth = enabled() ? mem_read32(ctx, menu + MENU_DEPTH) : 0;
     uint32_t lowest = depth && depth <= MENU_MOST_PAGES ? mem_read32(ctx, menu + MENU_PAGES) : 0;
     if (lowest && mem_read32(ctx, lowest) == START_PAGE) {

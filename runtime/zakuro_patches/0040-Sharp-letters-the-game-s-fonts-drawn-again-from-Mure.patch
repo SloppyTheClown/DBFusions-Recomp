@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 25 Dec 2026 21:01:28 -0500
+Subject: [PATCH] Sharp letters: the game's fonts drawn again from Murecho
+
+---
+ Cargo.lock                      |  1 +
+ crates/zakuro-core/src/mods.rs  |  1 +
+ crates/zakuro-gpu/Cargo.toml    |  2 ++
+ crates/zakuro-gpu/src/lib.rs    |  1 +
+ crates/zakuro-gpu/src/raster.rs | 22 ++++++++++++++++++----
+ crates/zakuro-gpu/src/smooth.rs | 10 ++++++++--
+ crates/zakuro/src/lib.rs        |  1 +
+ crates/zakuro/src/menus.rs      |  7 +++++++
+ crates/zakuro/src/settings.rs   |  3 +++
+ 9 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 55bd96a..7ed67cb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4821,6 +4821,7 @@ dependencies = [
+ name = "zakuro-gpu"
+ version = "0.2.33"
+ dependencies = [
++ "ab_glyph",
+  "ash",
+  "ash-window",
+  "bitflags 2.13.2",
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 35805b7..ed314cb 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -166,6 +166,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+         found
+     };
+     packages::portraits::begin(data_dir, &files, &read_many);
++    packages::fonts::begin(&files, &read_many);
+     FILES_STAMP.store(stamp_of(files.iter().map(|file| (file.path.as_str(), file.data.size()))), Ordering::Relaxed);
+     if !dir.is_dir() && files.is_empty() {
+         return;
+diff --git a/crates/zakuro-gpu/Cargo.toml b/crates/zakuro-gpu/Cargo.toml
+index bf437fc..2fcf7d7 100644
+--- a/crates/zakuro-gpu/Cargo.toml
++++ b/crates/zakuro-gpu/Cargo.toml
+@@ -24,6 +24,8 @@ raw-window-handle = "0.6"
+ png = "0.18.1"
+ serde_json = "1"
+ cityhasher = "0.1"
++# letters from a scalable font, see letters.rs
++ab_glyph = "0.2.32"
+ 
+ glow = { version = "0.16", optional = true }
+ ash = { version = "0.38", optional = true, default-features = false, features = ["loaded", "std"] }
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 66e56b6..6506f5d 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -13,6 +13,7 @@ pub mod format;
+ mod interpolation;
+ pub mod lighting;
+ pub mod pack;
++pub mod letters;
+ pub mod photo;
+ mod neural;
+ pub mod smooth;
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index dc710c0..0a4551d 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1581,6 +1581,8 @@ pub struct TextureCache {
+     smooth: Method,
+     /// the changes to the port's own pictures seen so far, see photo
+     photos: u64,
++    /// and letters::changes
++    letters: u64,
+ }
+ 
+ /// addr, format, width, height and how many sizes
+@@ -1631,6 +1633,11 @@ impl TextureCache {
+         self.list += 1;
+         self.written.clear();
+         self.writes = 0;
++        let letters = crate::letters::changes();
++        if self.letters != letters {
++            self.letters = letters;
++            self.forget();
++        }
+         let photos = crate::photo::changes();
+         if self.photos != photos {
+             self.photos = photos;
+@@ -1779,19 +1786,26 @@ fn smooth_picture(
+ ) -> Option<Arc<crate::pack::Material>> {
+     let (_, format, width, height, levels) = key;
+     // a menu's pictures have the one size
+-    if method == Method::None || levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS {
++    if levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS {
+         return None;
+     }
++    let letters = crate::letters::find(hash, format, width as usize, height as usize, texels);
++    let method = match (method, &letters) {
++        (Method::None, None) => return None,
++        // what no letter is found for goes with the others
++        (Method::None, Some(_)) => Method::Clean,
++        _ => method,
++    };
+     // the same bytes are another picture in another format or shape, or made another way
+-    let hash = fingerprint(format!("{hash:X} {format:?} {width} {height} {method:?}").as_bytes());
+-    let texture = crate::smooth::Texture { texels: texels.clone(), width: width as usize, height: height as usize };
++    let hash = fingerprint(format!("{hash:X} {format:?} {width} {height} {method:?} {}", letters.is_some()).as_bytes());
++    let texture = crate::smooth::Texture { texels: texels.clone(), width: width as usize, height: height as usize, letters };
+     let changed = before.and_then(|(before, part)| before.changed(hash, texture.clone(), part));
+     // a game writes text into sheets of its own in RGBA8, what it has in files is packed smaller
+     Some(Arc::new(changed.unwrap_or_else(|| crate::pack::Material::smooth(hash, texture, method, format == TextureFormat::Rgba8))))
+ }
+ 
+ /// a quick hash of a texture's bytes, to notice when they change, four running hashes side by side so the CPU works on them at once
+-fn fingerprint(bytes: &[u8]) -> u64 {
++pub(crate) fn fingerprint(bytes: &[u8]) -> u64 {
+     const K: u64 = 0x517C_C1B7_2722_0A95;
+     let step = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(K);
+     let mut lanes = [bytes.len() as u64, 1, 2, 3];
+diff --git a/crates/zakuro-gpu/src/smooth.rs b/crates/zakuro-gpu/src/smooth.rs
+index a350a8d..1f8ec4d 100644
+--- a/crates/zakuro-gpu/src/smooth.rs
++++ b/crates/zakuro-gpu/src/smooth.rs
+@@ -106,6 +106,8 @@ pub struct Texture {
+     pub texels: Arc<[[u8; 4]]>,
+     pub width: usize,
+     pub height: usize,
++    /// the letters in it that are drawn from a font
++    pub letters: Option<Arc<crate::letters::Found>>,
+ }
+ 
+ /// is there no color to speak of in what shows
+@@ -171,6 +173,9 @@ fn make(out: &mut [u8], texture: &Texture, part: Part, size: usize, look: Look)
+             out[(square.top * TIMES + y) * row + square.left * TIMES * 4..][..wide].copy_from_slice(line);
+         }
+     }
++    if let Some(letters) = &texture.letters {
++        letters.draw(out, row, part);
++    }
+ }
+ 
+ /// the pixels of one part of the big picture
+@@ -610,14 +615,14 @@ mod tests {
+ 
+     #[test]
+     fn portraits_are_redrawn_with_clean_shapes() {
+-        let texture = |width, height| Texture { texels: vec![[0; 4]; width * height].into(), width, height };
++        let texture = |width, height| Texture { texels: vec![[0; 4]; width * height].into(), width, height, letters: None };
+         assert_eq!(Method::Clean.of(&texture(64, 128)), Method::Neural);
+         assert_eq!(Method::Clean.of(&texture(128, 64)), Method::Clean);
+         assert_eq!(Method::Soft.of(&texture(64, 128)), Method::Soft);
+     }
+ 
+     fn texture(width: usize, height: usize, texel: impl Fn(usize, usize) -> [u8; 4]) -> Texture {
+-        Texture { texels: (0..width * height).map(|at| texel(at % width, at / width)).collect(), width, height }
++        Texture { texels: (0..width * height).map(|at| texel(at % width, at / width)).collect(), width, height, letters: None }
+     }
+ 
+     fn texel(picture: &Picture, level: usize, x: usize, y: usize) -> [u8; 4] {
+@@ -736,6 +741,7 @@ mod tests {
+                 texels: read.texels.as_chunks::<4>().0[..count].iter().copied().collect(),
+                 width: read.width as usize,
+                 height: read.height as usize,
++                letters: None,
+             };
+             let gray = is_gray(&texture.texels);
+             let start = std::time::Instant::now();
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 0c0b4c6..e76d2ff 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2145,6 +2145,7 @@ impl App {
+         if let Some(overlay) = self.overlay.as_mut().filter(|_| ours) {
+             let scale = if game.system.gpu.draws_on_gpu() { game.system.gpu.scale() } else { 0 };
+             portraits::set(self.settings.sharp_portraits && game.replay.is_none(), scale);
++            zakuro_gpu::letters::set_on(self.settings.sharp_letters && scale > 1);
+             let text = overlay.frame(&mut game.system.memory);
+             self.overlay_corner = text.corner;
+             let pressed = !input.buttons.is_empty() || input.touch.is_some() || input.circle_x.hypot(input.circle_y) > 0.3;
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index e77c46d..ad1210d 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1092,6 +1092,7 @@ impl Menus {
+                             texture_packs(ui, &mut settings.texture_packs);
+                             ui.add_enabled_ui(settings.resolution != 1, |ui| menu_pictures(ui, &mut settings.menu_pictures));
+                             sharp_portraits(ui, &mut settings.sharp_portraits);
++                            ui.add_enabled_ui(settings.resolution != 1, |ui| sharp_letters(ui, &mut settings.sharp_letters));
+                         });
+                         let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+                         ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+@@ -1482,6 +1483,12 @@ fn sharp_portraits(ui: &mut egui::Ui, value: &mut bool) {
+     });
+ }
+ 
++fn sharp_letters(ui: &mut egui::Ui, value: &mut bool) {
++    ui.checkbox(value, "Sharp letters").on_hover_text(
++        "The game's letters are small pictures. With this they are drawn from the font Murecho, which looks much the same, in the same places and just as wide, in all languages. Words that are part of a picture stay as they are. It needs a resolution of 2x or more, and changes right away.",
++    );
++}
++
+ fn menu_pictures(ui: &mut egui::Ui, value: &mut MenuPictures) {
+     egui::ComboBox::from_label("Menu pictures")
+         .selected_text(value.name())
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index e6585c0..76bb93b 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -641,6 +641,8 @@ pub struct Settings {
+     pub menu_pictures: MenuPictures,
+     /// make sharp portraits of the characters while the game runs, and show them in place of the small icons
+     pub sharp_portraits: bool,
++    /// draw the game's letters from a scalable font, see zakuro_gpu::letters
++    pub sharp_letters: bool,
+     /// draw a picture in between each two of a game at 30 fps
+     pub frame_interpolation: bool,
+     /// run a game's recompiled code when it has some, instead of interpreting everything
+@@ -766,6 +768,7 @@ impl Default for Settings {
+             resolution: FITTING,
+             texture_packs: true,
+             sharp_portraits: true,
++            sharp_letters: true,
+             menu_pictures: MenuPictures::default(),
+             frame_interpolation: false,
+             recompiled: true,

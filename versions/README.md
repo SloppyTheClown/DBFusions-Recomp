@@ -32,4 +32,5 @@ Japanese game without the update so far). The Lua scripts ask `game.version` for
 
 ## When something is wrong in one version only
 A map says where something is, not that it works the same there. `bash versions/diff.sh <version> <address> ...` shows how a function
-differs, addresses aside. `python tests/retarget_test.py <folder of the maps>` checks that every address in the mods is moved.
+differs, addresses aside. `diff_offsets.py` (same arguments as `diff_function.py`) shows only
+the places with another number, also where a list of functions has a wrong end: run it on the functions a mod's struct offsets come from. `python tests/retarget_test.py <folder of the maps>` checks that every address in the mods is moved.

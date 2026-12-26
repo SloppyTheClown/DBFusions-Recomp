@@ -1,0 +1,832 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 22:44:24 -0500
+Subject: [PATCH] Hotkeys to choose, the game's back button for the map, sticks
+ for flight, a smaller radar
+
+---
+ crates/zakuro/src/back_button.rs | 112 +++++++++++++++++++++++++++++++
+ crates/zakuro/src/gamepad.rs     |  25 +++++++
+ crates/zakuro/src/lib.rs         | 102 ++++++++++++++++++++++------
+ crates/zakuro/src/menus.rs       |  81 +++++++++++++++++-----
+ crates/zakuro/src/radar.rs       |  41 ++++++-----
+ crates/zakuro/src/radar_case.rs  |   8 +--
+ crates/zakuro/src/settings.rs    |  86 ++++++++++++++++++++++++
+ 7 files changed, 393 insertions(+), 62 deletions(-)
+ create mode 100644 crates/zakuro/src/back_button.rs
+
+diff --git a/crates/zakuro/src/back_button.rs b/crates/zakuro/src/back_button.rs
+new file mode 100644
+index 0000000..7f4e93f
+--- /dev/null
++++ b/crates/zakuro/src/back_button.rs
+@@ -0,0 +1,112 @@
++//! The game's own back button for the large map, which on the console has none. Its two pictures are read from the player's copy of the
++//! game, none of them is in this program. It is in the corner where the menus have it and answers a press like theirs.
++use crate::radar_case::Reader;
++use egui::{Color32, ColorImage, LayerId, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
++use std::time::{Duration, Instant};
++use zakuro_common::Screen;
++use zakuro_gpu::texture::{sample_texel, TextureFormat};
++use zakuro_gpu::Viewport;
++
++/// the archive in the game's CPK that has the pictures
++pub const ARCHIVE: &str = "pac/root.jarc";
++/// where they are in it: the ball, and the arrow around it, which is in front
++pub const FILES: [&str; 2] = ["ui/common/button_back01_normal01.jtex", "ui/common/button_back01_normal02.jtex"];
++/// their middles in the picture's 240 lines, from the left edge and the top, and their sizes (the layout's pane Part_button_back01)
++const PLACES: [([f32; 2], [f32; 2]); 2] = [([19.5, 228.0], [24.0, 24.0]), ([16.5, 223.0], [27.0, 32.0])];
++/// the button's own middle and size, in the same lines
++const MIDDLE: [f32; 2] = [14.5, 223.0];
++/// The game's answer to a press, seen in the pause menu on 2026-12-23: 4 pictures dark, 4 dark and small, 2 dark, then the menu goes
++const STEPS: [(u64, f32); 3] = [(67, 1.0), (133, 0.8), (167, 1.0)];
++const DARK: Color32 = Color32::from_rgba_premultiplied(108, 108, 108, 225);
++/// a jIMG: its kind of pixels is at +12 (5 is 4 bits each for red, green, blue and alpha), they begin at +128
++const HEADER: usize = 128;
++const RGBA4: u8 = 5;
++
++pub struct BackButton {
++    pictures: [ColorImage; 2],
++}
++
++/// how it looks so long after a press; None once the map may close
++fn step(since: Duration) -> Option<f32> {
++    STEPS.iter().find(|(end, _)| since < Duration::from_millis(*end)).map(|&(_, size)| size)
++}
++
++/// has the button shown its answer to a press
++pub fn is_over(pressed: Instant) -> bool {
++    step(pressed.elapsed()).is_none()
++}
++
++fn picture(file: &[u8]) -> Option<ColorImage> {
++    let data = Reader(file);
++    let (width, height) = (data.half(8)? as usize, data.half(10)? as usize);
++    if data.bytes(0) != Some(*b"jIMG") || data.byte(12) != Some(RGBA4) || width == 0 || height == 0 || width % 8 + height % 8 != 0 {
++        return None;
++    }
++    let texels = file.get(HEADER..HEADER + width * height * 2)?;
++    let pixels = (0..width * height).map(|at| {
++        let [red, green, blue, alpha] = sample_texel(texels, TextureFormat::Rgba4, width as u32, (at % width) as u32, (at / width) as u32);
++        Color32::from_rgba_unmultiplied(red, green, blue, alpha)
++    });
++    Some(ColorImage::new([width, height], pixels.collect()))
++}
++
++impl BackButton {
++    /// None if the files aren't the pictures that are expected
++    pub fn parse(files: [&[u8]; 2]) -> Option<BackButton> {
++        let [ball, arrow] = files.map(picture);
++        Some(BackButton { pictures: [ball?, arrow?] })
++    }
++
++    /// onto layer, in the lower left corner of the top screen's picture. points is how many pixels a point has
++    pub fn paint(&self, ctx: &egui::Context, layer: LayerId, top: Viewport, points: f32, pressed: Option<Instant>) {
++        let line = top.height / Screen::Top.height() as f32 / points;
++        let (size, tint) = match pressed {
++            Some(at) => (step(at.elapsed()).unwrap_or(1.0), DARK),
++            None => (1.0, Color32::WHITE),
++        };
++        let painter = ctx.layer_painter(layer);
++        for (index, (at, shown)) in PLACES.into_iter().enumerate() {
++            let id = egui::Id::new(("back button", index));
++            let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
++                let texture = ctx.load_texture("back button", self.pictures[index].clone(), TextureOptions::LINEAR);
++                ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
++                texture
++            });
++            // smaller around the button's middle
++            let middle = [0, 1].map(|axis: usize| MIDDLE[axis] + (at[axis] - MIDDLE[axis]) * size);
++            let place = Rect::from_center_size(
++                Pos2::new(top.x / points + middle[0] * line, top.y / points + middle[1] * line),
++                Vec2::from(shown) * line * size,
++            );
++            let [width, height] = self.pictures[index].size;
++            let part = Rect::from_min_max(Pos2::ZERO, Pos2::new(shown[0] / width as f32, shown[1] / height as f32));
++            painter.image(texture.id(), place, part, tint);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_press_ends() {
++        let after = |milliseconds| step(Duration::from_millis(milliseconds));
++        assert_eq!((after(0), after(100), after(150), after(170)), (Some(1.0), Some(0.8), Some(1.0), None));
++    }
++
++    #[test]
++    fn only_the_expected_pictures_are_read() {
++        let mut file = vec![0u8; HEADER + 32 * 32 * 2];
++        assert!(picture(&file).is_none());
++        file[..4].copy_from_slice(b"jIMG");
++        (file[8], file[10], file[12]) = (32, 32, RGBA4);
++        // the first pixel red and there, the others clear
++        file[HEADER + 1] = 0xF0;
++        file[HEADER] = 0x0F;
++        let read = picture(&file).unwrap();
++        assert_eq!((read.size, read.pixels[0], read.pixels[40]), ([32, 32], Color32::RED, Color32::TRANSPARENT));
++        assert!(picture(&file[..HEADER + 100]).is_none());
++        assert!(BackButton::parse([&file, &file]).is_some() && BackButton::parse([&file, b"jIMG"]).is_none());
++    }
++}
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index ef10ad8..42f9565 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -145,6 +145,19 @@ pub fn camera_stick(mut state: InputState) -> InputState {
+     state
+ }
+ 
++/// In flight the game moves with the D-pad and turns its camera with the circle pad, the other way round than on foot. The sticks change
++/// places for that, so the left one always moves (user, 2026-12-23). While R is held the game flies ahead and only the circle pad
++/// steers, so both sticks do. camera_stick comes after this.
++pub fn flying_sticks(state: InputState) -> InputState {
++    let [left, right] = [(state.circle_x, state.circle_y), (state.c_stick_x, state.c_stick_y)];
++    let (circle, moves) = match state.buttons.contains(PadState::R) {
++        true if left.0.hypot(left.1) > DEADZONE => (left, (0.0, 0.0)),
++        true => (right, (0.0, 0.0)),
++        false => (right, left),
++    };
++    InputState { circle_x: circle.0, circle_y: circle.1, c_stick_x: moves.0, c_stick_y: moves.1, ..state }
++}
++
+ /// a controller button as a person would call it
+ pub fn button_name(button: Button) -> &'static str {
+     match button {
+@@ -184,6 +197,18 @@ mod tests {
+         assert_eq!(pressed(0.0, -1.0), PadState::DOWN);
+     }
+ 
++    #[test]
++    fn the_left_stick_moves_in_flight() {
++        let state = InputState { circle_x: -1.0, c_stick_y: 0.8, ..InputState::default() };
++        let flies = camera_stick(flying_sticks(state));
++        assert_eq!((flies.buttons, flies.circle_x, flies.circle_y), (PadState::LEFT, 0.0, 0.8));
++        // flying ahead, either stick steers
++        let ahead = camera_stick(flying_sticks(InputState { buttons: PadState::R, ..state }));
++        assert_eq!((ahead.buttons, ahead.circle_x, ahead.circle_y), (PadState::R, -1.0, 0.0));
++        let ahead = flying_sticks(InputState { buttons: PadState::R, circle_x: 0.0, ..state });
++        assert_eq!((ahead.circle_x, ahead.circle_y), (0.0, 0.8));
++    }
++
+     /// w/ no controller, or no way to ask for one, the keyboard's input goes thru as it was
+     #[test]
+     fn no_controller_leaves_the_keyboard_alone() {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index d5e98b4..6eea3a9 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -20,6 +20,7 @@ mod mod_window;
+ mod present;
+ mod pro_controller;
+ mod radar;
++mod back_button;
+ mod radar_case;
+ #[allow(dead_code)]
+ mod recompile;
+@@ -54,6 +55,7 @@ use recompile::{Job, Stage, Toolchain, Wanted};
+ use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
+ use setup_screen::{Problem, SetupScreen};
+ use updater::Updater;
++pub use updater::VERSION;
+ use zakuro_core::save_backups;
+ /// for the program of another version of the game (recompiler/src/main.rs)
+ pub use zakuro_core::version;
+@@ -102,6 +104,11 @@ pub trait GameOverlay {
+         false
+     }
+ 
++    /// called after shows_map: is the player flying about, where the D-pad moves and the circle pad turns the camera
++    fn flying(&mut self) -> bool {
++        false
++    }
++
+     /// called after frame: the search box to show while the game has something open to search in
+     fn search(&mut self) -> Option<SearchBox> {
+         None
+@@ -234,6 +241,9 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         shows_map: None,
+         shows_message: false,
+         map_is_large: false,
++        map_closes: None,
++        back_button: None,
++        flying: false,
+         radar_case: None,
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+@@ -606,6 +616,10 @@ struct App {
+     shows_map: Option<ShownMap>,
+     shows_message: bool,
+     map_is_large: bool,
++    /// when its back button was pressed: that shows its answer, then the map goes
++    map_closes: Option<Instant>,
++    back_button: Option<back_button::BackButton>,
++    flying: bool,
+     /// what is around that map in the corner, from the game's files
+     radar_case: Option<radar_case::Case>,
+     /// the buttons held when ask_to_skip last looked
+@@ -1135,6 +1149,16 @@ impl App {
+             }
+             case
+         });
++        self.back_button = self.overlay.as_ref().and(system.title.as_ref()).and_then(|title| {
++            let mods = zakuro_core::mods::dir(self.data_dir.as_ref()?, title.program_id());
++            let archive = title.cpk_file(&mods, back_button::ARCHIVE).ok()?.unwrap_or_default();
++            let [ball, arrow] = back_button::FILES.map(|file| zakuro_core::mods::packages::jarc::find(&archive, file).ok().flatten().unwrap_or_default());
++            let button = back_button::BackButton::parse([ball, arrow]);
++            if button.is_none() {
++                log::warn!("{} isn't the picture that is known, the map gets no back button", back_button::FILES[0]);
++            }
++            button
++        });
+         let mut game = Running::new(system, path.to_owned(), name);
+         game.replay = replay;
+         if let Some(record) = record {
+@@ -1251,14 +1275,16 @@ impl App {
+         if let (true, Some(index)) = (pressed, self.menus.rebinding) {
+             self.menus.rebinding = None;
+             if code != KeyCode::Escape {
+-                if let Some((_, key)) = self.settings.keys.all_mut().into_iter().nth(index) {
+-                    *key = code;
+-                }
++                self.settings.bind(index, code);
+                 self.apply_settings();
+             }
+             return;
+         }
+-        if code == KeyCode::Tab && !event.repeat && !self.settings.keys.binds(KeyCode::Tab) {
++        let hotkeys = self.settings.hotkeys.clone();
++        // a letter that is being typed somewhere is no hotkey, nor is a key that's on one of the game's buttons
++        let typed = event.text.as_ref().is_some_and(|text| !text.chars().any(char::is_control)) && (consumed || self.gui.as_ref().is_some_and(Gui::wants_keyboard));
++        let is_hotkey = !typed && !self.settings.keys.binds(code);
++        if code == hotkeys.fast_forward && !event.repeat && (is_hotkey || !pressed) {
+             // fast forward while it's held
+             self.fast_forward_key = pressed && self.game.is_some();
+         }
+@@ -1277,19 +1303,21 @@ impl App {
+                     self.keyboard.release();
+                     return;
+                 }
++                KeyCode::Escape if !self.menus.over_game() && self.answer_keyboard(false) => return,
+                 KeyCode::Escape if self.game.is_some() => {
+                     self.menus.toggle_menu();
+                     self.keyboard.release();
+                     return;
+                 }
+-                KeyCode::F1 => self.pause(),
+-                KeyCode::F2 => self.switch_screens(),
+-                KeyCode::F3 if self.map_place().is_some() => self.toggle_map(),
+-                KeyCode::F9 => self.set_layout(self.active.layout.next()),
+-                KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+-                KeyCode::F11 => self.toggle_fullscreen(),
+-                KeyCode::F5 if self.game.is_some() => self.save_state(),
+-                KeyCode::F8 if self.game.is_some() => self.load_state(),
++                _ if !is_hotkey => {}
++                _ if code == hotkeys.pause => self.pause(),
++                _ if code == hotkeys.switch_screens => self.switch_screens(),
++                _ if code == hotkeys.map && self.map_place().is_some() && !self.menus.over_game() => self.toggle_map(),
++                _ if code == hotkeys.next_layout => self.set_layout(self.active.layout.next()),
++                _ if code == hotkeys.other_screen && self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
++                _ if code == hotkeys.fullscreen => self.toggle_fullscreen(),
++                _ if code == hotkeys.save_state && self.game.is_some() => self.save_state(),
++                _ if code == hotkeys.load_state && self.game.is_some() => self.load_state(),
+                 _ => {}
+             }
+         }
+@@ -1297,8 +1325,8 @@ impl App {
+             && !self.menus.over_game()
+             && !consumed
+             && !self.gui.as_ref().is_some_and(Gui::wants_keyboard);
+-        // blowing into the mic while M is held
+-        if code == KeyCode::KeyM && !event.repeat && !self.settings.keys.binds(KeyCode::KeyM) && (to_game || !pressed) {
++        // blowing into the mic while its key is held
++        if code == hotkeys.blow && !event.repeat && ((is_hotkey && to_game) || !pressed) {
+             self.blow(pressed);
+         }
+         // letting go always gets thru, so no button stays held
+@@ -1315,6 +1343,8 @@ impl App {
+                     *bound = button;
+                 }
+                 self.apply_settings();
++            } else if !self.menus.over_game() && (button == self.settings.pad.start || button == self.settings.pad.b) && self.typing() {
++                self.answer_keyboard(button == self.settings.pad.start);
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+                 self.menus.toggle_menu();
+                 self.keyboard.release();
+@@ -1328,6 +1358,25 @@ impl App {
+         }
+     }
+ 
++    /// does the game ask for a text
++    fn typing(&self) -> bool {
++        self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some())
++    }
++
++    /// presses OK or Cancel on the window for a text; false when there is none, or no such button
++    fn answer_keyboard(&mut self, confirms: bool) -> bool {
++        if !self.typing() {
++            return false;
++        }
++        let Some((text, button)) = self.menus.answer_typing(confirms) else { return false };
++        if let Some(game) = &mut self.game {
++            game.system.answer_keyboard(&text, button);
++        }
++        // the press was for the window, the game doesn't get it
++        self.withheld |= PadState::START | PadState::B;
++        true
++    }
++
+     /// is the pointer busy w/ something other than the game
+     fn pointer_taken(&self, consumed: bool) -> bool {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+@@ -1338,9 +1387,14 @@ impl App {
+         self.inset_place().zip(self.shows_map)
+     }
+ 
+-    /// between the radar in the corner and the large map
++    /// between the radar in the corner and the large map, which goes once its back button has shown the press
+     fn toggle_map(&mut self) {
+-        self.map_is_large = !self.map_is_large && self.map_place().is_some();
++        if self.map_is_large {
++            self.map_closes = self.map_closes.or(Some(Instant::now()));
++        } else {
++            self.map_is_large = self.map_place().is_some();
++            self.map_closes = None;
++        }
+     }
+ 
+     /// where the field's map is while it's large: a touch on it is one on the bottom screen
+@@ -2029,6 +2083,9 @@ impl App {
+         }
+         // the game turns its camera with the D-pad and does nothing with the C stick, which a controller's right stick is
+         if self.overlay.is_some() && game.replay.is_none() && !self.menus.colours.is_open() {
++            if self.flying {
++                input = gamepad::flying_sticks(input);
++            }
+             input = gamepad::camera_stick(input);
+         }
+         input.buttons &= !self.withheld;
+@@ -2050,7 +2107,8 @@ impl App {
+             self.hurrying = overlay.hurries();
+             self.touches_top = overlay.touches_top(self.layout == settings::Screens::TopOnly);
+             self.shows_map = overlay.shows_map().filter(|_| game.replay.is_none());
+-            self.map_is_large &= self.shows_map.is_some();
++            self.map_is_large &= self.shows_map.is_some() && !self.map_closes.is_some_and(back_button::is_over);
++            self.flying = overlay.flying();
+             self.shows_message = overlay.shows_message() && game.replay.is_none();
+             self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+@@ -2317,8 +2375,9 @@ impl App {
+         // The button, "Custom Color" or "Confirm", is small and beside the race's name under the colors (user, 2026-12-23)
+         let colour_button_at = top.filter(|_| bottom.is_none()).map(|top| {
+             let line = top.height / 240.0 / points;
+-            let corner = egui::pos2(top.x / points, top.y / points) + egui::vec2(130.0, 178.0) * line;
+-            egui::Rect::from_min_size(corner, egui::vec2(100.0, 19.0) * line)
++            let corner = egui::pos2(top.x / points, top.y / points) + egui::vec2(102.0, 178.0) * line;
++            // from the race's bar, which ends at column 96, to the right end of the colors
++            egui::Rect::from_min_size(corner, egui::vec2(84.0, 19.0) * line)
+         });
+         let colours_at = bottom.map(|screen| (screen.x, screen.y, screen.width, screen.height)).or_else(|| {
+             // As much as there is between the hint (it ends at line 51), the character and the race's name (from line 178 on): the page
+@@ -2331,6 +2390,8 @@ impl App {
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
+         let case = self.radar_case.as_ref();
++        let (back_button, map_closes) = (self.back_button.as_ref(), self.map_closes);
++        menus.hotkeys = settings.hotkeys.clone();
+         let own = program_id.is_some_and(|id| settings.has_own(id));
+         let stopped = paused || menus.over_game();
+         let mut actions = Vec::new();
+@@ -2348,6 +2409,9 @@ impl App {
+                         Some((top, map)) => radar::Radar::new(top, map).paint(case, ui.ctx(), points),
+                         None => {}
+                     }
++                    if let (Some((top, _)), Some(button), true) = (map, back_button, map_is_large) {
++                        button.paint(ui.ctx(), radar::layer(true), top, points, map_closes);
++                    }
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 25d6a0a..fe72354 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -17,6 +17,7 @@ use crate::library::{Game, Library, ICON_SIZE};
+ use crate::recompile::{Job, Stage, Wanted};
+ use crate::gamepad::button_name;
+ use crate::settings::{
++    Hotkeys,
+     game_key, CameraSource, Filter, GameSettings, Keys, Language, MicrophoneSource, Orientation, PadButtons, Renderer, Screens, Settings, Stereo3d, TopShape,
+ };
+ 
+@@ -167,6 +168,8 @@ pub struct Menus {
+     pub report: Option<(String, String)>,
+     /// what's being typed into the game's keyboard, and what it asked for
+     typing: Option<(Request, String)>,
++    /// the settings', for the texts that name them
++    pub hotkeys: Hotkeys,
+     /// the library's games to recompile once the player agrees to download a compiler for them
+     pub compiler_offer: Option<Vec<Wanted>>,
+     icons: HashMap<PathBuf, egui::TextureHandle>,
+@@ -622,21 +625,22 @@ impl Menus {
+     pub fn top_bar(&mut self, ctx: &egui::Context, fps: Option<f32>, fast: bool, paused: bool, single: bool) -> Vec<Action> {
+         let mut actions = Vec::new();
+         // the most useful first: a window too narrow for all of them leaves out the last ones
++        let keys = self.hotkeys.clone();
+         let mut hotkeys = vec![
+-            ("Esc", "Menu", "Settings, cheats, mods and more", Action::Menu),
+-            ("F1", if paused { "Resume" } else { "Pause" }, "Stops the game, or goes on", Action::Pause),
++            ("Escape".to_owned(), "Menu", "Settings, cheats, mods and more", Action::Menu),
++            (key_name(keys.pause), if paused { "Resume" } else { "Pause" }, "Stops the game, or goes on", Action::Pause),
+             match single {
+-                true => ("F2", "Two screens", "Back to the arrangement with both screens used last", Action::SwitchScreens),
+-                false => ("F2", "One screen", "Only one screen, F2 again brings both back", Action::SwitchScreens),
++                true => (key_name(keys.switch_screens), "Two screens", "Back to the arrangement with both screens used last", Action::SwitchScreens),
++                false => (key_name(keys.switch_screens), "One screen", "Only one screen, once more brings both back", Action::SwitchScreens),
+             },
+-            ("F5", "Save", "Saves the state to the slot chosen in the menu", Action::SaveState),
+-            ("F8", "Load", "Loads the state from the slot chosen in the menu", Action::LoadState),
+-            ("F9", "Layout", "The next arrangement of the screens", Action::NextLayout),
++            (key_name(keys.save_state), "Save", "Saves the state to the slot chosen in the menu", Action::SaveState),
++            (key_name(keys.load_state), "Load", "Loads the state from the slot chosen in the menu", Action::LoadState),
++            (key_name(keys.next_layout), "Layout", "The next arrangement of the screens", Action::NextLayout),
+         ];
+         if single {
+-            hotkeys.push(("F10", "Swap", "The other screen", Action::OtherScreen));
++            hotkeys.push((key_name(keys.other_screen), "Swap", "The other screen", Action::OtherScreen));
+         }
+-        hotkeys.push(("F11", "Fullscreen", "Fills the display. The bar shows there while the menu is open, or with the mouse at the top when it hides by itself", Action::Fullscreen));
++        hotkeys.push((key_name(keys.fullscreen), "Fullscreen", "Fills the display. The bar shows there while the menu is open, or with the mouse at the top when it hides by itself", Action::Fullscreen));
+ 
+         let width = ctx.content_rect().width();
+         egui::Area::new(egui::Id::new("top bar")).fixed_pos(egui::pos2(0.0, 0.0)).constrain(false).show(ctx, |ui| {
+@@ -659,7 +663,7 @@ impl Menus {
+             let mut x = bar.left() + 4.0;
+             for (key, name, hint, action) in hotkeys {
+                 let font = egui::FontId::proportional(12.0);
+-                let key = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), ui.visuals().weak_text_color());
++                let key = ui.painter().layout_no_wrap(key, font.clone(), ui.visuals().weak_text_color());
+                 let name = ui.painter().layout_no_wrap(name.to_owned(), font, colour);
+                 // 5 points at either side and between the key and what it does
+                 let size = Vec2::new(key.size().x + name.size().x + 15.0, bar.height() - 4.0);
+@@ -743,7 +747,7 @@ impl Menus {
+             if paused && !self.over_game() {
+                 egui::Area::new(egui::Id::new("paused note")).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).interactable(false).show(&ctx, |ui| {
+                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                        ui.label(RichText::new("Paused, F1 goes on").size(18.0));
++                        ui.label(RichText::new(format!("Paused, {} goes on", key_name(self.hotkeys.pause))).size(18.0));
+                     });
+                 });
+             }
+@@ -775,12 +779,12 @@ impl Menus {
+                     ui.label(RichText::new(saved.unwrap_or("empty")).weak());
+                 });
+                 ui.horizontal(|ui| {
+-                    if ui.add_sized([98.0, 28.0], egui::Button::new("Save state")).on_hover_text("F5 saves to this slot while playing.").clicked() {
++                    if ui.add_sized([98.0, 28.0], egui::Button::new("Save state")).on_hover_text(format!("{} saves to this slot while playing.", key_name(self.hotkeys.save_state))).clicked() {
+                         actions.push(Action::SaveState);
+                     }
+                     if ui
+                         .add_enabled(saved.is_some(), egui::Button::new("Load state").min_size(Vec2::new(98.0, 28.0)))
+-                        .on_hover_text("F8 loads this slot while playing.")
++                        .on_hover_text(format!("{} loads this slot while playing.", key_name(self.hotkeys.load_state)))
+                         .clicked()
+                     {
+                         actions.push(Action::LoadState);
+@@ -1071,15 +1075,14 @@ impl Menus {
+                         // on whatever the 3D is here, a game can have its own
+                         ui.checkbox(&mut settings.swap_eyes, "Swap eyes")
+                             .on_hover_text("Each eye gets the other's picture, for viewing cross-eyed, glasses worn the other way round, or a monitor whose rows start with the other eye.");
++                        let [switch, next, swap] = [settings.hotkeys.switch_screens, settings.hotkeys.next_layout, settings.hotkeys.other_screen].map(key_name);
+                         ui.label(
+-                            RichText::new("F2 switches between the last arrangement with both screens and the last with one, F9 goes through all of them, F10 swaps the top and the bottom screen alone.").weak(),
++                            RichText::new(format!("{switch} switches between the last arrangement with both screens and the top screen alone, {next} goes through all of them, {swap} swaps the top and the bottom screen alone. The game starts with the arrangement used last.")).weak(),
+                         );
+                         ui.label(RichText::new("The presenter changes the next time the program starts, the 3D after Reset.").weak());
+                     }
+                     SettingsTab::Controls => {
+                         ui.heading("Keyboard");
+-                        let own = "Tab, held down: high speed. F3 or the right stick's click: the radar large and small again, with the top screen alone.";
+-                        ui.label(RichText::new(own).weak());
+                         egui::Grid::new("controls").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                             for (i, (name, key)) in settings.keys.all_mut().into_iter().enumerate() {
+                                 ui.label(name);
+@@ -1097,6 +1100,35 @@ impl Menus {
+                             settings.keys = Keys::default();
+                             self.rebinding = None;
+                         }
++                        ui.separator();
++                        ui.heading("Program hotkeys");
++                        let first = settings.keys.all_mut().len();
++                        let buttons = settings.keys.clone();
++                        egui::Grid::new("hotkeys").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
++                            for (i, (name, key)) in settings.hotkeys.all_mut().into_iter().enumerate() {
++                                ui.label(name);
++                                let taken = buttons.binds(*key);
++                                let text = match self.rebinding == Some(first + i) {
++                                    true => "press a key…".to_owned(),
++                                    false if taken => format!("{} (in use)", key_name(*key)),
++                                    false => key_name(*key),
++                                };
++                                let button = ui.add_sized([110.0, 20.0], egui::Button::new(text));
++                                let button = if taken { button.on_hover_text("One of the game's buttons above is on this key, so it does only that.") } else { button };
++                                if button.clicked() {
++                                    self.rebinding = Some(first + i);
++                                    self.rebinding_pad = None;
++                                }
++                                if i % 2 == 1 {
++                                    ui.end_row();
++                                }
++                            }
++                        });
++                        if ui.button("Default hotkeys").clicked() {
++                            settings.hotkeys = Hotkeys::default();
++                            self.rebinding = None;
++                        }
++                        ui.label(RichText::new("Always there: Escape opens the menu, Ctrl+F the search box. On a controller Home opens the menu, the left stick's click the search box and the right stick's the map.").weak());
+                         ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors.").weak());
+ 
+                         ui.separator();
+@@ -1114,7 +1146,7 @@ impl Menus {
+                                 }
+                             }
+                         });
+-                        ui.label(RichText::new("The circle pad is the left stick, and Home opens the menu over the game.").weak());
++                        ui.label(RichText::new("The circle pad is the left stick. The left stick moves and the right one turns the camera, on foot and in flight.").weak());
+                         if ui.button("Default controller").clicked() {
+                             settings.pad = PadButtons::default();
+                             self.rebinding_pad = None;
+@@ -1283,6 +1315,7 @@ impl Menus {
+                             action = Some(Action::Keyboard(text.clone(), button));
+                         }
+                     }
++                    ui.label(RichText::new(if confirm > 0 { "Start: OK, B: Cancel" } else { "Start: OK" }).weak());
+                 });
+                 // enter confirms, when the text will do
+                 if valid && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+@@ -1295,6 +1328,20 @@ impl Menus {
+         action
+     }
+ 
++    /// Start or B on a controller while the game asks for a text: the text and the number of the button on the window, None when that
++    /// can't be pressed now
++    pub fn answer_typing(&mut self, confirms: bool) -> Option<(String, usize)> {
++        let (request, text) = self.typing.as_ref()?;
++        let confirm = request.buttons.len() - 1;
++        let answer = match confirms {
++            true if request.accepts(text) => (text.clone(), confirm),
++            false if confirm > 0 => (text.clone(), 0),
++            _ => return None,
++        };
++        self.typing = None;
++        Some(answer)
++    }
++
+     /// asks whether to download a compiler, since there's none to recompile w/
+     #[allow(dead_code)]
+     pub fn compiler_offer(&mut self, ctx: &egui::Context) -> Option<Action> {
+diff --git a/crates/zakuro/src/radar.rs b/crates/zakuro/src/radar.rs
+index d63367e..ef86698 100644
+--- a/crates/zakuro/src/radar.rs
++++ b/crates/zakuro/src/radar.rs
+@@ -7,15 +7,14 @@ use zakuro_common::Screen;
+ use zakuro_gpu::{Inset, Viewport};
+ 
+ /// How many lines of the top screen, which has 240 whatever the window's size, one unit of the radar's model is. The whole radar takes
+-/// 91 columns and 75 lines with this, its glass 46 by 29: the map is as wide as in the round radar before it, whose size was right
+-/// (three quarters of the first one: user, 2026-12-23).
+-const SIZE: f32 = 190.0;
+-/// a little smaller in a battle, where it has the 71 lines between the goal's text and the label of the enemies' gauge (from line 91)
+-const SIZE_BATTLE: f32 = 176.0;
++/// 73 columns and 61 lines with this, its glass 36 by 23 (0.8 of what it was: user, 2026-12-23).
++const SIZE: f32 = 152.0;
++/// a little smaller in a battle, where it is between the goal's text and the heading over the enemies (from line 74)
++const SIZE_BATTLE: f32 = 138.0;
+ /// from the picture's right edge and its top to the radar
+-const FROM_RIGHT: f32 = 4.0;
+-const FROM_TOP: f32 = 3.0;
+-const FROM_TOP_BATTLE: f32 = 20.0;
++const FROM_RIGHT: f32 = 2.0;
++const FROM_TOP: f32 = 1.0;
++const FROM_TOP_BATTLE: f32 = 18.0;
+ /// A battle's map made large: with this its glass has about as many lines as the map has on the bottom screen. The lower part fills the
+ /// screen then, to this many lines above its lower edge, and the lid goes beyond the upper one.
+ const LARGE: f32 = 770.0;
+@@ -87,10 +86,10 @@ impl Radar {
+     /// The radar around it, or only a frame when the game's model couldn't be read. points is how many pixels a point has
+     pub fn paint(&self, case: Option<&Case>, ctx: &egui::Context, points: f32) {
+         // one picture is kept for the small radar and one for the large
+-        let id = egui::Id::new("radar").with(self.large);
++        let id = layer(self.large).id;
+         let place = |x: f32, y: f32| Pos2::new(x / points, y / points);
+         let shown = Rect::from_min_max(place(self.top.x, self.top.y), place(self.top.x + self.top.width, self.top.y + self.top.height));
+-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, id)).with_clip_rect(shown);
++        let painter = ctx.layer_painter(layer(self.large)).with_clip_rect(shown);
+         let Some(case) = case else {
+             let [half_width, half_height] = GLASS.map(|half| half * self.unit);
+             let glass = Rect::from_min_max(place(self.x - half_width, self.y - half_height), place(self.x + half_width, self.y + half_height));
+@@ -111,15 +110,20 @@ impl Radar {
+     }
+ }
+ 
++/// where the radar is painted, the back button of the large one comes after it
++pub fn layer(large: bool) -> egui::LayerId {
++    egui::LayerId::new(egui::Order::Background, egui::Id::new("radar").with(large))
++}
++
+ /// the map large on the top screen: all of the bottom screen in its own shape, with "Help" and the hint for its own touches
+ pub fn map_picture(top: Viewport) -> Viewport {
+     let width = top.height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
+     Viewport { x: (top.x + (top.width - width) / 2.0).round(), width: width.round(), ..top }
+ }
+ 
+-/// what is left of the top screen beside that: in the map's own color, which gets darker toward the corners, and a cross to close it
++/// what is left of the top screen beside that: in the map's own color, which gets darker toward the corners
+ pub fn paint_beside(ctx: &egui::Context, top: Viewport, points: f32) {
+-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("beside the map")));
++    let painter = ctx.layer_painter(layer(true));
+     let map = map_picture(top);
+     // the map's own colors at its left and right edge, from the top to the bottom (from pictures of it, 2026-12-23)
+     let shades: [(f32, [u8; 3]); 5] = [(0.0, [8, 62, 0]), (0.27, [16, 132, 0]), (0.5, [22, 146, 0]), (0.73, [16, 132, 0]), (1.0, [8, 62, 0])];
+@@ -140,13 +144,6 @@ pub fn paint_beside(ctx: &egui::Context, top: Viewport, points: f32) {
+         }
+         painter.add(mesh);
+     }
+-    let line = top.height / Screen::Top.height() as f32 / points;
+-    let middle = Pos2::new((top.x + top.width) / points, top.y / points) + Vec2::new(-16.0, 16.0) * line;
+-    painter.circle(middle, 9.0 * line, Color32::from_rgb(20, 24, 20), Stroke::new(1.2 * line, Color32::from_rgb(8, 219, 33)));
+-    for lean in [-1.0, 1.0] {
+-        let arm = Vec2::new(3.6, 3.6 * lean) * line;
+-        painter.line_segment([middle - arm, middle + arm], Stroke::new(1.6 * line, Color32::WHITE));
+-    }
+ }
+ 
+ /// all of the bottom screen in the middle of the top one, in its own size: the large map, or a message while the top screen has nothing
+@@ -166,10 +163,10 @@ mod tests {
+         for map in [ShownMap::Field, ShownMap::Battle] {
+             let radar = Radar::new(TOP, map);
+             assert!(radar.x + BOUNDS[0] * radar.unit < TOP.x + TOP.width && radar.y - BOUNDS[1] * radar.unit > TOP.y);
+-            assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 70.0, radar.y)) && radar.has((radar.x, radar.y - 90.0)));
++            assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 56.0, radar.y)) && radar.has((radar.x, radar.y - 72.0)));
+             // what is below it in a battle stays free
+-            assert!(map == ShownMap::Field || radar.y + BOUNDS[2] * radar.unit <= TOP.y + 91.0 * 2.0);
+-            assert!(!radar.has((radar.x + 100.0, radar.y)) && !radar.has((radar.x, radar.y + 60.0)));
++            assert!(map == ShownMap::Field || radar.y + BOUNDS[2] * radar.unit <= TOP.y + 74.0 * 2.0);
++            assert!(!radar.has((radar.x + 80.0, radar.y)) && !radar.has((radar.x, radar.y + 48.0)));
+         }
+     }
+ 
+diff --git a/crates/zakuro/src/radar_case.rs b/crates/zakuro/src/radar_case.rs
+index 50f85b5..c5e8cc1 100644
+--- a/crates/zakuro/src/radar_case.rs
++++ b/crates/zakuro/src/radar_case.rs
+@@ -58,16 +58,16 @@ pub struct Case {
+ }
+ 
+ /// little-endian values of a file, None beyond its end
+-struct Reader<'a>(&'a [u8]);
++pub struct Reader<'a>(pub &'a [u8]);
+ 
+ impl Reader<'_> {
+-    fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
++    pub fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
+         self.0.get(at..at.checked_add(N)?)?.try_into().ok()
+     }
+-    fn byte(&self, at: usize) -> Option<u8> {
++    pub fn byte(&self, at: usize) -> Option<u8> {
+         self.0.get(at).copied()
+     }
+-    fn half(&self, at: usize) -> Option<u16> {
++    pub fn half(&self, at: usize) -> Option<u16> {
+         self.bytes(at).map(u16::from_le_bytes)
+     }
+     fn word(&self, at: usize) -> Option<usize> {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index f985972..1a50062 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -416,6 +416,59 @@ impl Keys {
+     }
+ }
+ 
++/// What the program's own keys are on. A key that is on a button of the console too is only that. Escape for the menu and Ctrl+F for the
++/// search box stay where they are
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Hotkeys {
++    pub pause: KeyCode,
++    pub switch_screens: KeyCode,
++    pub map: KeyCode,
++    pub fast_forward: KeyCode,
++    pub save_state: KeyCode,
++    pub load_state: KeyCode,
++    pub next_layout: KeyCode,
++    pub other_screen: KeyCode,
++    pub fullscreen: KeyCode,
++    pub blow: KeyCode,
++}
++
++impl Default for Hotkeys {
++    fn default() -> Self {
++        Hotkeys {
++            pause: KeyCode::F1,
++            switch_screens: KeyCode::F2,
++            // no function key: it's used while playing (user, 2026-12-23)
++            map: KeyCode::KeyY,
++            fast_forward: KeyCode::Tab,
++            save_state: KeyCode::F5,
++            load_state: KeyCode::F8,
++            next_layout: KeyCode::F9,
++            other_screen: KeyCode::F10,
++            fullscreen: KeyCode::F11,
++            blow: KeyCode::KeyM,
++        }
++    }
++}
++
++impl Hotkeys {
++    /// every one w/ what it does, to show and change them
++    pub fn all_mut(&mut self) -> [(&'static str, &mut KeyCode); 10] {
++        [
++            ("Pause", &mut self.pause),
++            ("One screen or two", &mut self.switch_screens),
++            ("Radar / map (one screen)", &mut self.map),
++            ("High speed (held)", &mut self.fast_forward),
++            ("Save state", &mut self.save_state),
++            ("Load state", &mut self.load_state),
++            ("Next arrangement", &mut self.next_layout),
++            ("Swap the one screen", &mut self.other_screen),
++            ("Full screen", &mut self.fullscreen),
++            ("Blow in the mic (held)", &mut self.blow),
++        ]
++    }
++}
++
+ /// the controller buttons the console's buttons are on, the face buttons where the 3DS has them instead of by their letters
+ /// the circle pad is the left stick and the C stick the right one
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -595,6 +648,7 @@ pub struct Settings {
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+     pub background_opacity: f32,
++    pub hotkeys: Hotkeys,
+     pub keys: Keys,
+     pub pad: PadButtons,
+     /// the enhancements turned on, by name, for each game by its title id
+@@ -619,6 +673,23 @@ pub struct Settings {
+ }
+ 
+ impl Settings {
++    /// puts key on the index-th binding: the console's buttons, then the hotkeys. A hotkey that had it gets the other one's old key
++    pub fn bind(&mut self, index: usize, key: KeyCode) {
++        let buttons = self.keys.all_mut().len();
++        if let Some((_, bound)) = self.keys.all_mut().into_iter().nth(index) {
++            *bound = key;
++            return;
++        }
++        let Some(before) = self.hotkeys.all_mut().into_iter().nth(index - buttons).map(|(_, bound)| *bound) else { return };
++        for (at, (_, bound)) in self.hotkeys.all_mut().into_iter().enumerate() {
++            if at == index - buttons {
++                *bound = key;
++            } else if *bound == key {
++                *bound = before;
++            }
++        }
++    }
++
+     /// keeps the arrangement as the last one used w/ both screens
+     pub fn remember_layout(&mut self, layout: Screens) {
+         if !layout.is_single() {
+@@ -670,6 +741,7 @@ impl Default for Settings {
+             check_for_updates: true,
+             background: None,
+             background_opacity: 0.35,
++            hotkeys: Hotkeys::default(),
+             keys: Keys::default(),
+             pad: PadButtons::default(),
+             enhancements: std::collections::BTreeMap::new(),
+@@ -805,6 +877,20 @@ fn path() -> Option<PathBuf> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn hotkeys_are_bound_behind_the_buttons() {
++        let mut settings = Settings::default();
++        assert!(settings.hotkeys.clone().all_mut().into_iter().all(|(_, key)| !settings.keys.binds(*key)), "a hotkey on a button does nothing");
++        settings.bind(0, KeyCode::KeyP);
++        assert_eq!(settings.keys.a, KeyCode::KeyP);
++        // the map's, the third, takes the pause's key and gives its own for it
++        settings.bind(22 + 2, KeyCode::F1);
++        assert_eq!((settings.hotkeys.map, settings.hotkeys.pause), (KeyCode::F1, KeyCode::KeyY));
++        settings.bind(99, KeyCode::KeyO);
++        let kept: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
++        assert_eq!(kept.hotkeys, settings.hotkeys);
++    }
++
+     #[test]
+     fn settings_come_back_as_they_were_saved() {
+         let mut settings =

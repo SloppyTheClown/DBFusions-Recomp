@@ -148,15 +148,26 @@ ITEMS = {'file': ({'path', 'file', 'place'}, set()),
          'rows': ({'table', 'rows'}, set()),
          'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves'}),
          'ex_fusion': ({'result', 'first', 'second'}, {'skill', 'rank', 'energy', 'conditions'}),
+         'battle_fusion': ({'result', 'first', 'second', 'moves'}, {'move'}),
+         'transformation': ({'name', 'aura', 'characters'}, {'description', 'label', 'boost', 'speed', 'turns', 'energy', 'hair', 'hair_color', 'hair_color_2', 'eyes', 'glow',
+                                                              'rainbow'}),
          'avatar': ({'name', 'file'}, set()),
          'texture': ({'file'}, set()),
          'feature': ({'feature'}, set())}
 # the port's own additions a mod can need, same as in loader/features.rs
 FEATURES = ('skip_cutscenes', 'skip_notifications', 'character_search', 'added_characters',
-            'custom_colours', 'body_types', 'pose_options')
+            'custom_colours', 'body_types', 'pose_options', 'battle_speed')
 MOST_MOVES = 16                         # the pairs in a row of chara_ex_skill_learn_param, same as in loader/characters.rs
 AVATAR_SIZE = 552                       # a created character in the save, same as in loader/avatars.rs
-NOT_TEXTS = {'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace'}
+NOT_TEXTS = {'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace',
+             'move', 'boost', 'speed', 'turns', 'rainbow', 'characters'}
+MOST_BANDS = 10                         # these and the rest of a battle's limits: same as in loader/battle.rs
+MOST_BOOST = 1600
+MOST_TURNS = 99
+MOST_ENERGY = 10
+LONGEST_LABEL = 8
+MOST_LEARNERS = 32
+HAIR = ('own', 'super_saiyan')
 
 
 def check_parts(parts, keys, stop):
@@ -277,6 +288,44 @@ def check_item(item, part_keys):
         check_character(item, part_keys, stop)
     if item['type'] == 'ex_fusion':
         check_fusion(item, part_keys, stop)
+    if item['type'] == 'battle_fusion':
+        check_battle_fusion(item, part_keys, stop)
+    if item['type'] == 'transformation':
+        check_transformation(item, part_keys, stop)
+
+
+def check_battle_fusion(item, keys, stop):
+    if not all(is_number(item[field], keys) for field in ('result', 'first', 'second', 'move') if field in item):
+        stop('"result", "first", "second" and "move" are ids, or "@" and the key of a character of the package')
+    moves = item['moves']
+    if not isinstance(moves, list) or not 1 <= len(moves) <= MOST_BANDS or not all(
+            isinstance(three, list) and len(three) == 3 and all(is_number(move, set()) for move in three) for three in moves):
+        stop(f'"moves" is a list of 1 to {MOST_BANDS} [move, move, move], one for each ten levels')
+
+
+def check_transformation(item, keys, stop):
+    if any('\0' in item.get(field, '') for field in ('name', 'description', 'label')):
+        stop('a text with a zero in it')
+    if not 1 <= len(item.get('label', 'SS')) <= LONGEST_LABEL:
+        stop(f'"label" is 1 to {LONGEST_LABEL} letters')
+    for field, least, most in (('boost', 0, MOST_BOOST), ('speed', -100, MOST_BOOST), ('turns', 1, MOST_TURNS), ('energy', 0, MOST_ENERGY)):
+        if type(item.get(field, least)) is not int or not least <= item.get(field, least) <= most:
+            stop(f'"{field}" is a number from {least} to {most}')
+    hair = item.get('hair', HAIR[0])
+    if hair not in HAIR and (not is_id(hair, keys) or is_part(hair, part_id.KINDS[1:]) and not is_part(hair, ('vhair',))):
+        stop(f'"hair" is {", ".join(HAIR)} or a hair like "vhair_039a"')
+    painted = ('hair_color', 'hair_color_2', 'eyes')
+    if hair == 'super_saiyan' and any(field in item for field in painted):
+        stop('the Super Saiyan hair has its own colours, name a hair to choose them')
+    if not all(re.fullmatch('#[0-9A-Fa-f]{6}', item[field]) for field in ('aura', 'glow', *painted) if field in item):
+        stop('the colours are like "#FFCC00"')
+    if type(item.get('rainbow', False)) is not bool:
+        stop('"rainbow" is true or false')
+    learners = item['characters']
+    if not isinstance(learners, list) or not 1 <= len(learners) <= MOST_LEARNERS or not all(
+            isinstance(learner, dict) and {'character'} <= set(learner) <= {'character', 'level'} and is_number(learner['character'], keys)
+            and type(learner.get('level', 1)) is int and learner.get('level', 1) >= 0 for learner in learners):
+        stop(f'"characters" is a list of 1 to {MOST_LEARNERS} {{"character": an id, "level": the level it has it from}}')
 
 
 def validate(instructions, files):
@@ -332,6 +381,10 @@ def describe(item):
             if 'replace' in item else f'person  {item["key"]}: {item["name"]}, like {number_text(item["like"])}'
     if item['type'] == 'ex_fusion':
         return f'fusion  {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} become {number_text(item["result"])}'
+    if item['type'] == 'battle_fusion':
+        return f'battle  {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} can become {number_text(item["result"])}'
+    if item['type'] == 'transformation':
+        return f'form    {item["key"]}: {item["name"]}, for {len(item["characters"])} characters'
     if item['type'] == 'avatar':
         return f'avatar  {item["key"]}: {item["name"]}'
     if item['type'] == 'texture':
@@ -358,11 +411,14 @@ def claims(item, place=None):
         return [f'the look {item["character"]}']
     if item['type'] == 'texture':
         return [f'the texture {texture_name(item["file"])}']
-    if item['type'] in ('avatar', 'feature'):
+    if item['type'] in ('avatar', 'feature', 'transformation'):
         return []
     if item['type'] == 'ex_fusion':
         pair = sorted((number_text(item['first']), number_text(item['second'])))
         return [] if any(name.startswith('@') for name in pair) else [f'the EX fusion of {pair[0]} and {pair[1]}']
+    if item['type'] == 'battle_fusion':
+        pair = sorted((number_text(item['first']), number_text(item['second'])))
+        return [] if any(name.startswith('@') for name in pair) else [f'the in-battle fusion of {pair[0]} and {pair[1]}']
     if item['type'] == 'character':
         if 'replace' not in item:
             return []
@@ -717,7 +773,7 @@ def convert(options):
             items.append({'key': key, 'type': 'file', 'path': path, 'file': f'files/{path}', 'place': result[path][1]})
         items += made
         # these are written by hand, no download has them
-        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion')]
+        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion', 'battle_fusion', 'transformation')]
         if inside_files := [file for item in by_hand for file in item_files(item).values() if file.startswith('files/')]:
             raise PackError(f'{inside_files[0]} is a file of a character, and "files" is replaced: keep it in another folder')
         if same := {item['key'] for item in by_hand} & {item['key'] for item in items}:

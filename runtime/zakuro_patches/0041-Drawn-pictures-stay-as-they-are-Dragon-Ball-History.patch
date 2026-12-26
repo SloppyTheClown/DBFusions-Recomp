@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 25 Dec 2026 23:29:12 -0500
+Subject: [PATCH] Drawn pictures stay as they are: Dragon Ball History
+
+---
+ crates/zakuro-core/src/mods.rs  |  1 +
+ crates/zakuro-gpu/src/raster.rs |  2 +-
+ crates/zakuro-gpu/src/smooth.rs | 27 ++++++++++++++++++++++++++-
+ 3 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index ed314cb..77e830f 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -167,6 +167,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     };
+     packages::portraits::begin(data_dir, &files, &read_many);
+     packages::fonts::begin(&files, &read_many);
++    packages::artwork::begin(&files, &read_many);
+     FILES_STAMP.store(stamp_of(files.iter().map(|file| (file.path.as_str(), file.data.size()))), Ordering::Relaxed);
+     if !dir.is_dir() && files.is_empty() {
+         return;
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 0a4551d..64231e9 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1786,7 +1786,7 @@ fn smooth_picture(
+ ) -> Option<Arc<crate::pack::Material>> {
+     let (_, format, width, height, levels) = key;
+     // a menu's pictures have the one size
+-    if levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS {
++    if levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS || crate::smooth::is_left_alone(hash) {
+         return None;
+     }
+     let letters = crate::letters::find(hash, format, width as usize, height as usize, texels);
+diff --git a/crates/zakuro-gpu/src/smooth.rs b/crates/zakuro-gpu/src/smooth.rs
+index 1f8ec4d..5cc139f 100644
+--- a/crates/zakuro-gpu/src/smooth.rs
++++ b/crates/zakuro-gpu/src/smooth.rs
+@@ -7,7 +7,8 @@
+ //! pictures w/o color are letters for the most part, those get one round less and more contrast
+ //! everything here works on colors multiplied by their alpha, so what a clear texel holds doesn't show at an edge
+ 
+-use std::sync::Arc;
++use std::collections::BTreeSet;
++use std::sync::{Arc, RwLock};
+ 
+ use rayon::prelude::*;
+ 
+@@ -110,6 +111,21 @@ pub struct Texture {
+     pub letters: Option<Arc<crate::letters::Found>>,
+ }
+ 
++/// the textures that never get another picture, by the fingerprint of their bytes
++static LEFT_ALONE: RwLock<BTreeSet<u64>> = RwLock::new(BTreeSet::new());
++
++/// only these stay as the game has them from now on, returns how many
++pub fn leave_alone<'a>(textures: impl Iterator<Item = &'a [u8]>) -> usize {
++    let left: BTreeSet<u64> = textures.map(crate::raster::fingerprint).collect();
++    let count = left.len();
++    *LEFT_ALONE.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = left;
++    count
++}
++
++pub(crate) fn is_left_alone(fingerprint: u64) -> bool {
++    LEFT_ALONE.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&fingerprint)
++}
++
+ /// is there no color to speak of in what shows
+ pub fn is_gray(texels: &[[u8; 4]]) -> bool {
+     let shown = texels.iter().filter(|texel| texel[3] > 0);
+@@ -621,6 +637,15 @@ mod tests {
+         assert_eq!(Method::Soft.of(&texture(64, 128)), Method::Soft);
+     }
+ 
++    #[test]
++    fn drawn_pictures_are_left_alone() {
++        let (drawn, other) = ([7u8; 128], [8u8; 128]);
++        assert_eq!(leave_alone([&drawn[..], &drawn[..]].into_iter()), 1);
++        assert!(is_left_alone(crate::raster::fingerprint(&drawn)));
++        assert!(!is_left_alone(crate::raster::fingerprint(&other)));
++        leave_alone(std::iter::empty());
++    }
++
+     fn texture(width: usize, height: usize, texel: impl Fn(usize, usize) -> [u8; 4]) -> Texture {
+         Texture { texels: (0..width * height).map(|at| texel(at % width, at / width)).collect(), width, height, letters: None }
+     }

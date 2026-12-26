@@ -4,6 +4,11 @@
 |---|---|---|---|
 | [Zakuro](https://github.com/fearkov/zakuro) | fearkov | MIT, [copy](licenses/zakuro-LICENSE.txt) | runs the port; `runtime/` and `loader/` change it and quote small parts |
 | [3dsrecomp](https://github.com/fearkov/3dsrecomp) | fearkov | MIT, declared as `license = "MIT"` in its `Cargo.toml` (commit d143f2c51834); it has no licence file of its own | translates the game's code; `recompiler/` uses it and quotes small parts |
+| [Anime4K](https://github.com/bloc97/Anime4K) | bloc97 | MIT, [copy](licenses/anime4k-LICENSE.txt) | the numbers of its network `Upscale_CNN_x2_L`, which redraws the menus' pictures (`runtime/zakuro_patches/0036`); the code that runs it is our own |
+| [libctru](https://github.com/devkitPro/libctru) | devkitPro and the libctru contributors | zlib, [copy](licenses/libctru-LICENSE.txt) | the 3DS program in `console_updater/` is built with it; not included here |
+| [Lua](https://www.lua.org/) 5.4.8 | Lua.org, PUC-Rio | MIT, text at the end of `console/lua/lua.h` | runs the cheats in the 3DS build of the game; unchanged, in `console/lua/` |
+| [Murecho](https://github.com/positype/Murecho-Project) | The Murecho Project Authors | SIL OFL 1.1, [copy](licenses/murecho-LICENSE.txt) | the game's text is drawn from it (`loader/letters.rs`); the font file is `runtime/fonts/Murecho-wght.ttf`, unchanged |
+| [DejaVu Sans](https://dejavu-fonts.github.io/) | Bitstream, Tavmjong Bah, the DejaVu project | free, [copy](licenses/dejavu-LICENSE.txt) | the letters of that program, drawn into `console_updater/source/font.h` |
 | Dragon Ball Fusion Save Editor 1.5 | Tinifan ("Copyright © Tinifan 2022" in the program) | none stated | features, save layouts and the level table of `runtime/save_editor_window.rs` and `runtime/save_editor_levels.txt`; no code copied |
 | [The icon](https://commons.wikimedia.org/wiki/File:Dragonballstar.png) | Kaishin, on Wikimedia Commons | public domain | `runtime/icon/` |
 | FusionStudio | NecroRex | Python part GPL-3.0-or-later, the rest not stated | its notes on the game's code; no code copied |

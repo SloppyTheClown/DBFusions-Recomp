@@ -1,0 +1,696 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 21:05:10 -0500
+Subject: [PATCH] The game's Time-Space Radar around the map, with its lid
+ folded
+
+---
+ crates/zakuro/src/lib.rs        |  18 +-
+ crates/zakuro/src/radar.rs      | 218 ++++++++--------------
+ crates/zakuro/src/radar_case.rs | 320 ++++++++++++++++++++++++++++++++
+ 3 files changed, 410 insertions(+), 146 deletions(-)
+ create mode 100644 crates/zakuro/src/radar_case.rs
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 977fe08..d5e98b4 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -20,6 +20,7 @@ mod mod_window;
+ mod present;
+ mod pro_controller;
+ mod radar;
++mod radar_case;
+ #[allow(dead_code)]
+ mod recompile;
+ pub mod release;
+@@ -233,6 +234,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         shows_map: None,
+         shows_message: false,
+         map_is_large: false,
++        radar_case: None,
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+@@ -604,6 +606,8 @@ struct App {
+     shows_map: Option<ShownMap>,
+     shows_message: bool,
+     map_is_large: bool,
++    /// what is around that map in the corner, from the game's files
++    radar_case: Option<radar_case::Case>,
+     /// the buttons held when ask_to_skip last looked
+     held_before: PadState,
+     /// buttons still held from answering its question, kept from the game till they're let go
+@@ -1122,6 +1126,15 @@ impl App {
+             .or_else(|| Some(library::Smdh::parse(system.title.as_ref()?.exefs_file("icon")?)?.name).filter(|name| !name.is_empty()))
+             .or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+             .unwrap_or_default();
++        self.radar_case = self.overlay.as_ref().and(system.title.as_ref()).and_then(|title| {
++            let mods = zakuro_core::mods::dir(self.data_dir.as_ref()?, title.program_id());
++            let file = title.cpk_file(&mods, radar_case::FILE).ok()??;
++            let case = radar_case::Case::parse(&file);
++            if case.is_none() {
++                log::warn!("{} isn't the radar that is known, the map gets a plain frame", radar_case::FILE);
++            }
++            case
++        });
+         let mut game = Running::new(system, path.to_owned(), name);
+         game.replay = replay;
+         if let Some(record) = record {
+@@ -2317,6 +2330,7 @@ impl App {
+         let colours_at = colours_at.unwrap_or((0.0, 0.0, size.width as f32, size.height as f32));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
++        let case = self.radar_case.as_ref();
+         let own = program_id.is_some_and(|id| settings.has_own(id));
+         let stopped = paused || menus.over_game();
+         let mut actions = Vec::new();
+@@ -2330,8 +2344,8 @@ impl App {
+                     actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, paused, updater, saved.as_deref()));
+                     match map {
+                         Some((top, ShownMap::Field)) if map_is_large => radar::paint_beside(ui.ctx(), top, points),
+-                        Some((top, map)) if map_is_large => radar::Radar::large(top, map).paint(ui.ctx(), points),
+-                        Some((top, map)) => radar::Radar::new(top, map).paint(ui.ctx(), points),
++                        Some((top, map)) if map_is_large => radar::Radar::large(top, map).paint(case, ui.ctx(), points),
++                        Some((top, map)) => radar::Radar::new(top, map).paint(case, ui.ctx(), points),
+                         None => {}
+                     }
+                     if let Some(text) = &corner {
+diff --git a/crates/zakuro/src/radar.rs b/crates/zakuro/src/radar.rs
+index b69750f..d63367e 100644
+--- a/crates/zakuro/src/radar.rs
++++ b/crates/zakuro/src/radar.rs
+@@ -1,56 +1,67 @@
+-//! With the top screen alone shown: the bottom screen's map in its corner, inside a dragon radar ("the radar"), or large ("the map").
++//! With the top screen alone shown: the bottom screen's map in its corner, inside a radar ("the radar"), or large ("the map").
+ //! The presenter draws the map itself (zakuro_gpu::Inset), what is around it is drawn here, over that.
++use crate::radar_case::{Case, BOUNDS, GLASS, TO_HINGE};
+ use crate::ShownMap;
+-use egui::{Color32, ColorImage, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
++use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2};
+ use zakuro_common::Screen;
+ use zakuro_gpu::{Inset, Viewport};
+ 
+-/// The radar is drawn in units of its own. A line of the top screen, which has 240 whatever the window's size, has this many
+-/// (three quarters of the first one, which was too large: user, 2026-12-23).
+-const SIZE: f32 = 0.75;
+-/// its middle, from the picture's right edge and its top. In a battle the goal's text is above it
+-const FROM_RIGHT: f32 = 49.0;
+-const FROM_TOP: f32 = 56.0;
+-const FROM_TOP_BATTLE: f32 = 79.0;
+-/// how far the map goes from there, and the case around it
+-const MAP: f32 = 34.0;
+-const CASE: f32 = 42.0;
+-/// the button on top ends this far from the middle
+-const BUTTON: f32 = 49.0;
+-/// a battle's map made large, in lines of the top screen from its middle to the case's edge
+-const LARGE: f32 = 104.0;
+-/// The round map is drawn in strips this many pixels high. Their corners stick out by about as much, which the case covers.
+-const STRIP: f32 = 2.0;
++/// How many lines of the top screen, which has 240 whatever the window's size, one unit of the radar's model is. The whole radar takes
++/// 91 columns and 75 lines with this, its glass 46 by 29: the map is as wide as in the round radar before it, whose size was right
++/// (three quarters of the first one: user, 2026-12-23).
++const SIZE: f32 = 190.0;
++/// a little smaller in a battle, where it has the 71 lines between the goal's text and the label of the enemies' gauge (from line 91)
++const SIZE_BATTLE: f32 = 176.0;
++/// from the picture's right edge and its top to the radar
++const FROM_RIGHT: f32 = 4.0;
++const FROM_TOP: f32 = 3.0;
++const FROM_TOP_BATTLE: f32 = 20.0;
++/// A battle's map made large: with this its glass has about as many lines as the map has on the bottom screen. The lower part fills the
++/// screen then, to this many lines above its lower edge, and the lid goes beyond the upper one.
++const LARGE: f32 = 770.0;
++const LARGE_FROM_BOTTOM: f32 = 3.0;
++/// the map goes this much further than the glass, under its frame, so there is no gap whatever the pixels do
++const UNDER_FRAME: f32 = 0.004;
+ 
+ #[derive(Clone, Copy, PartialEq, Debug)]
+ pub struct Radar {
++    /// the glass's middle
+     x: f32,
+     y: f32,
+-    /// pixels a unit
++    /// pixels a unit of the model
+     unit: f32,
+     map: ShownMap,
++    /// the top screen's picture, beyond which nothing of it shows
++    top: Viewport,
++    large: bool,
+ }
+ 
+ impl Radar {
+     /// the radar in the corner of the top screen's picture
+     pub fn new(top: Viewport, map: ShownMap) -> Radar {
+-        let unit = top.height / Screen::Top.height() as f32 * SIZE;
+-        let from_top = match map {
+-            ShownMap::Field => FROM_TOP,
+-            ShownMap::Battle => FROM_TOP_BATTLE,
++        let line = top.height / Screen::Top.height() as f32;
++        let (size, from_top) = match map {
++            ShownMap::Field => (SIZE, FROM_TOP),
++            ShownMap::Battle => (SIZE_BATTLE, FROM_TOP_BATTLE),
+         };
+-        // whole pixels: the case is a picture, between them it would be blurred
+-        Radar { x: (top.x + top.width - FROM_RIGHT * unit).round(), y: (top.y + from_top * unit).round(), unit, map }
++        let unit = line * size;
++        // whole pixels: the radar is a picture, between them it would be blurred
++        let x = (top.x + top.width - FROM_RIGHT * line - BOUNDS[0] * unit).round();
++        Radar { x, y: (top.y + from_top * line + BOUNDS[1] * unit).round(), unit, map, top, large: false }
+     }
+ 
+     /// the radar large in the middle, for a battle's map
+     pub fn large(top: Viewport, map: ShownMap) -> Radar {
+-        let unit = top.height / Screen::Top.height() as f32 * LARGE / CASE;
+-        Radar { x: (top.x + top.width / 2.0).round(), y: (top.y + top.height / 2.0 + 3.0 * unit).round(), unit, map }
++        let line = top.height / Screen::Top.height() as f32;
++        let unit = line * LARGE;
++        let y = top.y + top.height - LARGE_FROM_BOTTOM * line - BOUNDS[2] * unit;
++        Radar { x: (top.x + top.width / 2.0).round(), y: y.round(), unit, map, top, large: true }
+     }
+ 
+     pub fn has(&self, (x, y): (f32, f32)) -> bool {
+-        (x - self.x).hypot(y - self.y) <= CASE * self.unit
++        let (x, y) = ((x - self.x) / self.unit, (y - self.y) / self.unit);
++        // the lower part is narrower than the lid
++        x.abs() <= BOUNDS[0] && (-BOUNDS[1]..=BOUNDS[2]).contains(&y) && (y < -TO_HINGE || x.abs() <= BOUNDS[0] - 0.02)
+     }
+ 
+     /// the map in it
+@@ -58,112 +69,48 @@ impl Radar {
+         // where on the bottom screen the middle is, and how many of its lines the glass shows
+         let (middle, lines) = match self.map {
+             // the player is in the middle, the texts at the lower edge stay outside
+-            ShownMap::Field => ((160.0, 120.0), 168.0),
++            ShownMap::Field => ((160.0, 120.0), 110.0),
+             // the round map (its panes "Picture_map" and "Null_grid": 34 below the screen's middle, 120 wide)
+             ShownMap::Battle => ((160.0, 154.0), 121.0),
+         };
+-        let radius = MAP * self.unit;
+-        let line = 2.0 * radius / lines;
++        let [half_width, half_height] = GLASS.map(|half| (half + UNDER_FRAME) * self.unit);
++        let line = 2.0 * GLASS[1] * self.unit / lines;
+         let picture = Viewport {
+             x: self.x - middle.0 * line,
+             y: self.y - middle.1 * line,
+             width: Screen::Bottom.width() as f32 * line,
+             height: Screen::Bottom.height() as f32 * line,
+         };
+-        let strips = (2.0 * radius / STRIP).ceil() as usize;
+-        let clips = (0..strips).map(|index| {
+-            let (above, below) = (index as f32 * STRIP - radius, (index + 1) as f32 * STRIP - radius);
+-            // where the circle is widest in the strip
+-            let nearest = if above < 0.0 && below > 0.0 { 0.0 } else { above.abs().min(below.abs()) };
+-            let half = (radius * radius - nearest * nearest).max(0.0).sqrt();
+-            Viewport { x: self.x - half, y: self.y + above, width: 2.0 * half, height: STRIP }
+-        });
+-        Inset { picture, clips: clips.collect() }
++        Inset { picture, clips: vec![Viewport { x: self.x - half_width, y: self.y - half_height, width: 2.0 * half_width, height: 2.0 * half_height }] }
+     }
+ 
+-    /// the case, the glass with its lines, and the button on top. points is how many pixels a point has
+-    pub fn paint(&self, ctx: &egui::Context, points: f32) {
+-        let half = ((CASE + 1.0) * self.unit).ceil();
+-        let above = ((BUTTON + 1.0) * self.unit).ceil();
+-        let size = [2 * half as usize, (above + half) as usize];
+-        let id = egui::Id::new("dragon radar");
++    /// The radar around it, or only a frame when the game's model couldn't be read. points is how many pixels a point has
++    pub fn paint(&self, case: Option<&Case>, ctx: &egui::Context, points: f32) {
++        // one picture is kept for the small radar and one for the large
++        let id = egui::Id::new("radar").with(self.large);
++        let place = |x: f32, y: f32| Pos2::new(x / points, y / points);
++        let shown = Rect::from_min_max(place(self.top.x, self.top.y), place(self.top.x + self.top.width, self.top.y + self.top.height));
++        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, id)).with_clip_rect(shown);
++        let Some(case) = case else {
++            let [half_width, half_height] = GLASS.map(|half| half * self.unit);
++            let glass = Rect::from_min_max(place(self.x - half_width, self.y - half_height), place(self.x + half_width, self.y + half_height));
++            let color = Color32::from_rgb(58, 116, 200);
++            painter.rect_stroke(glass, 0.0, Stroke::new(0.02 * self.unit / points, color), StrokeKind::Outside);
++            return;
++        };
++        let [side, above, below] = BOUNDS.map(|far| (far * self.unit).ceil() + 1.0);
++        let size = [2 * side as usize, (above + below) as usize];
+         let kept = ctx.data(|data| data.get_temp::<TextureHandle>(id)).filter(|texture| texture.size() == size);
+         let texture = kept.unwrap_or_else(|| {
+-            let texture = ctx.load_texture("dragon radar", case(size, half, above, self.unit), TextureOptions::LINEAR);
++            let texture = ctx.load_texture("radar", case.draw(size, [side, above], self.unit), TextureOptions::LINEAR);
+             ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+             texture
+         });
+-        let rect = Rect::from_min_size(Pos2::new((self.x - half) / points, (self.y - above) / points), Vec2::new(size[0] as f32, size[1] as f32) / points);
+-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, id));
++        let rect = Rect::from_min_size(place(self.x - side, self.y - above), Vec2::new(size[0] as f32, size[1] as f32) / points);
+         painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+     }
+ }
+ 
+-/// a color and how much of what is below it covers
+-type Paint = ([f32; 3], f32);
+-
+-/// paints above over below
+-fn over(above: Paint, below: Paint) -> Paint {
+-    let cover = above.1 + below.1 * (1.0 - above.1);
+-    if cover <= 0.0 {
+-        return ([0.0; 3], 0.0);
+-    }
+-    let mix = |at: usize| (above.0[at] * above.1 + below.0[at] * below.1 * (1.0 - above.1)) / cover;
+-    ([mix(0), mix(1), mix(2)], cover)
+-}
+-
+-/// The radar without its map, as a picture whose middle is half from the left and above from the top. Worked out for each pixel, so there
+-/// are no steps at its edges and no gaps between its parts, whatever the size.
+-fn case(size: [usize; 2], half: f32, above: f32, unit: f32) -> ColorImage {
+-    let pixels = (0..size[0] * size[1]).map(|index| {
+-        let x = ((index % size[0]) as f32 + 0.5 - half) / unit;
+-        let y = ((index / size[0]) as f32 + 0.5 - above) / unit;
+-        let (color, cover) = case_at(x, y, 1.0 / unit);
+-        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+-        Color32::from_rgba_unmultiplied(byte(color[0]), byte(color[1]), byte(color[2]), byte(cover))
+-    });
+-    ColorImage::new(size, pixels.collect())
+-}
+-
+-/// the radar's color at a place, in its units from its middle; pixel is how large one is
+-fn case_at(x: f32, y: f32, pixel: f32) -> Paint {
+-    const DARK: [f32; 3] = [0.16, 0.18, 0.21];
+-    let away = x.hypot(y);
+-    // 1 inside an edge, 0 outside, in between on the pixels it goes through
+-    let inside = |distance: f32| (0.5 - distance / pixel).clamp(0.0, 1.0);
+-    let grey = |light: f32| [0.93 * light, 0.95 * light, 0.98 * light];
+-    // the button on top, partly behind the case: a rounded box
+-    let box_edge = |half_width: f32, top: f32, bottom: f32, round: f32| {
+-        let from = (x.abs() - (half_width - round)).max(0.0);
+-        let middle = (top + bottom) / 2.0;
+-        let up = ((y - middle).abs() - ((bottom - top) / 2.0 - round)).max(0.0);
+-        from.hypot(up) - round
+-    };
+-    let button_light = 1.0 - 0.42 * ((y + BUTTON) / 7.0).clamp(0.0, 1.0);
+-    let mut paint = (DARK, inside(box_edge(8.5, -BUTTON, -38.0, 2.6)));
+-    paint = over((grey(button_light), inside(box_edge(7.4, -BUTTON + 1.1, -38.0, 2.0))), paint);
+-    // the glass: its lines, darker toward the edge, light from the upper left on it
+-    if away < MAP + 1.0 {
+-        let spacing = MAP / 3.0;
+-        let from_line = |at: f32| (at - (at / spacing).round() * spacing).abs() - 0.22;
+-        let line = inside(from_line(x).min(from_line(y)));
+-        let edge = ((away / MAP - 0.72) / 0.28).clamp(0.0, 1.0);
+-        paint = ([0.0, 0.10, 0.02], 0.55 * edge * edge);
+-        paint = over(([0.75, 1.0, 0.67], 0.28 * line), paint);
+-        let shine = 1.0 - ((x + 13.0) / 17.0).hypot((y + 19.0) / 9.0);
+-        paint = over(([1.0; 3], 0.30 * shine.clamp(0.0, 1.0)), paint);
+-    }
+-    // the case: a dark edge, a white ring that is round like a tube, a dark groove at the glass
+-    let ring = |from: f32, to: f32| inside(away - to) * inside(from - away);
+-    paint = over((DARK, ring(MAP - 0.6, CASE)), paint);
+-    let (inner, outer) = (MAP + 0.9, CASE - 1.0);
+-    let across = ((away - inner) / (outer - inner) * 2.0 - 1.0).clamp(-1.0, 1.0);
+-    // how far the surface leans toward the light, which comes from above and a little from the left
+-    let toward_light = if away > 0.0 { (-0.45 * x - 0.89 * y) / away } else { 0.0 };
+-    let light = 0.86 + 0.22 * across * toward_light - 0.10 * across * across;
+-    over((grey(light), ring(inner, outer)), paint)
+-}
+-
+ /// the map large on the top screen: all of the bottom screen in its own shape, with "Help" and the hint for its own touches
+ pub fn map_picture(top: Viewport) -> Viewport {
+     let width = top.height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
+@@ -218,44 +165,27 @@ mod tests {
+     fn the_radar_is_inside_the_corner() {
+         for map in [ShownMap::Field, ShownMap::Battle] {
+             let radar = Radar::new(TOP, map);
+-            assert!(radar.x + CASE * radar.unit < TOP.x + TOP.width && radar.y - BUTTON * radar.unit > TOP.y);
+-            assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 60.0, radar.y)));
+-            assert!(!radar.has((radar.x + 60.0, radar.y + 60.0)));
+-            let large = Radar::large(TOP, map);
+-            assert!(large.y - BUTTON * large.unit >= TOP.y && large.y + CASE * large.unit <= TOP.y + TOP.height);
++            assert!(radar.x + BOUNDS[0] * radar.unit < TOP.x + TOP.width && radar.y - BOUNDS[1] * radar.unit > TOP.y);
++            assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 70.0, radar.y)) && radar.has((radar.x, radar.y - 90.0)));
++            // what is below it in a battle stays free
++            assert!(map == ShownMap::Field || radar.y + BOUNDS[2] * radar.unit <= TOP.y + 91.0 * 2.0);
++            assert!(!radar.has((radar.x + 100.0, radar.y)) && !radar.has((radar.x, radar.y + 60.0)));
+         }
+     }
+ 
+-    /// strips that leave no gap, inside the map's picture, and never beyond the case
++    /// the glass is filled by the map's picture, and nothing of it is beyond the radar
+     #[test]
+-    fn the_strips_make_a_circle() {
++    fn the_map_fills_the_glass() {
+         for radar in [Radar::new(TOP, ShownMap::Field), Radar::new(TOP, ShownMap::Battle), Radar::large(TOP, ShownMap::Battle)] {
+             let Inset { picture, clips } = radar.inset();
+-            for pair in clips.windows(2) {
+-                assert!((pair[0].y + pair[0].height - pair[1].y).abs() < 0.01);
+-            }
+-            assert!(clips.last().unwrap().y + STRIP >= radar.y + MAP * radar.unit);
+-            for clip in &clips {
+-                assert!(clip.x >= picture.x && clip.x + clip.width <= picture.x + picture.width);
+-                for y in [clip.y, clip.y + clip.height] {
+-                    assert!((clip.x - radar.x).hypot(y - radar.y) < (CASE - 1.0) * radar.unit);
+-                }
+-            }
+-        }
+-    }
+-
+-    /// the case has no gap between the map and its outer edge, in any direction, and nothing beyond that but the button
+-    #[test]
+-    fn the_case_is_closed() {
+-        for step in 0..360 {
+-            let (sine, cosine) = (step as f32).to_radians().sin_cos();
+-            for away in [MAP, MAP + 1.0, MAP + 3.0, CASE - 1.0, CASE - 0.5] {
+-                assert!(case_at(away * cosine, away * sine, 0.3).1 > 0.99, "{away} at {step} degrees");
++            let [clip] = clips[..] else { panic!("one piece") };
++            assert!(clip.x >= picture.x && clip.x + clip.width <= picture.x + picture.width);
++            assert!(clip.y >= picture.y && clip.y + clip.height <= picture.y + picture.height);
++            assert!(clip.width > 2.0 * GLASS[0] * radar.unit && clip.height > 2.0 * GLASS[1] * radar.unit);
++            for (x, y) in [(clip.x, clip.y), (clip.x + clip.width, clip.y + clip.height)] {
++                assert!(radar.has((x, y)) && x > TOP.x && x < TOP.x + TOP.width && y > TOP.y && y < TOP.y + TOP.height);
+             }
+-            assert!(case_at(20.0 * cosine, 20.0 * sine, 0.3).1 < 0.6, "the map can be seen");
+         }
+-        assert_eq!(case_at(0.0, CASE + 0.5, 0.3).1, 0.0);
+-        assert!(case_at(0.0, -CASE - 2.0, 0.3).1 > 0.99, "the button");
+     }
+ 
+     #[test]
+diff --git a/crates/zakuro/src/radar_case.rs b/crates/zakuro/src/radar_case.rs
+new file mode 100644
+index 0000000..50f85b5
+--- /dev/null
++++ b/crates/zakuro/src/radar_case.rs
+@@ -0,0 +1,320 @@
++//! The game's own Time-Space Radar as the case around the map. Its model (a .jmdl with its pictures inside) is read from the player's
++//! copy of the game, none of it is in this program. It is drawn once for each size, by hand, into a picture with a hole for the glass.
++use egui::{Color32, ColorImage};
++use zakuro_gpu::texture::{sample_texel, TextureFormat};
++
++/// where the model is in the game's CPK
++pub const FILE: &str = "ui/radar/jik.jmdl";
++
++/// How far the lid is folded toward the viewer from lying flat. Seen from above it then takes a third of the radar's height, and the
++/// lower part two thirds (user, 2026-12-23).
++const FOLDED: f32 = 65.0;
++/// the hinge, which is the model's second bone: its y and z. In the model x is to the right, y toward the viewer, z down
++const HINGE: [f32; 2] = [0.028, 0.016];
++const LID_BONE: u16 = 2;
++/// the viewer is this far from the glass, so the lid's far edge, which comes nearer, gets a little wider
++const VIEWER: f32 = 2.0;
++/// the name (a CRC) of the part that is the lower glass, and its height in the model
++const GLASS_PART: usize = 0x01BC_A40E;
++const GLASS_HEIGHT: f32 = 0.02;
++/// the folded lid gets a little less light
++const LID_LIGHT: f32 = 0.92;
++
++/// From the glass's middle to its edges, in the model's units. This, BOUNDS and LOWER are measured from the model, the_model_fits
++/// compares them with it.
++pub const GLASS: [f32; 2] = [0.120, 0.0765];
++/// the glass's middle in the model
++const MIDDLE: f32 = 0.1505;
++/// how far the whole radar goes from the glass's middle: to a side, up, down
++pub const BOUNDS: [f32; 3] = [0.240, 0.270, 0.129];
++/// from the glass's middle up to the hinge
++pub const TO_HINGE: f32 = 0.135;
++
++struct Corner {
++    /// from the glass's middle, to the right and down
++    at: [f32; 2],
++    /// toward the viewer
++    height: f32,
++    /// place in the picture, in texels
++    texel: [f32; 2],
++    color: [f32; 3],
++}
++
++struct Part {
++    triangles: Vec<[Corner; 3]>,
++    picture: usize,
++    glass: bool,
++}
++
++struct Picture {
++    width: usize,
++    height: usize,
++    texels: Vec<[f32; 3]>,
++}
++
++pub struct Case {
++    parts: Vec<Part>,
++    pictures: Vec<Picture>,
++}
++
++/// little-endian values of a file, None beyond its end
++struct Reader<'a>(&'a [u8]);
++
++impl Reader<'_> {
++    fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
++        self.0.get(at..at.checked_add(N)?)?.try_into().ok()
++    }
++    fn byte(&self, at: usize) -> Option<u8> {
++        self.0.get(at).copied()
++    }
++    fn half(&self, at: usize) -> Option<u16> {
++        self.bytes(at).map(u16::from_le_bytes)
++    }
++    fn word(&self, at: usize) -> Option<usize> {
++        self.bytes(at).map(|bytes| u32::from_le_bytes(bytes) as usize)
++    }
++    fn float(&self, at: usize) -> Option<f32> {
++        self.bytes(at).map(f32::from_le_bytes)
++    }
++}
++
++impl Case {
++    /// None if the file isn't the model that is expected
++    pub fn parse(file: &[u8]) -> Option<Case> {
++        let data = Reader(file);
++        let table = |index: usize| data.word(4 + index * 4);
++        let (pictures_at, bones, groups, materials, geometry) = (table(0)?, table(2)?, table(3)?, table(4)?, table(6)?);
++        let (place_scale, texel_scale) = (data.float(0x30)?, data.float(0x38)?);
++
++        let mut pictures = Vec::new();
++        let mut at = pictures_at;
++        while data.bytes(at) == Some(*b"jIMG") {
++            pictures.push(Picture::parse(&data, at)?);
++            at += data.word(at + 4).filter(|&size| size > 0)?;
++        }
++
++        let mut parts = Vec::new();
++        for group in 0..data.word(groups)? {
++            let group = groups + data.word(groups + 4 + group * 4)?;
++            // a group has the name of the bone it hangs on
++            let bone = (data.half(group + 2)? as usize).checked_sub(1)?;
++            let glass = data.word(bones + 4 + bone * 48)? == GLASS_PART;
++            for draw in 0..data.word(group + 36)? {
++                let draw = group + 40 + draw * 68;
++                let material = materials + data.word(materials + 4 + data.half(draw + 8)? as usize * 4)?;
++                let picture = data.half(material + 28)? as usize;
++                let triangles = triangles(&data, geometry, draw, pictures.get(picture)?, (place_scale, texel_scale))?;
++                parts.push(Part { triangles, picture, glass });
++            }
++        }
++        parts.iter().any(|part| part.glass).then_some(Case { parts, pictures })
++    }
++
++    /// The radar with a hole where the glass is. middle is the glass's in the picture, unit is how many pixels one of the model's is
++    pub fn draw(&self, size: [usize; 2], middle: [f32; 2], unit: f32) -> ColorImage {
++        // so many samples in a pixel, each way, for smooth edges. A large picture looks as good with fewer
++        let fine = if size[0] > 900 { 2 } else { 3 };
++        let (width, height) = (size[0] * fine, size[1] * fine);
++        let scale = unit * fine as f32;
++        // color, how much it covers, and how near to the viewer it is
++        let mut samples = vec![([0.0f32; 3], 0.0f32, f32::NEG_INFINITY); width * height];
++        for part in &self.parts {
++            let picture = &self.pictures[part.picture];
++            for corners in &part.triangles {
++                let [a, b, c] = [0, 1, 2].map(|index: usize| [0, 1].map(|axis: usize| middle[axis] * fine as f32 + corners[index].at[axis] * scale));
++                let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
++                if area.abs() < 1e-6 {
++                    continue;
++                }
++                let range = |axis: usize, end: usize| {
++                    let (low, high) = (a[axis].min(b[axis]).min(c[axis]), a[axis].max(b[axis]).max(c[axis]));
++                    (low.max(0.0) as usize).min(end)..((high + 1.0).max(0.0) as usize).min(end)
++                };
++                for y in range(1, height) {
++                    for x in range(0, width) {
++                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
++                        let of_a = ((b[0] - px) * (c[1] - py) - (c[0] - px) * (b[1] - py)) / area;
++                        let of_b = ((c[0] - px) * (a[1] - py) - (a[0] - px) * (c[1] - py)) / area;
++                        let share = [of_a, of_b, 1.0 - of_a - of_b];
++                        if share.iter().any(|&share| share < 0.0) {
++                            continue;
++                        }
++                        let mix = |values: [f32; 3]| share[0] * values[0] + share[1] * values[1] + share[2] * values[2];
++                        let near = mix([0, 1, 2].map(|index: usize| corners[index].height));
++                        let sample = &mut samples[y * width + x];
++                        if near < sample.2 {
++                            continue;
++                        }
++                        *sample = if part.glass {
++                            ([0.0; 3], 0.0, near)
++                        } else {
++                            let [across, down] = [0, 1].map(|axis: usize| mix([0, 1, 2].map(|index: usize| corners[index].texel[axis])));
++                            let texel = picture.at(across, down);
++                            let color = [0, 1, 2].map(|part: usize| texel[part] * mix([0, 1, 2].map(|index: usize| corners[index].color[part])));
++                            (color, 1.0, near)
++                        };
++                    }
++                }
++            }
++        }
++        let pixels = (0..size[0] * size[1]).map(|index| {
++            let (left, top) = (index % size[0] * fine, index / size[0] * fine);
++            let mut sum = [0.0; 4];
++            for inner in 0..fine * fine {
++                let (color, cover, _) = samples[(top + inner / fine) * width + left + inner % fine];
++                for (sum, value) in sum.iter_mut().zip([color[0], color[1], color[2], cover]) {
++                    *sum += value;
++                }
++            }
++            // where only some samples are covered the colors are less too, which is how egui wants them
++            let [red, green, blue, cover] = sum.map(|sum| (sum / (fine * fine) as f32 * 255.0).round().clamp(0.0, 255.0) as u8);
++            Color32::from_rgba_premultiplied(red, green, blue, cover)
++        });
++        ColorImage::new(size, pixels.collect())
++    }
++}
++
++/// the triangles of a draw of the model, with the lid folded and as the viewer sees them
++fn triangles(data: &Reader, geometry: usize, draw: usize, picture: &Picture, (place_scale, texel_scale): (f32, f32)) -> Option<Vec<[Corner; 3]>> {
++    let (first, count) = (data.word(draw)?, data.word(draw + 4)?);
++    let stream = geometry + data.word(geometry + 4)? + data.half(draw + 10)? as usize * 24;
++    let vertices = geometry + data.word(stream)?;
++    // where in a vertex its values are, by their kind: 1 its place, 5 weights, 6 bones, 7 color, 8 place in the picture
++    let mut within = [None; 9];
++    let mut stride = 0;
++    for attribute in 0..data.word(stream + 8)? {
++        let attribute = geometry + data.word(stream + 12)? + attribute * 8;
++        let kind = data.word(attribute + 4)?;
++        stride = kind >> 24;
++        if let Some(within) = within.get_mut(kind & 255) {
++            *within = Some(data.word(attribute)?);
++        }
++    }
++    let list = geometry + data.word(geometry + 12)? + data.word(stream + 16)? * 16;
++    let (indices, wide) = (list + data.word(list)?, data.word(list + 12)? != 0);
++
++    let corner = |index: usize| -> Option<Corner> {
++        let vertex = match wide {
++            true => data.half(indices + (first + index) * 2)? as usize,
++            false => data.byte(indices + first + index)? as usize,
++        };
++        let vertex = vertices + vertex * stride;
++        // each corner of this model hangs on one bone only. Without weights all of the draw hangs on the first in its list
++        let bone = |slot: usize| data.half(draw + 12 + slot * 2);
++        let bone = match (within[5], within[6]) {
++            (Some(weights), Some(bones)) => {
++                let slot = (0..4).max_by_key(|slot| data.byte(vertex + weights + slot))?;
++                bone(data.byte(vertex + bones + slot)? as usize)?
++            }
++            _ => (0..16).filter_map(bone).find(|&bone| bone != 0)?,
++        };
++        let place = |axis: usize| data.float(vertex + within[1]? + axis * 4).map(|value| value * place_scale);
++        let (x, mut y, mut z) = (place(0)?, place(1)?, place(2)?);
++        let mut light = 1.0;
++        if bone == LID_BONE {
++            let (sine, cosine) = FOLDED.to_radians().sin_cos();
++            let (up, down) = (y - HINGE[0], z - HINGE[1]);
++            (y, z) = (HINGE[0] + up * cosine - down * sine, HINGE[1] + up * sine + down * cosine);
++            light = LID_LIGHT;
++        }
++        let nearer = VIEWER / (VIEWER - (y - GLASS_HEIGHT));
++        let texel = |axis: usize| data.half(vertex + within[8]? + axis * 2).map(|value| value as i16 as f32 * texel_scale);
++        let color = |part: usize| match within[7] {
++            Some(color) => data.byte(vertex + color + part).map(|value| value as f32 / 255.0 * light),
++            None => Some(light),
++        };
++        Some(Corner {
++            at: [x * nearer, z * nearer - MIDDLE],
++            height: y,
++            texel: [texel(0)? * picture.width as f32, (1.0 - texel(1)?) * picture.height as f32],
++            color: [color(0)?, color(1)?, color(2)?],
++        })
++    };
++    (0..count / 3).map(|index| Some([corner(index * 3)?, corner(index * 3 + 1)?, corner(index * 3 + 2)?])).collect()
++}
++
++impl Picture {
++    fn parse(data: &Reader, at: usize) -> Option<Picture> {
++        let (width, height) = (data.half(at + 8)? as usize, data.half(at + 10)? as usize);
++        // the game's own numbers for the console's formats. This model has only the first
++        let format = match data.byte(at + 12)? {
++            8 => TextureFormat::Etc1,
++            11 => TextureFormat::Etc1A4,
++            _ => return None,
++        };
++        let bytes = data.0.get(at + 128..)?;
++        let texel = |index: usize| {
++            let [red, green, blue, _] = sample_texel(bytes, format, width as u32, (index % width) as u32, (index / width) as u32);
++            [red, green, blue].map(|value| value as f32 / 255.0)
++        };
++        // the console has none larger
++        let whole = bytes.len() * 8 >= width * height * format.bits_per_pixel() as usize;
++        (whole && (1..=1024).contains(&width) && (1..=1024).contains(&height)).then(|| Picture { width, height, texels: (0..width * height).map(texel).collect() })
++    }
++
++    /// the color at a place, smooth between the texels, the picture repeated beyond its edges
++    fn at(&self, x: f32, y: f32) -> [f32; 3] {
++        let (x, y) = (x - 0.5, y - 0.5);
++        let (left, top) = (x.floor(), y.floor());
++        let (right_share, lower_share) = (x - left, y - top);
++        let texel = |right: i32, down: i32| {
++            let x = (left as i32 + right).rem_euclid(self.width as i32) as usize;
++            let y = (top as i32 + down).rem_euclid(self.height as i32) as usize;
++            self.texels[y * self.width + x]
++        };
++        let (a, b, c, d) = (texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1));
++        [0, 1, 2].map(|part| {
++            let upper = a[part] * (1.0 - right_share) + b[part] * right_share;
++            let lower = c[part] * (1.0 - right_share) + d[part] * right_share;
++            upper * (1.0 - lower_share) + lower * lower_share
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_wrong_file_is_no_case() {
++        assert!(Case::parse(&[]).is_none());
++        assert!(Case::parse(&[0xFF; 4096]).is_none());
++        assert!(Case::parse(&[0; 4096]).is_none());
++    }
++
++    /// With the game's file (ZAKURO_RADAR_MODEL=<jik.jmdl>), which can't be here: nothing is cut off, the hole is where the map goes,
++    /// and the lid takes a third. ZAKURO_RADAR_PICTURE=<file> gets the picture's bytes, 520 x 440 with 4 a pixel
++    #[test]
++    #[ignore = "needs the game's model"]
++    fn the_model_fits() {
++        let file = std::fs::read(std::env::var_os("ZAKURO_RADAR_MODEL").unwrap()).unwrap();
++        let case = Case::parse(&file).unwrap();
++        // a file that ends too early is refused, wherever it ends
++        assert!((0..file.len()).step_by(997).all(|end| Case::parse(&file[..end]).is_none()));
++        let (unit, size, middle) = (1000.0, [520, 440], [260.0, 290.0]);
++        let picture = case.draw(size, middle, unit);
++        if let Some(file) = std::env::var_os("ZAKURO_RADAR_PICTURE") {
++            std::fs::write(file, picture.pixels.iter().flat_map(|pixel| pixel.to_array()).collect::<Vec<u8>>()).unwrap();
++        }
++        let cover = |x: f32, y: f32| picture.pixels[(middle[1] + y * unit) as usize * size[0] + (middle[0] + x * unit) as usize].a();
++        for step in 0..=20 {
++            let along = step as f32 / 10.0 - 1.0;
++            // its corners are round
++            let [x, y] = [GLASS[0] * 0.97, GLASS[1] * 0.96];
++            for (x, y) in [(x * along * 0.8, y), (x * along * 0.8, -y), (x, y * along * 0.7), (-x, y * along * 0.7)] {
++                assert_eq!(cover(x, y), 0, "the hole at {x} {y}");
++            }
++            let [x, y] = GLASS.map(|half| half + 0.004);
++            for (x, y) in [(x * along, y), (x * along, -y), (x, y * along), (-x, y * along)] {
++                assert_eq!(cover(x, y), 255, "the frame at {x} {y}");
++            }
++        }
++        let rows: Vec<usize> = (0..size[1]).filter(|row| (0..size[0]).any(|x| picture.pixels[row * size[0] + x].a() > 127)).collect();
++        let (top, bottom) = (rows[0] as f32 - middle[1], rows[rows.len() - 1] as f32 - middle[1]);
++        assert!(-top <= BOUNDS[1] * unit && bottom <= BOUNDS[2] * unit, "{top} {bottom}");
++        let lid = (-TO_HINGE * unit - top) / (bottom - top);
++        assert!((lid - 1.0 / 3.0).abs() < 0.02, "the lid's share is {lid}");
++        let side = (BOUNDS[0] * unit) as usize + 1;
++        assert!((0..size[1]).all(|row| [260 - side, 260 + side].iter().all(|x| picture.pixels[row * size[0] + x].a() == 0)));
++    }
++}

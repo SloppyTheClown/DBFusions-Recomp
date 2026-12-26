@@ -1,0 +1,539 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 14:46:30 -0500
+Subject: [PATCH] Map in a radar in the corner of the top screen
+
+---
+ crates/zakuro-gpu/src/backend/gl.rs     |  19 +++-
+ crates/zakuro-gpu/src/backend/mod.rs    |  12 ++
+ crates/zakuro-gpu/src/backend/vulkan.rs |  22 +++-
+ crates/zakuro-gpu/src/lib.rs            |   2 +-
+ crates/zakuro/src/colour_panel.rs       |   7 +-
+ crates/zakuro/src/lib.rs                |  62 ++++++++++-
+ crates/zakuro/src/present.rs            |   8 ++
+ crates/zakuro/src/radar.rs              | 140 ++++++++++++++++++++++++
+ 8 files changed, 262 insertions(+), 10 deletions(-)
+ create mode 100644 crates/zakuro/src/radar.rs
+
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index 4aecaa7..e118b2a 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -4,7 +4,7 @@ use std::collections::HashMap;
+ 
+ use glow::HasContext;
+ 
+-use super::{place, Overlay, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{Inset, place, Overlay, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ 
+ const VERTEX_SHADER: &str = r#"#version 330 core
+ // a single oversized triangle covers the viewport with no vertex buffer.
+@@ -142,6 +142,7 @@ pub struct GlPresenter {
+     arrangement: ScreenLayout,
+     /// pixels at the window's top that the screens leave free
+     top_bar: u32,
++    inset: Option<Inset>,
+     orientation: ScreenOrientation,
+     top_width: f32,
+     filter: ScreenFilter,
+@@ -230,6 +231,7 @@ impl GlPresenter {
+             window,
+             arrangement: ScreenLayout::default(),
+             top_bar: 0,
++            inset: None,
+             orientation: ScreenOrientation::default(),
+             top_width: super::TOP_WIDTH,
+             filter: ScreenFilter::default(),
+@@ -372,6 +374,17 @@ impl Presenter for GlPresenter {
+                 _ => {}
+             }
+         }
++        if let Some(inset) = self.inset.as_ref().filter(|_| !bottom.is_empty()) {
++            unsafe { gl.enable(glow::SCISSOR_TEST) };
++            for clip in &inset.clips {
++                // whole pixels, so that one ends where the next starts
++                let (left, right) = (clip.x.round() as i32, (clip.x + clip.width).round() as i32);
++                let (above, below) = (clip.y.round() as i32, (clip.y + clip.height).round() as i32);
++                unsafe { gl.scissor(left, self.window.1 as i32 - below, (right - left).max(0), (below - above).max(0)) };
++                self.draw_screen(1, inset.picture);
++            }
++            unsafe { gl.disable(glow::SCISSOR_TEST) };
++        }
+ 
+         unsafe {
+             self.gl.bind_vertex_array(None);
+@@ -392,6 +405,10 @@ impl Presenter for GlPresenter {
+         self.orientation = orientation;
+     }
+ 
++    fn set_inset(&mut self, inset: Option<Inset>) {
++        self.inset = inset;
++    }
++
+     fn set_top_bar(&mut self, pixels: u32) {
+         self.top_bar = pixels;
+     }
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index b1f51b6..dcceebe 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -277,6 +277,15 @@ pub enum StereoMode {
+     Interlaced,
+ }
+ 
++/// the bottom screen once more, over the others, seen through some rectangles only
++#[derive(Debug, Clone, PartialEq)]
++pub struct Inset {
++    /// where all of it would be
++    pub picture: Viewport,
++    /// what of that shows
++    pub clips: Vec<Viewport>,
++}
++
+ /// the 3D a presenter shows
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+ pub struct Stereo {
+@@ -375,6 +384,9 @@ pub trait Presenter {
+     /// how many pixels the screens leave free at the window's top, for a bar in the overlay, from the next frame on
+     fn set_top_bar(&mut self, pixels: u32);
+ 
++    /// shows the bottom screen over the others too, from the next frame on
++    fn set_inset(&mut self, inset: Option<Inset>);
++
+     /// sets the orientation of both screens
+     fn set_orientation(&mut self, orientation: ScreenOrientation);
+ 
+diff --git a/crates/zakuro-gpu/src/backend/vulkan.rs b/crates/zakuro-gpu/src/backend/vulkan.rs
+index 643ee88..415d422 100644
+--- a/crates/zakuro-gpu/src/backend/vulkan.rs
++++ b/crates/zakuro-gpu/src/backend/vulkan.rs
+@@ -8,7 +8,7 @@ use ash::vk;
+ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+ 
+ use super::vulkan_overlay::OverlayPainter;
+-use super::{place, GpuScreen, Overlay, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++use super::{Inset, place, GpuScreen, Overlay, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ use crate::raster::hardware::{can_render, render_device};
+ use crate::SharedDevice;
+ 
+@@ -125,6 +125,7 @@ pub struct VulkanPresenter {
+     arrangement: ScreenLayout,
+     /// pixels at the window's top that the screens leave free
+     top_bar: u32,
++    inset: Option<Inset>,
+     orientation: ScreenOrientation,
+     top_width: f32,
+     filter: ScreenFilter,
+@@ -405,6 +406,7 @@ impl VulkanPresenter {
+             window: size,
+             arrangement: ScreenLayout::default(),
+             top_bar: 0,
++            inset: None,
+             orientation: ScreenOrientation::default(),
+             top_width: super::TOP_WIDTH,
+             filter: ScreenFilter::default(),
+@@ -767,7 +769,8 @@ impl VulkanPresenter {
+                 }
+             };
+             let places = place(self.extent.width, self.extent.height, self.top_bar, self.arrangement, self.orientation, self.top_width, self.integer, self.stereo, right);
+-            for (viewport, shown) in places {
++            let inset = self.inset.iter().flat_map(|inset| inset.clips.iter().map(|clip| (inset.picture, Shown::Bottom, Some(*clip))));
++            for (viewport, shown, clip) in places.into_iter().map(|(viewport, shown)| (viewport, shown, None)).chain(inset) {
+                 let index = match shown {
+                     Shown::Top | Shown::Both => 0,
+                     Shown::Bottom => 1,
+@@ -789,6 +792,17 @@ impl VulkanPresenter {
+                     (self.pipeline, self.pipeline_layout, descriptor)
+                 };
+                 set_viewport(device, command_buffer, viewport, self.extent);
++                if let Some(clip) = clip {
++                    // whole pixels, so that one ends where the next starts
++                    let within = |at: f32, most: u32| (at.round().max(0.0) as u32).min(most);
++                    let (left, right) = (within(clip.x, self.extent.width), within(clip.x + clip.width, self.extent.width));
++                    let (above, below) = (within(clip.y, self.extent.height), within(clip.y + clip.height, self.extent.height));
++                    let clip = vk::Rect2D {
++                        offset: vk::Offset2D { x: left as i32, y: above as i32 },
++                        extent: vk::Extent2D { width: right - left, height: below - above },
++                    };
++                    device.cmd_set_scissor(command_buffer, 0, &[clip]);
++                }
+                 device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                 device.cmd_bind_descriptor_sets(command_buffer, vk::PipelineBindPoint::GRAPHICS, layout, 0, &[set], &[]);
+                 device.cmd_push_constants(command_buffer, layout, vk::ShaderStageFlags::VERTEX, VERT_CONSTANTS_OFFSET, &self.orientation.clockwise_angle().to_le_bytes());
+@@ -953,6 +967,10 @@ impl Presenter for VulkanPresenter {
+         self.orientation = orientation;
+     }
+ 
++    fn set_inset(&mut self, inset: Option<Inset>) {
++        self.inset = inset;
++    }
++
+     fn set_top_bar(&mut self, pixels: u32) {
+         self.top_bar = pixels;
+     }
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 0aea102..4159dea 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -24,7 +24,7 @@ pub mod texture;
+ use format::ColorFormat;
+ pub use interpolation::Matches;
+ use registers::*;
+-pub use backend::{layout, layout_under, place, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
++pub use backend::{layout, layout_under, place, GpuScreen, Inset, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+ pub use renderer::{DrawCall, Renderer, RendererKind, SoftwareRenderer};
+ #[cfg(feature = "vulkan")]
+ pub use device::SharedDevice;
+diff --git a/crates/zakuro/src/colour_panel.rs b/crates/zakuro/src/colour_panel.rs
+index 47ae617..5abbb7f 100644
+--- a/crates/zakuro/src/colour_panel.rs
++++ b/crates/zakuro/src/colour_panel.rs
+@@ -667,8 +667,8 @@ impl ColourPicker {
+         PadState::empty()
+     }
+ 
+-    /// the page over the bottom screen at (x, y, width, height), in points
+-    pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32)) {
++    /// the page over the bottom screen at (x, y, width, height), in points, w/ the button's corner somewhere else if that is given
++    pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32), button_at: Option<(f32, f32)>) {
+         let Some(panel) = self.panel.clone() else { return };
+         let (x, y, width, height) = at;
+         let scale = (width / SCREEN.x).min(height / SCREEN.y);
+@@ -676,6 +676,7 @@ impl ColourPicker {
+         let to_screen = |rect: Rect| Rect::from_min_max(origin + rect.min.to_vec2() * scale, origin + rect.max.to_vec2() * scale);
+         let point = |at: Pos2| origin + at.to_vec2() * scale;
+         let button = to_screen(BUTTON);
++        let button = button_at.map_or(button, |(x, y)| Rect::from_min_size(Pos2::new(x, y), button.size()));
+         let font = |size: f32| FontId::proportional(size * scale);
+         let mut button_clicked = false;
+         egui::Area::new(egui::Id::new("colour button")).fixed_pos(button.min).constrain(false).show(ctx, |ui| {
+@@ -1265,7 +1266,7 @@ mod tests {
+         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+         let frame = |picker: &mut ColourPicker, events: Vec<egui::Event>| {
+             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+-            ctx.run_ui(input, |ui| picker.ui(ui.ctx(), (0.0, 0.0, 640.0, 480.0))).drop_without_applying_deltas();
++            ctx.run_ui(input, |ui| picker.ui(ui.ctx(), (0.0, 0.0, 640.0, 480.0), None)).drop_without_applying_deltas();
+         };
+         // a frame each: over it, down, up
+         let click = |picker: &mut ColourPicker, at: Pos2| {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index efeef41..894635e 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -19,6 +19,7 @@ pub mod mod_loader;
+ mod mod_window;
+ mod present;
+ mod pro_controller;
++mod radar;
+ #[allow(dead_code)]
+ mod recompile;
+ pub mod release;
+@@ -90,6 +91,16 @@ pub trait GameOverlay {
+         false
+     }
+ 
++    /// called after touches_top: does the bottom screen show a map now that belongs in the top one's corner
++    fn shows_map(&mut self) -> bool {
++        false
++    }
++
++    /// the same for a message on the bottom screen that the player has to see while the top one has nothing
++    fn shows_message(&mut self) -> bool {
++        false
++    }
++
+     /// called after frame: the search box to show while the game has something open to search in
+     fn search(&mut self) -> Option<SearchBox> {
+         None
+@@ -210,6 +221,9 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         cutscene: None,
+         hurrying: false,
+         touches_top: false,
++        shows_map: false,
++        shows_message: false,
++        map_is_large: false,
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+@@ -577,6 +591,10 @@ struct App {
+     hurrying: bool,
+     /// the top screen alone is shown and takes the touches
+     touches_top: bool,
++    /// the overlay wants the bottom screen's map on the top one: in the corner, or over all of it after a click
++    shows_map: bool,
++    shows_message: bool,
++    map_is_large: bool,
+     /// the buttons held when ask_to_skip last looked
+     held_before: PadState,
+     /// buttons still held from answering its question, kept from the game till they're let go
+@@ -759,6 +777,9 @@ impl ApplicationHandler for App {
+             WindowEvent::MouseInput { state, button, .. } => {
+                 if button == MouseButton::Left {
+                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
++                    if self.mouse_down && self.map_place().is_some_and(|top| self.map_is_large || radar::Radar::new(top).has(self.cursor)) {
++                        self.map_is_large = !self.map_is_large;
++                    }
+                     self.touch();
+                 }
+                 if button == MouseButton::Right {
+@@ -1281,6 +1302,19 @@ impl App {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+     }
+ 
++    /// the top screen's picture while the map is on it
++    fn map_place(&self) -> Option<Viewport> {
++        self.inset_place().filter(|_| self.shows_map)
++    }
++
++    /// the top screen's picture if something of the bottom one can go on it. Not on a turned or halved picture
++    fn inset_place(&self) -> Option<Viewport> {
++        let upright = matches!(self.orientation, Orientation::North);
++        let halved = matches!(self.active.stereo, settings::Stereo3d::SideBySide | settings::Stereo3d::HalfSideBySide);
++        let size = self.window.as_ref().filter(|_| upright && !halved)?.inner_size();
++        self.places(size).0
++    }
++
+     /// touches the bottom screen while the button is down over it
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+@@ -1784,6 +1818,8 @@ impl App {
+             self.cutscene = None;
+             self.hurrying = false;
+             self.touches_top = false;
++            self.shows_map = false;
++            self.shows_message = false;
+             return;
+         }
+         if self.menus.over_game() {
+@@ -1968,6 +2004,9 @@ impl App {
+             self.cutscene = overlay.cutscene(pressed).filter(|_| game.replay.is_none());
+             self.hurrying = overlay.hurries();
+             self.touches_top = overlay.touches_top(self.layout == settings::Screens::TopOnly);
++            self.shows_map = overlay.shows_map() && game.replay.is_none();
++            self.map_is_large &= self.shows_map;
++            self.shows_message = overlay.shows_message() && game.replay.is_none();
+             self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+                 overlay.set_search(&text);
+@@ -2194,7 +2233,8 @@ impl App {
+             .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+             .map(ago);
+         let program_id = self.program_id();
+-        let bottom = self.window.as_ref().and_then(|window| self.places(window.inner_size()).1);
++        let (top, bottom) = self.window.as_ref().map_or((None, None), |window| self.places(window.inner_size()));
++        let radar = self.map_place().filter(|_| !self.map_is_large).map(radar::Radar::new);
+         let called = self.bar_called();
+         let bar = self.game.is_some() && menus::bar_shows(&self.settings, self.is_full_screen(), self.menus.menu_open, called);
+         let bar_pixels = if bar { self.top_bar_pixels() } else { 0 };
+@@ -2227,7 +2267,17 @@ impl App {
+         let bar_comes = if self.settings.show_top_bar && self.settings.auto_hide_top_bar { TOP_BAR as f32 } else { 0.0 };
+         let search_at = (search_at.0 / points, (search_at.1 / points).max(bar_comes), search_at.2 / points);
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+-        let colours_at = bottom.map_or((0.0, 0.0, size.width as f32, size.height as f32), |screen| (screen.x, screen.y, screen.width, screen.height));
++        // w/ the top screen alone it goes left of the character, under the title: these are the top screen's columns and lines
++        // The button goes under "Rotate Chara." on the right, its own place would be over the race's name.
++        let colour_button_at = top.filter(|_| bottom.is_none()).map(|top| {
++            let line = top.height / 240.0;
++            ((top.x + top.width - 154.0 * line) / points, (top.y + 20.0 * line) / points)
++        });
++        let colours_at = bottom.map(|screen| (screen.x, screen.y, screen.width, screen.height)).or_else(|| {
++            let (top, line) = top.map(|top| (top, top.height / 240.0))?;
++            Some((top.x + 4.0 * line, top.y + 36.0 * line, top.width * 0.56, 200.0 * line))
++        });
++        let colours_at = colours_at.unwrap_or((0.0, 0.0, size.width as f32, size.height as f32));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
+         let own = program_id.is_some_and(|id| settings.has_own(id));
+@@ -2241,11 +2291,14 @@ impl App {
+                         actions.extend(menus.top_bar(ui.ctx(), fps, fast, stopped, single));
+                     }
+                     actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, paused, updater, saved.as_deref()));
++                    if let Some(radar) = &radar {
++                        radar.paint(ui.ctx(), points);
++                    }
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+                     menus.search_box(ui.ctx(), search_at);
+-                    menus.colours.ui(ui.ctx(), colours_at);
++                    menus.colours.ui(ui.ctx(), colours_at, colour_button_at);
+                 }
+                 None => actions.extend(setup.ui(ui)),
+             }
+@@ -2286,8 +2339,11 @@ impl App {
+         };
+         let right = right.unwrap_or_else(|| blank(Screen::Top));
+         let room_for_bar = self.room_for_bar();
++        let inset = self.map_place().map(|top| if self.map_is_large { radar::whole(top) } else { radar::Radar::new(top).inset() });
++        let inset = inset.or_else(|| self.inset_place().filter(|_| self.shows_message).map(radar::message));
+         let Some(backend) = &mut self.backend else { return };
+         backend.set_top_bar(room_for_bar);
++        backend.set_inset(inset);
+         let (((top, top_width, top_height), top_gpu), ((bottom, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);
+         let ((right, right_width, right_height), right_gpu) = right;
+         let result = backend.present(
+diff --git a/crates/zakuro/src/present.rs b/crates/zakuro/src/present.rs
+index d4f9ce8..18938ba 100644
+--- a/crates/zakuro/src/present.rs
++++ b/crates/zakuro/src/present.rs
+@@ -184,6 +184,14 @@ impl Backend {
+         }
+     }
+ 
++    pub fn set_inset(&mut self, inset: Option<zakuro_gpu::Inset>) {
++        match self {
++            Backend::OpenGl { presenter, .. } => presenter.set_inset(inset),
++            Backend::Vulkan(presenter) => presenter.set_inset(inset),
++            Backend::None => {}
++        }
++    }
++
+     pub fn set_top_bar(&mut self, pixels: u32) {
+         match self {
+             Backend::OpenGl { presenter, .. } => presenter.set_top_bar(pixels),
+diff --git a/crates/zakuro/src/radar.rs b/crates/zakuro/src/radar.rs
+new file mode 100644
+index 0000000..defbb30
+--- /dev/null
++++ b/crates/zakuro/src/radar.rs
+@@ -0,0 +1,140 @@
++//! With the top screen alone shown: the bottom screen's map in its corner, inside a dragon radar, or over all of it after a click.
++//! The presenter draws the map itself (zakuro_gpu::Inset), the radar around it is drawn here, over that.
++use egui::{Color32, Pos2, Stroke, Vec2};
++use zakuro_common::Screen;
++use zakuro_gpu::{Inset, Viewport};
++
++// in lines of the top screen, which has 240 whatever the window's size
++/// the radar's middle, from the picture's right edge and its top
++const FROM_RIGHT: f32 = 49.0;
++const FROM_TOP: f32 = 56.0;
++/// how far the map goes from there, and the case around it
++const MAP: f32 = 34.0;
++const CASE: f32 = 42.0;
++/// how much of the bottom screen's 240 lines the round map is high: the player is in the middle, the texts at the lower edge stay outside
++const MAP_LINES: f32 = 168.0;
++/// The round map is drawn in this many strips. Their corners stick out by up to a strip's height, which is far less than the case is wide.
++const STRIPS: usize = 34;
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub struct Radar {
++    x: f32,
++    y: f32,
++    /// pixels a line of the top screen
++    line: f32,
++}
++
++impl Radar {
++    /// the radar in the corner of the top screen's picture
++    pub fn new(top: Viewport) -> Radar {
++        let line = top.height / Screen::Top.height() as f32;
++        Radar { x: top.x + top.width - FROM_RIGHT * line, y: top.y + FROM_TOP * line, line }
++    }
++
++    pub fn has(&self, (x, y): (f32, f32)) -> bool {
++        (x - self.x).hypot(y - self.y) <= CASE * self.line
++    }
++
++    /// the map in it
++    pub fn inset(&self) -> Inset {
++        let radius = MAP * self.line;
++        let height = 2.0 * radius * Screen::Bottom.height() as f32 / MAP_LINES;
++        let width = height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
++        let strip = 2.0 * radius / STRIPS as f32;
++        let clips = (0..STRIPS).map(|index| {
++            let (above, below) = (index as f32 * strip - radius, (index + 1) as f32 * strip - radius);
++            // where the circle is widest in the strip
++            let nearest = if above < 0.0 && below > 0.0 { 0.0 } else { above.abs().min(below.abs()) };
++            let half = (radius * radius - nearest * nearest).max(0.0).sqrt();
++            Viewport { x: self.x - half, y: self.y + above, width: 2.0 * half, height: strip }
++        });
++        Inset { picture: Viewport { x: self.x - width / 2.0, y: self.y - height / 2.0, width, height }, clips: clips.collect() }
++    }
++
++    /// the case, the glass with its lines, and the button on top. points is how many pixels a point has
++    pub fn paint(&self, ctx: &egui::Context, points: f32) {
++        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("dragon radar")));
++        let line = self.line / points;
++        let middle = Pos2::new(self.x / points, self.y / points);
++        let (dark, white, shade) = (Color32::from_rgb(52, 56, 62), Color32::from_rgb(238, 240, 242), Color32::from_rgb(176, 182, 190));
++        // the button, half of it behind the case
++        let button = egui::Rect::from_center_size(middle - Vec2::new(0.0, (CASE + 2.0) * line), Vec2::new(15.0, 9.0) * line);
++        painter.rect_filled(button.expand(line), 2.5 * line, dark);
++        painter.rect_filled(button, 2.0 * line, shade);
++        painter.rect_filled(egui::Rect::from_min_size(button.min, Vec2::new(button.width(), 2.5 * line)), 2.0 * line, white);
++        // the lines on the glass
++        let grid = Stroke::new(0.5 * line, Color32::from_rgba_unmultiplied(190, 255, 170, 70));
++        for step in -2..=2 {
++            let away = step as f32 * MAP / 3.0;
++            let half = (MAP * MAP - away * away).sqrt() * line;
++            let away = away * line;
++            painter.line_segment([middle + Vec2::new(away, -half), middle + Vec2::new(away, half)], grid);
++            painter.line_segment([middle + Vec2::new(-half, away), middle + Vec2::new(half, away)], grid);
++        }
++        // the case: rings from the glass out
++        let ring = |from: f32, to: f32, colour: Color32| painter.circle_stroke(middle, (from + to) / 2.0 * line, Stroke::new((to - from) * line, colour));
++        ring(MAP - 0.5, MAP + 1.2, dark);
++        ring(MAP + 1.0, MAP + 3.2, shade);
++        ring(MAP + 3.0, CASE - 1.0, white);
++        ring(CASE - 1.2, CASE, dark);
++    }
++}
++
++/// the first of the bottom screen's lines that the large map shows: from about line 208 on there are "Help" and a hint for its own touches
++const FIRST_LINE: f32 = 12.0;
++
++/// the map over the whole top screen: as wide as that, what is then too high is cut off, mostly below
++pub fn whole(top: Viewport) -> Inset {
++    let height = top.width * Screen::Bottom.height() as f32 / Screen::Bottom.width() as f32;
++    // a wide top screen would cut off too much, there the map is stretched
++    let height = height.min(top.height * 1.25);
++    Inset { picture: Viewport { y: top.y - height * FIRST_LINE / Screen::Bottom.height() as f32, height, ..top }, clips: vec![top] }
++}
++
++/// all of the bottom screen in the middle of the top one, in its own size: for a message while the top screen has nothing
++pub fn message(top: Viewport) -> Inset {
++    let width = top.height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
++    let picture = Viewport { x: top.x + (top.width - width) / 2.0, width, ..top };
++    Inset { picture, clips: vec![picture] }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const TOP: Viewport = Viewport { x: 100.0, y: 20.0, width: 800.0, height: 480.0 };
++
++    #[test]
++    fn the_radar_is_inside_the_corner() {
++        let radar = Radar::new(TOP);
++        assert!(radar.x + CASE * 2.0 < TOP.x + TOP.width && radar.y - (CASE + 8.0) * 2.0 > TOP.y);
++        assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 80.0, radar.y)));
++        assert!(!radar.has((radar.x + 80.0, radar.y + 80.0)));
++    }
++
++    /// strips that leave no gap, inside the map's picture, and never beyond the case
++    #[test]
++    fn the_strips_make_a_circle() {
++        let radar = Radar::new(TOP);
++        let Inset { picture, clips } = radar.inset();
++        assert_eq!(clips.len(), STRIPS);
++        for pair in clips.windows(2) {
++            assert!((pair[0].y + pair[0].height - pair[1].y).abs() < 0.01);
++        }
++        for clip in &clips {
++            assert!(clip.x >= picture.x && clip.x + clip.width <= picture.x + picture.width);
++            for y in [clip.y, clip.y + clip.height] {
++                assert!((clip.x - radar.x).hypot(y - radar.y) < (CASE - 2.0) * radar.line);
++            }
++        }
++    }
++
++    #[test]
++    fn the_whole_map_fills_the_screen() {
++        let Inset { picture, clips } = whole(TOP);
++        assert_eq!(clips, [TOP]);
++        assert!((picture.x, picture.width) == (TOP.x, TOP.width) && picture.y < TOP.y && picture.height > TOP.height);
++        let line = picture.height / 240.0;
++        assert!((TOP.y + TOP.height - picture.y) / line < 208.0, "Help shows");
++    }
++}

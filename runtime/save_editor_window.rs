@@ -1,4 +1,4 @@
-//! what the Save Editor window (editor_window.rs) shows: the DBF Save Editor 1.5's features (the created character, the free
+//! what the Save Editor window (side_window.rs) shows: the DBF Save Editor 1.5's features (the created character, the free
 //! fusion, the characters, energies and dragon balls) over the running game's save, for testing. Opens next to Cheats. fix_zakuro.py puts this file into the port's copy
 //! of Zakuro as a child of menus.rs. The save is read and written by cheats/lua/save_editor.lua, which scripts.rs serves
 //! (EditorRequest / EditorAnswer); the window keeps the changes as a draft and sends them with Apply.
@@ -10,15 +10,16 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{Align, Color32, ComboBox, DragValue, Layout, RichText, Ui};
 use zakuro_core::cheats::scripts::{Edit, EditValue, EditorRequest, FusionView, HeroView, LookView, Scripts, Snapshot};
-use zakuro_core::mods::packages::character_editor::{GameData, Named, BODY_CLASSES, COLOURS, GENDERS, MOST_SIZE, RACES, RANKS, TYPES};
+use zakuro_core::mods::packages::character_editor::{GameData, Named, BODY_CLASSES, COLOURS, GENDERS, MOST_SIZE, POSE_NAMES, RACES, RANKS, TYPES};
+use zakuro_core::mods::packages::names_of_mods;
 
 /// the DBF Save Editor's Experience.Level.txt: row n = the experience that level n + 1 needs (row 0 = 0)
 const LEVELS: &str = include_str!("save_editor_levels.txt");
 /// level 100 isn't in the table: the experience the cheats give for it (library.lua LEVEL.HIGHEST)
 const LEVEL_100_EXPERIENCE: u32 = 0x02FF_FFFF;
 const HIGHEST_LEVEL: u32 = 100;
-/// a name in the save has 15 characters (save_editor.lua NAME_UNITS)
-const NAME_LENGTH: usize = 15;
+/// a name in the save has 7 characters (save_editor.lua NAME_UNITS)
+const NAME_LENGTH: usize = 7;
 /// a move that isn't there, in a character's list of moves
 const NO_MOVE: u32 = 0xFFFF;
 /// a body class is one byte
@@ -257,6 +258,7 @@ fn created_changes(texts: &mut Vec<Edit>, edits: &mut Vec<Edit>, record: usize, 
         ("size", was.size, now.size),
         ("pose", was.pose, now.pose),
         ("second_pose", was.second_pose, now.second_pose),
+        ("victory_pose", was.victory_pose, now.victory_pose),
         ("type", was.type_, now.type_),
     ] {
         if old != new {
@@ -295,6 +297,10 @@ fn fusion_changes(texts: &mut Vec<Edit>, edits: &mut Vec<Edit>, record: usize, w
 /// the changes between what was read and the draft, as save_editor.lua's fields; the texts (names) come first
 fn changes(base: &Snapshot, draft: &Snapshot) -> Vec<Edit> {
     let (mut texts, mut edits) = (Vec::new(), Vec::new());
+    // before the hero's other values: it decides which row, look and moves those go to
+    if base.hero.fused_with != draft.hero.fused_with {
+        number_edit(&mut edits, "hero.fused_with", HERO_ID as usize, 0, i64::from(draft.hero.fused_with.unwrap_or(NOBODY)));
+    }
     created_changes(&mut texts, &mut edits, HERO_ID as usize, &base.hero, &draft.hero);
     fusion_changes(&mut texts, &mut edits, FREE_FUSION_ID as usize, &base.fusion, &draft.fusion);
 
@@ -367,15 +373,24 @@ fn wide_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f3
         .map(|choice| choice.name.clone())
         .or_else(|| none.filter(|(number, _)| number == value).map(|(_, name)| name.to_owned()))
         .unwrap_or_else(|| format!("0x{value:X}"));
-    ComboBox::from_id_salt(id).width(width).truncate().selected_text(current).show_ui(ui, |ui| {
-        let filter_id = id.with("filter");
-        let mut filter: String = ui.data_mut(|data| data.get_temp(filter_id)).unwrap_or_default();
-        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Type to look for it"));
+    let filter_id = id.with("filter");
+    // by itself egui closes the list with every click, the one into the box to type in too (user 2026-12-22)
+    let list = ComboBox::from_id_salt(id).width(width).truncate().selected_text(current).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let shown = list.show_ui(ui, |ui| {
+        let kept: Option<String> = ui.data_mut(|data| data.get_temp(filter_id));
+        let just_opened = kept.is_none();
+        let mut filter = kept.unwrap_or_default();
+        let typing = ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Type to look for it"));
+        if just_opened {
+            typing.request_focus();
+        }
         let word = filter.to_lowercase();
         ui.data_mut(|data| data.insert_temp(filter_id, filter));
         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
             if let Some((number, name)) = none {
-                ui.selectable_value(value, number, name);
+                if ui.selectable_value(value, number, name).clicked() {
+                    ui.close();
+                }
             }
             let matching = choices.iter().filter(|choice| word.is_empty() || choice.name.to_lowercase().contains(&word));
             let mut count = 0;
@@ -385,10 +400,15 @@ fn wide_combo(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f3
                     ui.label(RichText::new("More: type a word to narrow it down.").weak());
                     break;
                 }
-                ui.selectable_value(value, choice.value, &choice.name);
+                if ui.selectable_value(value, choice.value, &choice.name).clicked() {
+                    ui.close();
+                }
             }
         });
     });
+    if shown.inner.is_none() {
+        ui.data_mut(|data| data.remove::<String>(filter_id)); // closed: the next time it starts with everything
+    }
 }
 
 impl SaveEditor {
@@ -429,8 +449,10 @@ impl SaveEditor {
                 }
                 if let Ok(game) = read {
                     self.names = game.characters.iter().map(|one| (one.id, (one.number, one.name.clone()))).collect();
+                    // the files read here are those without mods (user 2026-12-23: Majin Kuu was only "Character 4590")
+                    self.names.extend(names_of_mods());
                     self.part_choices = game.look_part_choices();
-                    let mut people: Vec<_> = game.characters.iter().map(|one| (one.number, one.id)).collect();
+                    let mut people: Vec<_> = self.names.iter().map(|(id, (number, _))| (*number, *id)).collect();
                     people.sort_by_key(|(number, id)| (number.is_none(), *number, *id));
                     self.people = people.into_iter().map(|(_, id)| Named { value: id, name: character_text(&self.names, id).1 }).collect();
                     // a character without a look has a size that isn't one
@@ -661,6 +683,21 @@ fn appearance(ui: &mut Ui, id: &str, who: &mut HeroView, lists: &Lists) {
     ui.label(RichText::new(CLOTHES_NOTE).weak().small());
 }
 
+/// the main character's id of information()
+const HERO: &str = "hero";
+/// base_param +0xB, motion 0x27
+const SECOND_POSE: &str = "Second pose";
+const FUSED_NOTE: &str = "Everyone your character has an EX fusion with. Applying a change fuses as the game does, without using energy: the values, look and moves \
+    become that fusion's, and the partner leaves your teams. The rank, type and moves below are the fused character's. The ones from before the fusion stay in the save as they are.";
+
+/// the first choices of a victory pose, the others are the poses 1-48 (VICTORY_* of mods/pose_options)
+const VICTORY_NAMES: [&str; 3] = ["Default", "Victory (male)", "Victory (female)"];
+
+fn victory_poses() -> Vec<Named> {
+    let names = VICTORY_NAMES.iter().chain(&POSE_NAMES[1..]);
+    names.enumerate().map(|(value, name)| Named { value: value as u32, name: name.to_string() }).collect()
+}
+
 /// the rows of a created character's values in a grid of two columns
 fn information(ui: &mut Ui, id: &str, who: &mut HeroView, lists: &Lists) {
     let game = lists.game;
@@ -681,9 +718,15 @@ fn information(ui: &mut Ui, id: &str, who: &mut HeroView, lists: &Lists) {
         ui.end_row();
     }
     move_rows(ui, id, &mut who.moves, game);
-    for (label, value) in [("Standing pose", &mut who.pose), ("Second pose", &mut who.second_pose)] {
+    for (label, value) in [("Standing pose", &mut who.pose), (SECOND_POSE, &mut who.second_pose)] {
         ui.label(label);
         named_combo(ui, (id, label), value, game.map(|game| game.poses.as_slice()), None);
+        ui.end_row();
+    }
+    // only the main character does one, the rest of the team stands in their second pose
+    if id == HERO {
+        ui.label("Victory pose").on_hover_text("What your character does after a won battle");
+        named_combo(ui, (id, "victory"), &mut who.victory_pose, Some(&victory_poses()), None);
         ui.end_row();
     }
     // a body type is a class and a size together
@@ -744,10 +787,20 @@ fn created_header(
 
 fn hero_tab(ui: &mut Ui, draft: &mut Snapshot, base: &Snapshot, lists: &Lists, page: &mut CreatedPage) -> Option<AvatarFile> {
     let file = created_header(ui, page, HERO_ID as usize, &base.hero, |_| None);
+    let mut partners: Vec<_> = base.hero_partners.iter().map(|&id| (character_text(lists.names, id), id)).collect();
+    partners.sort_by_key(|((number, _), id)| (number.is_none(), *number, *id));
+    let partners: Vec<_> = partners.into_iter().map(|((_, name), value)| Named { value, name }).collect();
     let hero = &mut draft.hero;
     match page {
         CreatedPage::Information => {
-            egui::Grid::new("hero grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| information(ui, "hero", hero, lists));
+            egui::Grid::new("hero grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Fused with");
+                let mut partner = hero.fused_with.unwrap_or(NOBODY);
+                ui.scope(|ui| named_combo(ui, "hero fused with", &mut partner, Some(&partners), Some((NOBODY, "(not fused)")))).response.on_hover_text(FUSED_NOTE);
+                hero.fused_with = Some(partner).filter(|id| *id != NOBODY);
+                ui.end_row();
+                information(ui, HERO, hero, lists);
+            });
         }
         CreatedPage::Appearance => appearance(ui, "hero look", hero, lists),
     }
@@ -813,7 +866,7 @@ fn characters_tab(
 ) {
     let (game, names) = (lists.game, lists.names);
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(search.filter).hint_text("Look for a word or number").desired_width(220.0));
+        ui.add(egui::TextEdit::singleline(search.filter).id(egui::Id::new("save editor character search")).hint_text("Look for a word or number").desired_width(220.0));
         ComboBox::from_id_salt("find by").width(130.0).selected_text(match *search.by {
             FindBy::Name => "Find by: Name",
             FindBy::PassiveSkill => "Find by: Passive skill",
@@ -1071,6 +1124,7 @@ fn energies_tab(ui: &mut Ui, draft: &mut Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zakuro_core::cheats::scripts::CharacterView;
 
     fn of(edits: &[Edit]) -> Vec<(&str, u32, u32)> {
         edits.iter().map(|edit| (edit.field.as_str(), edit.index, edit.slot)).collect()
@@ -1083,11 +1137,13 @@ mod tests {
         let mut draft = base.clone();
         (draft.fusion.first, draft.fusion.second, draft.fusion.active) = (0x3830, 0x3740, true);
         (draft.fusion.who.rank, draft.fusion.who.size, draft.hero.size) = (4, 3, 2);
+        draft.hero.fused_with = Some(0x2170);
         draft.fusion.who.name = "Gogito".into();
         draft.fusion.who.look.bracelet = true;
         let edits = changes(&base, &draft);
         let expected = [
             ("avatar.name", 1, 0),
+            ("hero.fused_with", 0, 0),
             ("hero.size", 0, 0),
             ("fusion.first", 1, 0),
             ("fusion.second", 1, 0),
@@ -1186,6 +1242,106 @@ mod tests {
         for _ in 0..20 {
             frame(vec![egui::Event::PointerMoved(pointer)]);
         }
+    }
+
+    /// the Characters tab with enough characters to scroll, drawn a frame at a time
+    struct DrawnTab {
+        context: egui::Context,
+        draft: Snapshot,
+        base: Snapshot,
+        names: HashMap<u32, (Option<u16>, String)>,
+        game: GameData,
+        filter: String,
+        time: f64,
+    }
+
+    impl DrawnTab {
+        fn new() -> DrawnTab {
+            let mut base = Snapshot::default();
+            base.characters = (0..300).map(|index| CharacterView { index, id: 0x100 + index, ..Default::default() }).collect();
+            let names = (0..300).map(|index| (0x100 + index, (Some(index as u16), format!("Fighter{index}")))).collect();
+            let save_moves = (0..50).map(|value| Named { value, name: format!("Beam{value}") }).collect();
+            let mut game = GameData::default(); // not all of its fields are public
+            game.save_moves = save_moves;
+            DrawnTab { context: egui::Context::default(), draft: base.clone(), base, names, game, filter: String::new(), time: 0.0 }
+        }
+
+        /// draws a frame with these events; gives the texts on it with their places
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+            fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+                match shape {
+                    egui::Shape::Text(text) => texts.push((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|one| collect(one, texts)),
+                    _ => {}
+                }
+            }
+            self.time += 0.05;
+            let parts = Default::default();
+            let lists = Lists { game: Some(&self.game), builds: &[], parts: &parts, names: &self.names, people: &[] };
+            let (draft, base, filter) = (&mut self.draft, &self.base, &mut self.filter);
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 760.0)));
+            let input = egui::RawInput { screen_rect, events, time: Some(self.time), ..Default::default() };
+            let mut output = self.context.run_ui(input, |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    let search = Search { filter: &mut *filter, by: &mut FindBy::Name, show_bosses: &mut false };
+                    characters_tab(ui, draft, base, &lists, search, &mut None, &mut None);
+                });
+            });
+            output.textures_delta.clear(); // nothing draws it, and egui's debug build insists
+            let mut texts = Vec::new();
+            output.shapes.iter().for_each(|one| collect(&one.shape, &mut texts));
+            texts
+        }
+
+        /// clicks the nth of these texts, and gives what is shown a little later
+        fn click(&mut self, text: &str, nth: usize) -> Vec<(String, egui::Pos2)> {
+            let pos = self.frame(vec![]).iter().filter(|(one, _)| one == text).nth(nth).unwrap_or_else(|| panic!("no {text} to click")).1;
+            for pressed in [None, Some(true), Some(false), None, None] {
+                let modifiers = Default::default();
+                let button = pressed.map(|pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+                self.frame(vec![button.unwrap_or(egui::Event::PointerMoved(pos))]);
+            }
+            time_passes(&mut |events| self.frame(events), pos);
+            self.frame(vec![])
+        }
+
+        fn type_slowly(&mut self, word: &str) {
+            for letter in word.chars() {
+                self.frame(vec![egui::Event::Text(letter.into())]);
+                self.frame(vec![]);
+                self.frame(vec![]);
+            }
+        }
+    }
+
+    fn shows(texts: &[(String, egui::Pos2)], text: &str) -> bool {
+        texts.iter().any(|(one, _)| one == text)
+    }
+
+    #[test]
+    fn the_search_keeps_the_keyboard_while_the_list_changes() {
+        let mut tab = DrawnTab::new();
+        tab.click("Look for a word or number", 0);
+        tab.type_slowly("fighter29");
+        assert_eq!(tab.filter, "fighter29");
+        tab.type_slowly("nobody");
+        assert_eq!(tab.filter, "fighter29nobody");
+    }
+
+    #[test]
+    fn a_list_stays_open_while_a_word_is_typed_in_it() {
+        const HINT: &str = "Type to look for it";
+        let mut tab = DrawnTab::new();
+        // the third character's third move
+        assert!(shows(&tab.click("Beam0", 8), HINT), "the list didn't open");
+        assert!(shows(&tab.click(HINT, 0), HINT), "a click in the search box closed the list");
+        tab.type_slowly("beam42");
+        let shown = tab.frame(vec![]);
+        assert!(shows(&shown, "Beam42") && !shows(&shown, "Beam41"), "the list isn't narrowed down");
+        assert!(!shows(&tab.click("Beam42", 0), "beam42"), "a choice left the list open");
+        assert_eq!(tab.draft.characters[2].moves, [0, 0, 42]);
+        assert!(shows(&tab.click("Beam0", 0), HINT), "the word of the last time is still there");
+        assert!(!shows(&tab.click("Recruited", 0), HINT), "a click beside the list left it open");
     }
 
     #[test]

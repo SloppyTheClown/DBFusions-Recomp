@@ -4,6 +4,8 @@
  * character or has done the EX fusion that makes it. Added characters are all behind that index, so they were nowhere.
  * 0x591654 answers "has that fusion been done" and only the lists and cards call it (README.md); the rules for fusions call
  * 0x591660 behind it. So this says yes for added characters there: they are shown, and nobody has them because of it.
+ * Not for what a fusion in battle makes: the game's own list has none of those either, and one with several results would be there
+ * more than once (user 2026-12-24, Kallohan).
  * Nothing is written, not in memory and not in the save. Addresses are v2.2.0's.
  *
  *   FUSIONS_OVERRIDE=original   the mod stays out of the way */
@@ -18,6 +20,11 @@ enum {
     RECORD_NUMBER = 0x4C,       /* halfword, "No.%03u" on the card */
     NO_NUMBER = 0xFFFF,         /* the game's fillers have this; the list leaves those out itself (0x381398) */
     ID_MASK = 0xFFFFFF,         /* as 0x591654 does it */
+
+    NORMAL_FUSIONS = 0x2F0,     /* 0x429598: the fusions in battle, fusion_chara_no_param; their count is in the next word */
+    FUSION_SIZE = 0x8C,
+    FUSION_RESULTS = 0x08,      /* two */
+    FUSIONS_MOST = 20000,
 
     /* loader/characters.rs puts new characters in the places of the fillers: index 1034 on, with ids in this range, in
      * which the game has no character of its own (loader/ex_save.rs, MOD_IDS) */
@@ -57,10 +64,20 @@ static int is_added(Context *ctx, uint32_t characters, uint32_t id) {
     return 0;
 }
 
-/* f(character manager, id): 1 if the EX fusion with this result has been done */
+static int is_made_in_battle(Context *ctx, uint32_t characters, uint32_t id) {
+    uint32_t fusion = mem_read32(ctx, characters + NORMAL_FUSIONS), count = fusion ? mem_read32(ctx, characters + NORMAL_FUSIONS + 4) : 0;
+    for (uint32_t i = 0; i < count && i < FUSIONS_MOST; i++, fusion += FUSION_SIZE)
+        for (int result = 0; result < 2; result++)
+            if ((mem_read32(ctx, fusion + FUSION_RESULTS + result * 4) & ID_MASK) == id) return 1;
+    return 0;
+}
+
+/* f(character manager, id): 1 if the EX fusion with this result has been done. The save says that of a fusion in battle too once it was done,
+ * so for those the answer is no here; one that the player has never gets this far (0x58F3B8 is asked first) */
 RECOMP_OVERRIDE(0x00591654) {
-    if (enabled() && is_added(ctx, ctx->r[0], ctx->r[1] & ID_MASK)) {
-        ctx->r[0] = 1;
+    uint32_t id = ctx->r[1] & ID_MASK;
+    if (enabled() && is_added(ctx, ctx->r[0], id)) {
+        ctx->r[0] = !is_made_in_battle(ctx, ctx->r[0], id);
         RETURN_TO(ctx->r[14]);
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x00591654));

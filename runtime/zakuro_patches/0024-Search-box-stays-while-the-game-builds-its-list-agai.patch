@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 21:40:50 -0500
+Subject: [PATCH] Search box stays while the game builds its list again
+
+---
+ crates/zakuro/src/lib.rs   |  2 +-
+ crates/zakuro/src/menus.rs | 39 ++++++++++++++++++++++++++++++++------
+ 2 files changed, 34 insertions(+), 7 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 275b5fc..18382a3 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1943,7 +1943,7 @@ impl App {
+             // a replay plays recorded input, and the answer wouldn't be in it
+             self.cutscene = overlay.cutscene(pressed).filter(|_| game.replay.is_none());
+             self.hurrying = overlay.hurries();
+-            self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()));
++            self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+                 overlay.set_search(&text);
+             }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 0ffe3e6..df37c2f 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -102,6 +102,9 @@ pub enum Action {
+ 
+ /// how long the search box waits for more to be typed
+ const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
++/// how long the box stays while someone types in it and the game has no list to search: it may only be building it again. Without
++/// this one such frame ended the typing, and the next letters pressed the game's buttons (user 2026-12-22)
++const SEARCH_KEPT: std::time::Duration = std::time::Duration::from_millis(1500);
+ 
+ #[derive(Default)]
+ pub struct Menus {
+@@ -143,6 +146,8 @@ pub struct Menus {
+     search_leave: bool,
+     /// the SearchBox id the text was typed for
+     search_id: u32,
++    /// since when the game has had nothing to search, while the box is typed in
++    search_gone: Option<std::time::Instant>,
+     /// the colour panel a GameOverlay shows while the game has a colour choice open
+     pub colours: crate::colour_panel::ColourPicker,
+     /// the slot states get saved to and loaded from, 1 to 9
+@@ -307,7 +312,14 @@ impl Menus {
+     }
+ 
+     /// takes in what the game has to search now
+-    pub fn show_search(&mut self, search: Option<crate::SearchBox>) {
++    pub fn show_search(&mut self, search: Option<crate::SearchBox>, now: std::time::Instant) {
++        if search.is_none() && self.search_focused && self.search.is_some() {
++            let gone = *self.search_gone.get_or_insert(now);
++            if now.saturating_duration_since(gone) < SEARCH_KEPT {
++                return;
++            }
++        }
++        self.search_gone = None;
+         match &search {
+             Some(new) if new.id != self.search_id => {
+                 self.search_id = new.id;
+@@ -1564,7 +1576,8 @@ mod tests {
+             ctx.run_ui(input, |ui| menus.search_box(ui.ctx(), (80.0, 240.0, 640.0))).drop_without_applying_deltas();
+         };
+         let later = || std::time::Instant::now() + SEARCH_DELAY;
+-        menus.show_search(list(1));
++        let now = std::time::Instant::now();
++        menus.show_search(list(1), now);
+         menus.search_focus = true;
+         for _ in 0..2 {
+             frame(&mut menus, Vec::new());
+@@ -1587,10 +1600,24 @@ mod tests {
+             assert_eq!(menus.search_focused, inside);
+             assert_eq!(menus.search_text, "vegeta", "the stick keeps the search");
+         }
+-        menus.show_search(None);
+-        menus.show_search(list(1));
+-        assert_eq!(menus.search_text, "vegeta", "the same list again");
+-        menus.show_search(list(2));
++        // the game builds its list again: the box stays, typing goes on in it
++        menus.show_search(None, now);
++        frame(&mut menus, vec![egui::Event::Text("!".to_owned())]);
++        menus.show_search(None, now + SEARCH_KEPT / 2);
++        frame(&mut menus, Vec::new());
++        assert!(menus.search_focused);
++        menus.show_search(list(1), now + SEARCH_KEPT / 2);
++        frame(&mut menus, Vec::new());
++        assert!(menus.search_focused);
++        assert_eq!(menus.search_text, "vege!ta", "the same list again, the cursor is where goku ended");
++        // the list was closed
++        menus.show_search(None, now + SEARCH_KEPT);
++        menus.show_search(None, now + SEARCH_KEPT * 2);
++        assert!(!menus.search_focused && menus.search.is_none());
++        menus.show_search(list(1), now);
++        menus.show_search(None, now);
++        assert!(menus.search.is_none(), "nobody types in it, it goes at once");
++        menus.show_search(list(2), now);
+         assert_eq!(menus.search_text, "");
+     }
+ 

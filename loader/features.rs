@@ -10,14 +10,15 @@ use serde::{Deserialize, Serialize};
 use super::parts::write_json;
 
 /// the name in features.json, mod packages and the C mods; what the player reads
-pub const FEATURES: [(&str, &str); 7] = [
+pub const FEATURES: [(&str, &str); 8] = [
     ("skip_cutscenes", "Skip cutscenes"),
     ("skip_notifications", "Skip notifications"),
     ("character_search", "Search box in the character lists"),
     ("added_characters", "Show characters from mods in the Character List before you own them"),
     ("custom_colours", "Colour wheel and custom colour slots on the game's colour screens"),
     ("body_types", "Every body on Character Creation's Body Type (Height) page"),
-    ("pose_options", "Standing and second pose choices in the Changing Room"),
+    ("pose_options", "Standing and second pose choices in the Changing Room, own victory pose"),
+    ("battle_speed", "Hold Start in a battle: everything runs faster"),
 ];
 const FILE: &str = "features.json";
 const FORMAT: u32 = 1;
@@ -94,6 +95,14 @@ pub fn join_variable(ids: &[u32]) -> String {
 /// tells the game's code which characters join at the start (an empty list: none)
 pub fn set_join(ids: &[u32]) {
     set_variable(JOIN_VARIABLE, &join_variable(ids));
+}
+
+/// the game's code (mods/battle_forms/battle_forms.c) reads the transformations of mods from this
+const FORMS_VARIABLE: &str = "FUSIONS_FORMS";
+
+/// tells the game's code which transformations there are, each as battle.rs writes it (an empty list: none)
+pub(super) fn set_forms(forms: &[String]) {
+    set_variable(FORMS_VARIABLE, &forms.join(";"));
 }
 
 /// for the game's code

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 04:40:59 -0500
+Subject: [PATCH] One Screen: the pointer touches the top screen
+
+---
+ crates/zakuro/src/lib.rs | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 05c6c5a..5b37f4f 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -84,6 +84,12 @@ pub trait GameOverlay {
+         false
+     }
+ 
++    /// called after frame, w/ whether the top screen alone is shown: did the game put something to touch on it,
++    /// w/ the bottom screen's 320 columns stretched over all of it
++    fn touches_top(&mut self, _top_only: bool) -> bool {
++        false
++    }
++
+     /// called after frame: the search box to show while the game has something open to search in
+     fn search(&mut self) -> Option<SearchBox> {
+         None
+@@ -202,6 +208,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         overlay_corner: None,
+         cutscene: None,
+         hurrying: false,
++        touches_top: false,
+         held_before: PadState::empty(),
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+@@ -566,6 +573,8 @@ struct App {
+     cutscene: Option<&'static str>,
+     /// the overlay wants the game to run as fast as it can
+     hurrying: bool,
++    /// the top screen alone is shown and takes the touches
++    touches_top: bool,
+     /// the buttons held when ask_to_skip last looked
+     held_before: PadState,
+     /// buttons still held from answering its question, kept from the game till they're let go
+@@ -1266,9 +1275,9 @@ impl App {
+     fn touch(&mut self) {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+-        let (_, bottom) = self.places(size);
+-        // w/ the top screen alone there's nothing to touch
+-        let Some(bottom) = bottom else {
++        let (top, bottom) = self.places(size);
++        // w/ the top screen alone there's nothing to touch, unless the game put it there
++        let Some(bottom) = bottom.or(top.filter(|_| self.touches_top)) else {
+             self.keyboard.touch(None);
+             return;
+         };
+@@ -1764,6 +1773,7 @@ impl App {
+             self.menus.skip_prompt = None;
+             self.cutscene = None;
+             self.hurrying = false;
++            self.touches_top = false;
+             return;
+         }
+         if self.menus.over_game() {
+@@ -1947,6 +1957,7 @@ impl App {
+             // a replay plays recorded input, and the answer wouldn't be in it
+             self.cutscene = overlay.cutscene(pressed).filter(|_| game.replay.is_none());
+             self.hurrying = overlay.hurries();
++            self.touches_top = overlay.touches_top(self.layout == settings::Screens::TopOnly);
+             self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+                 overlay.set_search(&text);

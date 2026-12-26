@@ -1,7 +1,7 @@
 //! mod packages: zips w/ a mod.json, made by modkit/modpack.py, in the data folder's mods folder
 //! nothing is unpacked (but textures, textures.rs), the game's CPKs are given their changed files straight from the zips (zakuro-fs/src/cpk_layer.rs)
 //! new parts, characters and EX fusions and changed looks and rows go into pac/root.jarc, changed in memory (parts.rs, characters.rs),
-//! characters' texts into pac/system.jarc (messages.rs); the numbers new things get are kept in slots.json
+//! in-battle fusions and transformations too (battle.rs), characters' and transformations' texts into pac/system.jarc (messages.rs); the numbers new things get are kept in slots.json
 //! mods/mods.json has the order and what is off: a mod further down wins over those above it, one it doesn't name is on and comes last
 //! mod_library.rs changes what is in there and mods.json, for the mod loader (runtime/mod_loader.rs), a program of its own
 //! format: docs/mod-packages.md; put into Zakuro by fix_zakuro.py
@@ -16,28 +16,40 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use zakuro_fs::cpk_layer::{CpkFile, FileData};
 
+#[path = "artwork.rs"]
+pub mod artwork;
 #[path = "avatars.rs"]
 pub mod avatars;
+#[path = "battle.rs"]
+mod battle;
 #[path = "characters.rs"]
 mod characters;
 #[path = "character_editor.rs"]
 pub mod character_editor;
+#[path = "character_preview.rs"]
+pub mod character_preview;
 #[path = "character_names.rs"]
 pub mod character_names;
 #[path = "features.rs"]
 pub mod features;
 #[path = "jarc.rs"]
-mod jarc;
+pub mod jarc;
 #[path = "messages.rs"]
 mod messages;
+#[path = "model_repair.rs"]
+pub mod model_repair;
 #[path = "mod_library.rs"]
 pub mod library;
 #[path = "original_files.rs"]
 pub mod original_files;
 #[path = "parts.rs"]
 mod parts;
+#[path = "fonts.rs"]
+pub mod fonts;
 #[path = "pictures.rs"]
 mod pictures;
+#[path = "portraits.rs"]
+pub mod portraits;
 #[path = "profiles.rs"]
 pub mod profiles;
 #[path = "recipes.rs"]
@@ -49,7 +61,9 @@ pub mod session;
 #[path = "textures.rs"]
 mod textures;
 
+use battle::{BattleFusion, Form, Hair, Learner};
 use character_editor::JOIN_AUTOMATIC;
+pub use characters::names_of_mods;
 use characters::{Character, Condition, Energy, Fusion, Learned, OwnLook, Rank};
 use parts::{Changes, Creation, Field, Kind, Look, Part, Row, Rows, Tables, Value};
 
@@ -187,12 +201,69 @@ enum Item {
         energy: Option<Energy>,
         conditions: Option<Vec<Condition>>,
     },
+    /// what two characters can become for a few turns of a battle, when both are in the team
+    BattleFusion {
+        key: String,
+        result: Value,
+        first: Value,
+        second: Value,
+        /// the move that does it, missing = "Fusion"
+        #[serde(rename = "move")]
+        fusion_move: Option<Value>,
+        /// the result's three moves at levels 1-10, 11-20 and so on, the last ones are for all levels after it
+        moves: Vec<[Value; 3]>,
+    },
+    /// a move like Super Saiyan that some characters have in battles, on top of their own moves
+    Transformation {
+        key: String,
+        name: String,
+        /// of the move, missing = "Self" and the name
+        description: Option<String>,
+        /// over the fighter's head, like "SS2"; missing = the first letters of the name
+        label: Option<String>,
+        /// percent on top of the attacks and the guard; Super Saiyan has 100
+        #[serde(default = "usual_boost")]
+        boost: u32,
+        /// percent on top of the speed
+        #[serde(default)]
+        speed: i32,
+        #[serde(default = "usual_turns")]
+        turns: u32,
+        /// Ki it costs
+        #[serde(default = "usual_energy")]
+        energy: u32,
+        #[serde(default)]
+        hair: Hair,
+        hair_color: Option<String>,
+        hair_color_2: Option<String>,
+        eyes: Option<String>,
+        /// colours like "#FFCC00": of the aura, and of the shine on the body (missing = the aura's)
+        aura: String,
+        glow: Option<String>,
+        /// the colours go through the rainbow
+        #[serde(default)]
+        rainbow: bool,
+        characters: Vec<Learner>,
+    },
     /// a created character that the mod loader can put into the save, nothing by itself
     Avatar { key: String, name: String, file: String },
     /// a picture of a texture pack, known by its name
     Texture { key: String, file: String },
     /// one of the port's own additions (features.rs) that the mod needs, on as long as the mod is
     Feature { key: String, feature: String },
+}
+
+/// as Super Saiyan
+fn usual_boost() -> u32 {
+    100
+}
+
+fn usual_turns() -> u32 {
+    3
+}
+
+fn usual_energy() -> u32 {
+    5
 }
 
 /// a look for one character only
@@ -505,7 +576,7 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     let features_off = features::off_in_game(data_dir, packages.iter().flat_map(|package| &package.features));
     features::apply(data_dir, &features_off);
     let mut states: Vec<String> = packages.iter().map(|package| package.state(choices(&package.id))).collect();
-    let pictures = pictures::Album::new(data_dir, states.join("\n")).with_references();
+    let pictures = pictures::Album::new(data_dir, states.join("\n"));
     states.push(features::state(&features_off));
     session::begin(data_dir, &states);
     textures::unpack(data_dir, &packages);
@@ -524,7 +595,7 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     let mut tables = if changes_tables {
         tables(&packages, data_dir, pictures, read_game)
     } else {
-        // no new characters, but the photos of the poses and bodies for the loader's lists
+        // no new characters: none to take a photo of
         pictures.finish();
         None
     };
@@ -561,6 +632,9 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     }
     // the port gives them on the title screen (runtime/scripts.rs, joins.step of the cheat library)
     features::set_join(tables.as_ref().map_or(&[][..], |tables| &tables.joins));
+    characters::set_names_of_mods(tables.as_ref().map_or_else(Default::default, |tables| tables.made.names.clone()));
+    // who gets which transformation, for mods/battle_forms
+    features::set_forms(tables.as_ref().map_or(&[][..], |tables| &tables.made.forms));
     match tables.map_or(Ok(Vec::new()), |tables| tables.finish()) {
         // whatever a package had for them is in there
         Ok(archives) => {
@@ -570,13 +644,15 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
         }
         Err(error) => {
             NEW_CHARACTERS.store(false, Ordering::Relaxed);
-            log::error!("mods: no parts, looks, rows, characters and fusions, they can't be put together: {error}");
+            features::set_forms(&[]);
+            log::error!("mods: no parts, looks, rows, characters, fusions and transformations, they can't be put together: {error}");
             for (package, state) in in_tables {
                 last_start.add(&package, &state, &format!("the changes of all mods together can't be made: {error}"));
             }
         }
     }
     last_start.write(&folder);
+    model_repair::repair(&mut files.list, read_game);
     files.list
 }
 
@@ -622,7 +698,7 @@ fn tables(
             None => read_game(path),
         }
     };
-    let has_texts = packages.iter().any(|package| !package.changes.characters.is_empty());
+    let has_texts = packages.iter().any(|package| !package.changes.characters.is_empty() || !package.changes.forms.is_empty());
     let system = if has_texts { archive(parts::SYSTEM) } else { None };
     let mut tables = Tables::new(archive(parts::ROOT)?, system, data_dir, pictures);
     if has_texts {
@@ -793,6 +869,8 @@ fn read(path: &Path) -> Result<Package, String> {
         | Item::Rows { key, .. }
         | Item::Character { key, .. }
         | Item::ExFusion { key, .. }
+        | Item::BattleFusion { key, .. }
+        | Item::Transformation { key, .. }
         | Item::Avatar { key, .. }
         | Item::Texture { key, .. }
         | Item::Feature { key, .. }) = &item;
@@ -859,6 +937,16 @@ fn read(path: &Path) -> Result<Package, String> {
             Item::ExFusion { key, result, first, second, skill, rank, energy, conditions } => {
                 changes.fusions.push(Fusion { key, result, first, second, skill, rank, energy, conditions });
             }
+            Item::BattleFusion { key, result, first, second, fusion_move, moves } => {
+                changes.battle_fusions.push(BattleFusion { key, result, first, second, fusion_move, moves });
+            }
+            #[rustfmt::skip]
+            Item::Transformation {
+                key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow,
+                characters: learners,
+            } => changes.forms.push(Form {
+                key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow, learners,
+            }),
             Item::Avatar { key, name, file } => {
                 let avatar = zipped(&file)?;
                 if avatar.size as usize != avatars::AVATAR_SIZE {

@@ -124,6 +124,9 @@ pub enum EditorRequest {
     Apply(Vec<Edit>),
 }
 
+/// the save's id for no character
+const NOBODY: u32 = 0xFFFF_FFFF;
+
 /// a created character as the save has it: the main character, or what the free fusion has like them
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeroView {
@@ -135,6 +138,8 @@ pub struct HeroView {
     pub size: u32,
     pub pose: u32,
     pub second_pose: u32,
+    /// what the main character does after a won battle: a value of VICTORY_NAMES or of a pose + 2 (mods/pose_options)
+    pub victory_pose: u32,
     pub type_: u32,
     pub moves: [u32; 3],
     /// record +0 (the level is made from it, as a character's)
@@ -143,6 +148,8 @@ pub struct HeroView {
     pub look: LookView,
     /// the whole record as hex text, what a .avt file is
     pub record: String,
+    /// the id of the character the hero is in an EX fusion with; None = not fused (a free fusion's two are in FusionView)
+    pub fused_with: Option<u32>,
 }
 
 /// a created character's look (save_editor.lua look_view): 0x54 bytes in the save
@@ -196,6 +203,8 @@ pub struct CharacterView {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub hero: HeroView,
+    /// ids of who the hero can be in an EX fusion with, from the running game's table, so the mods' too
+    pub hero_partners: Vec<u32>,
     pub fusion: FusionView,
     pub teams: [TeamView; 8],
     pub characters: Vec<CharacterView>,
@@ -246,11 +255,13 @@ fn read_created(table: &Table) -> mlua::Result<HeroView> {
         size: number("size")?,
         pose: number("pose")?,
         second_pose: number("second_pose")?,
+        victory_pose: number("victory_pose")?,
         type_: number("type")?,
         moves: words(&table.get("moves")?)?,
         experience: number("experience")?,
         look: read_look(&table.get("look")?)?,
         record: table.get::<Option<String>>("record")?.unwrap_or_default(),
+        fused_with: table.get::<Option<u32>>("fused_with")?.filter(|id| *id != NOBODY),
     })
 }
 
@@ -299,7 +310,8 @@ fn read_snapshot(table: &Table) -> mlua::Result<Snapshot> {
     for (slot, found) in dragon_balls.iter_mut().enumerate() {
         *found = list.get(slot + 1)?;
     }
-    Ok(Snapshot { hero: read_created(&table.get("hero")?)?, fusion: read_fusion(&table.get("fusion")?)?, teams: read_teams(table)?, characters, energies, dragon_balls })
+    let hero_partners = table.get::<Option<Vec<u32>>>("hero_partners")?.unwrap_or_default();
+    Ok(Snapshot { hero: read_created(&table.get("hero")?)?, hero_partners, fusion: read_fusion(&table.get("fusion")?)?, teams: read_teams(table)?, characters, energies, dragon_balls })
 }
 
 fn write_edits(lua: &Lua, edits: &[Edit]) -> mlua::Result<Table> {
@@ -915,6 +927,90 @@ mod tests {
         run(&mut system, &mut scripts);
         assert_eq!(scripts.editor_answer().unwrap().generation, 2);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// a hero in an EX fusion has a second set of moves, rank and type: that is what's shown and written, and what the
+    /// character had before stays. mem is a Lua table here, one byte each
+    #[test]
+    fn the_save_editor_uses_the_moves_of_a_fused_hero() {
+        let folder = temporary("fused");
+        let scripts = Scripts::load(folder.clone(), true);
+        let source = scripts.file("save_editor.lua").unwrap().text.clone();
+        std::fs::remove_dir_all(folder).unwrap();
+        let lua = Lua::new();
+        lua.load(
+            r#"
+            bytes, game = {}, { version = "", wait = error, call = error }
+            mem = {
+              read8 = function(at) return bytes[at] or 0 end,
+              write8 = function(at, value) bytes[at] = value & 0xFF end,
+            }
+            function mem.read16(at) return mem.read8(at) | mem.read8(at + 1) << 8 end
+            function mem.read32(at) return mem.read16(at) | mem.read16(at + 2) << 16 end
+            function mem.write16(at, value) mem.write8(at, value) mem.write8(at + 1, value >> 8) end
+            function mem.write32(at, value) mem.write16(at, value) mem.write16(at + 2, value >> 16) end
+            hero = { ORIGINAL = 0x110, SECOND = 0x164, PRESENT = 0x1B8, record = function() return 0x1000 end }
+            looks, characters = {}, { index = function() return 5 end, entry = function() return 0x4000 end, all = function() return pairs {} end }
+            EVENT = { energies = 0, energy_caps = 0x20, dragon_balls = 0x40 }
+            save = { data = function() return 0x5000 end, events = function() return 0x6000 end }
+            for slot, move in ipairs { 0x3D2, 0x649, 0xFFFF } do mem.write16(0x1000 + 0xA2 + slot * 2, move) end
+            for slot, move in ipairs { 0x172, 0x3AE, 0x479 } do mem.write16(0x1000 + 0x102 + slot * 2, move) end
+            mem.write8(0x1000 + 0x55, 1)
+            mem.write8(0x1000 + 0xB5, 4)
+            mem.write32(0x1000 + 8, 0x2170)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        lua.load(source).exec().unwrap();
+        // the parameters() of save_editor.lua is only for the list of characters, which is empty here
+        lua.load("mem.write32(0x6FC1D0, 0x8000)").exec().unwrap();
+        let hero = |flags: u8| {
+            lua.load(format!("mem.write8(0x1020, {flags})")).exec().unwrap();
+            read_created(&lua.load("return save_editor.snapshot().hero").eval::<Table>().unwrap()).unwrap()
+        };
+        let (alone, fused) = (hero(5), hero(7));
+        assert_eq!((alone.moves, alone.rank, alone.fused_with), ([0x3D2, 0x649, 0xFFFF], 1, None));
+        assert_eq!((fused.moves, fused.rank, fused.fused_with), ([0x172, 0x3AE, 0x479], 4, Some(0x2170)));
+        lua.load("save_editor.apply { { field = 'hero.move', slot = 3, value = 0x111 }, { field = 'hero.rank', value = 6 } }").exec().unwrap();
+        let (alone, fused) = (hero(5), hero(7));
+        assert_eq!((alone.moves, alone.rank), ([0x3D2, 0x649, 0xFFFF], 1));
+        assert_eq!((fused.moves, fused.rank), ([0x172, 0x3AE, 0x111], 6));
+
+        // another partner: released, made, marked as done before it's kept (that is what makes it free), for the hero's record
+        lua.load(
+            r#"
+            local function put(at, words) for number, word in ipairs(words) do mem.write32(at + number * 4 - 4, word) end end
+            put(0x82FC, { 0xA000 }) put(0xA004, { 0xB000, 4 })
+            put(0xB000, { 0, 0, 0x2170 }) put(0xB04C, { 0x3830, 0, 0x3740 }) put(0xB098, { 0, 0, 0x2200 }) put(0xB0E4, { 0, 0, 0x5110 })
+            put(0x8328, { 0xC000 }) put(0x8330, { 1 }) put(0xC000, { 0xC100 }) put(0xC104, { 0x40000 })
+            put(0x8C2C, { 0xD000 }) put(0xDF20, { 1 })
+            mem.write8(0x400C, 0x01)
+            calls = {}
+            game.call = function(address, first, second, third)
+              calls[#calls + 1] = ("%X"):format(address)
+              if address ~= 0x590A70 then assert(mem.read32(0xDF20) == 0, "not the hero's record") end
+              if address == 0x592164 then return third == 0x2200 and 0xC100 or 0 end
+              if address == 0x42B060 then mem.write32(0x1008, second) mem.write8(0x1020, 7) end
+              if address == 0x4249B4 then mem.write8(0x400C, 0x11) end
+              if address == 0x425598 then mem.write8(0x1020, 5) mem.write32(0x1008, 0xFFFFFFFF) end
+              return 0
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let fuse = |partner: u32| {
+            lua.load(format!("calls = {{}} save_editor.apply {{ {{ field = 'hero.fused_with', value = {partner} }} }} return table.concat(calls, ' ')")).eval::<String>()
+        };
+        let state = || lua.load("return mem.read32(0x1008), mem.read8(0x400C), mem.read32(0xDF20)").eval::<(u32, u32, u32)>().unwrap();
+        assert_eq!(lua.load("return save_editor.snapshot().hero_partners").eval::<Vec<u32>>().unwrap(), [0x2170, 0x2200]);
+        assert_eq!(fuse(0x2200).unwrap(), "590A70 408980 4089A8 40D460 425598 422F0C 592164 408980 4089A8 40D460 42B060 4249B4");
+        assert_eq!(state(), (0x2200, 1, 1), "partner, flags of one who hasn't joined, the chosen record");
+        assert_eq!(fuse(0x2200).unwrap(), "", "it's already so");
+        assert!(fuse(0x3740).is_err() && fuse(0x5110).is_err());
+        assert_eq!(fuse(NOBODY).unwrap(), "590A70 408980 4089A8 40D460 425598 422F0C");
+        assert_eq!(state(), (NOBODY, 1, 1));
     }
 
     #[test]

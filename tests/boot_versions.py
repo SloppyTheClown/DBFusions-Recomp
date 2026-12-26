@@ -76,7 +76,7 @@ def boot(item):
     done = subprocess.run(['powershell', '-ExecutionPolicy', 'Bypass', '-File', str(Path(__file__).with_name('window_test.ps1')),
                            '-exe', options.exe, '-data', str(data), '-tag', tag, '-rom', str(rom),
                            '-steps', f'{taps},shot:end,wait:3000,shot:later'],
-                          capture_output=True, text=True, errors='replace',
+                          capture_output=True, text=True, errors='replace', creationflags=0x08000000 if os.name == 'nt' else 0,
                           env={**os.environ, 'APPDATA': str(data / 'appdata'), 'FUSIONS_TEST_WINDOW': f'{LEFT + place * STEP},{TOP}'})
     log = (port_paths.WORK / f'{tag}.log').read_text('utf-8', 'replace') + (port_paths.WORK / f'{tag}_out.log').read_text('utf-8', 'replace')
     if (data / 'zakuro.log').exists():

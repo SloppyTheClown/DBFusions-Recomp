@@ -6,6 +6,7 @@
  *
  *   FUSIONS_PICTURES=<folder>    wanted.txt in it has a line per picture: <look CRC, hex> <name>; the photo goes to <name>.rgba.
  *                                Six more numbers change the photo, -1 keeps: size body_class pose second_pose motion gender (struct changes)
+ * The port's sharp portraits (loader/portraits.rs) are photos of this kind too: fusions_portrait_want says which one is next.
  *   FUSIONS_OVERRIDE=original    the mod stays out of the way
  *   FUSIONS_PICTURES_LOG=1       what it did, on stderr, LOG_LIMIT lines at most
  *   FUSIONS_PICTURES_HOLD=<n>    game frames the photo of a stance waits (SHOOT_HOLD when not set), for measuring */
@@ -98,12 +99,33 @@ struct changes {
 
 static struct {
     int on, chosen, loading;
+    int portrait;        /* for loader/portraits.rs, not from wanted.txt */
+    int held;            /* game frames the photo has waited, see shoot_hold */
+    int others;          /* steps of other photographers since ours had one */
     uint32_t capture, slot, look;
     char name[NAME_SIZE];
     struct changes changes;
 } job;
 
 /* the game takes its photos without motions, standing as the model is made. Pose, body class and motion only show with them */
+static struct {
+    uint32_t look, finished;
+    int sex, build;
+} portrait;
+/* The port calls these between two frames. The look whose photo is done, whether it came out or not, 0 for none: */
+uint32_t fusions_portrait_finished(void) {
+    uint32_t finished = portrait.finished;
+    portrait.finished = 0;
+    return finished;
+}
+/* and the look to photograph next, 0 for none, the same one until it is done. Zakuro has kept the photo as large as it was drawn when
+ * write_photo touched it. Sex and build pick the icon's standing pose, pose 0 of motion 0 in motion_change_param.bin */
+void fusions_portrait_want(uint32_t look, int sex, int build) {
+    portrait.look = look;
+    portrait.sex = sex;
+    portrait.build = build;
+}
+
 static int moves(const struct changes *changes) {
     return changes->body_class != KEEP || changes->pose != KEEP || changes->second_pose != KEEP || changes->motion != KEEP
         || changes->gender != KEEP;
@@ -189,6 +211,10 @@ static void write_photo(Context *ctx, uint32_t texture) {
     uint32_t pixels = mem_read32(ctx, texture + TEXTURE_PIXELS), seen = 0;
     /* Zakuro leaves what the GPU drew on the host's GPU until the game writes there, a read isn't enough */
     for (uint32_t at = 0; at < WIDTH * HEIGHT * 2; at += TILE_SIZE) mem_write32(ctx, pixels + at, mem_read32(ctx, pixels + at));
+    if (job.portrait) {
+        LOG("%s: taken\n", job.name);
+        return;
+    }
     for (uint32_t at = 0; at < WIDTH * HEIGHT; at += 2) {
         uint32_t two = mem_read32(ctx, pixels + 2 * at);
         for (uint32_t n = at; n < at + 2; n++, two >>= 16) {
@@ -222,7 +248,7 @@ static void write_photo(Context *ctx, uint32_t texture) {
 static void interrupted(void) {
     if (!job.on) return;
     job.on = 0;
-    if (tried_count && !strcmp(tried[tried_count - 1], job.name)) tried_count--;
+    if (!job.portrait && tried_count && !strcmp(tried[tried_count - 1], job.name)) tried_count--;
     LOG("%s: stopped\n", job.name);
 }
 
@@ -241,21 +267,42 @@ static int tables_loaded(Context *ctx) {
     return 1;
 }
 
+/* The battle's timeline photographs the fighters all the time (0x3F81C8, 0x3F8404), with the same photo queue and motions as ours.
+ * With a photo of ours in between, its portraits stayed dark for as long as ours took, and 0x386710 once crashed starting our motion
+ * (2026-12-22, saved battle e1). So none in a battle: this points to the battle, 0 outside one (seen in 50 saved scenes) */
+#define BATTLE 0x007417DCu
+static int in_battle(Context *ctx) { return mem_read32(ctx, BATTLE) != 0; }
+
+/* The photographer that is there while a battle loads, before BATTLE is set, finishes photos that is_photo doesn't know, and the
+ * fourth one crashed the game (e1 with FUSIONS_PICTURES_HOLD=0). So one that gave no photo gets no more of ours. 0: none */
+static uint32_t gave_no_photo;
+
 static void start(Context *ctx, uint32_t capture) {
     static unsigned long long next_look;
     int state = state_of(ctx, capture);
     if (state > STATE_CHOOSE && state != STATE_IDLE) return;
-    if (mem_read32(ctx, capture + CAPTURE_WANTED)) return; /* the game's own come first */
+    if (state == STATE_NEW) gave_no_photo = 0; /* a new one can have the same address */
+    if (capture == gave_no_photo) return;
+    if (in_battle(ctx) || mem_read32(ctx, capture + CAPTURE_WANTED)) return; /* the game's own come first */
     unsigned long long now = GetTickCount64();
-    if (now < next_look || !folder() || closing(ctx, capture) || !tables_loaded(ctx)) return;
+    if (closing(ctx, capture) || !tables_loaded(ctx)) return;
     uint32_t slot = free_slot(ctx, capture);
     if (slot == SLOTS) return;
-    if (!next_wanted(&job.look, job.name, &job.changes)) {
-        next_look = now + 1000;
-        return;
+    int wanted = 0;
+    if (now >= next_look && folder()) {
+        wanted = next_wanted(&job.look, job.name, &job.changes);
+        if (!wanted) next_look = now + 1000;
+    }
+    job.portrait = !wanted;
+    if (!wanted) {
+        /* finished: the port hasn't been told yet, it still asks for the last one */
+        if (!portrait.look || portrait.finished) return;
+        job.look = portrait.look;
+        job.changes = (struct changes){ KEEP, portrait.build, 0, 0, 0, portrait.sex };
+        snprintf(job.name, sizeof job.name, "portrait %08X", job.look);
     }
     job.on = 1;
-    job.chosen = job.loading = 0;
+    job.chosen = job.loading = job.held = job.others = 0;
     job.capture = capture;
     job.slot = slot;
     mem_write32(ctx, capture + CAPTURE_WANTED, 1u << slot);
@@ -274,7 +321,7 @@ static void change_slot(Context *ctx) {
     job.slot = other;
 }
 
-/* our part of a frame, before the game's; 0: give up, the look doesn't load */
+/* our part of a frame, before the game's; 0: give up, the look doesn't load or the game needs the photographer */
 static int work(Context *ctx) {
     int state = state_of(ctx, job.capture);
     uint32_t bit = 1u << job.slot;
@@ -284,15 +331,28 @@ static int work(Context *ctx) {
     }
     if (state == STATE_CHOOSE) {
         uint32_t texture = mem_read32(ctx, last_texture(job.capture, job.slot));
-        if (mem_read32(ctx, job.capture + CAPTURE_FINISHED) & bit && is_photo(ctx, texture)) write_photo(ctx, texture);
-        else LOG("%s: no photo\n", job.name);
-        job.on = 0;
+        if (mem_read32(ctx, job.capture + CAPTURE_FINISHED) & bit && is_photo(ctx, texture)) {
+            write_photo(ctx, texture);
+            if (job.portrait) portrait.finished = job.look;
+            job.on = 0;
+        } else {
+            LOG("%s: no photo\n", job.name);
+            gave_no_photo = job.capture;
+            interrupted(); /* another photographer tries again */
+        }
         return 1;
     }
     if (mem_read32(ctx, job.capture + CAPTURE_WANTED) & bit) change_slot(ctx);
     if (state == STATE_LOAD && ++job.loading > MOST_FRAMES_LOADING) {
         LOG("%s: the look doesn't load\n", job.name);
+        if (job.portrait) portrait.finished = job.look;
         job.on = 0;
+        return 0;
+    }
+    /* a portrait of the game doesn't wait for a stance of ours to play on. Nothing is queued yet before the photo is taken */
+    if ((state == STATE_LOAD || state == STATE_SHOOT)
+        && (in_battle(ctx) || job.held && mem_read32(ctx, job.capture + CAPTURE_WANTED))) {
+        interrupted();
         return 0;
     }
     if (state == STATE_SHOOT) mem_write32(ctx, job.capture + CAPTURE_PICTURE, LAST_PICTURE);
@@ -361,10 +421,17 @@ static int shoot_hold(void) {
     }
     return hold;
 }
+/* Two scenes can be there at once, each with a photographer that has its step every frame. Until 2026-12-22 a step of the other one
+ * stopped our photo, which then started again on that one, and so on. When ours is gone with its scene, only the others have steps */
+enum { MOST_STEPS_OF_OTHERS = 8 };
 RECOMP_OVERRIDE(0x0038B79C) {
     uint32_t capture = ctx->r[0];
     if (!enabled()) TAIL_CALL(RECOMP_ORIGINAL(0x0038B79C));
-    if (job.capture != capture) interrupted();
+    if (job.on && job.capture != capture) {
+        if (++job.others <= MOST_STEPS_OF_OTHERS) TAIL_CALL(RECOMP_ORIGINAL(0x0038B79C));
+        interrupted();
+    }
+    job.others = 0;
     if (job.on && !work(ctx)) {
         mem_write8(ctx, capture + CAPTURE_STATE, STATE_IDLE);
         ctx->r[0] = capture + CAPTURE_MODEL;
@@ -384,12 +451,12 @@ RECOMP_OVERRIDE(0x0038B79C) {
      * advances the active motion controllers (list membership: mode byte +0x1D == 2, see 0x517724) once per game frame, not the
      * capture's own LOAD step (stepping 0x537A68 more there changed nothing). So the capture waits SHOOT_HOLD frames in SHOOT
      * first; the photos then differ (headless 2026-12-21) */
-    static int held;
-    if (job.on && job.chosen && moves(&job.changes) && state_of(ctx, capture) == STATE_SHOOT) {
-        if (held < shoot_hold()) { held++; RETURN_TO(ctx->r[14]); }
-        LOG("%s: photo after %d held frames\n", job.name, held);
+    /* the icons were taken at the stance's start (loader/portraits.rs) */
+    if (job.on && job.chosen && !job.portrait && moves(&job.changes) && state_of(ctx, capture) == STATE_SHOOT) {
+        if (job.held < shoot_hold()) { job.held++; RETURN_TO(ctx->r[14]); }
+        LOG("%s: photo after %d held frames\n", job.name, job.held);
     }
-    held = 0;
+    job.held = 0;
     TAIL_CALL(RECOMP_ORIGINAL(0x0038B79C));
 }
 

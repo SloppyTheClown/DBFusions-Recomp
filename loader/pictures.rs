@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use zakuro_fs::cpk_layer::FileData;
 
 use super::parts::crc32;
-use super::{character_editor, features, read_part};
+use super::{character_editor, features, portraits, read_part};
 
 const FOLDER: &str = character_editor::PICTURES_FOLDER;
 /// in there, for the game's code: the CRC32 of a look and the name for its photo per line
@@ -18,7 +18,7 @@ const WANTED: &str = "wanted.txt";
 const VARIABLE: &str = "FUSIONS_PICTURES";
 
 /// a photo: RGBA, 8 bits each, the top line first
-pub(super) const PHOTO: (usize, usize) = (96, 160);
+const PHOTO: (usize, usize) = (96, 160);
 /// ui/picture/char_icon_*.jtex: a jIMG header, then 64x128 pixels as ETC1A4, of which the game shows the top left 48x70
 const HEADER: usize = 0x80;
 /// in the header: three numbers of the picture's own (the last two are the CRC32 of "char_icon_<number>"). The game doesn't switch
@@ -28,6 +28,10 @@ const PICTURE: (usize, usize) = (64, 128);
 const SHOWN: (usize, usize) = (48, 70);
 /// ETC1A4: 4x4 pixels in 16 bytes
 const PICTURE_SIZE: usize = HEADER + PICTURE.0 * PICTURE.1;
+
+/// the card around an icon: the game's 1,023 icons show nothing outside of it (measured 2026-12-25), so nobody's feet stick out below
+const CARD: (f32, f32) = (47.0, 69.0);
+const CARD_CORNER: f32 = 6.8;
 
 type Pixel = [f32; 4];
 
@@ -39,36 +43,29 @@ pub struct Album {
     mods: String,
     /// by name: the look's CRC32
     wanted: BTreeMap<String, u32>,
-    /// the photos for the loader's lists of poses and bodies: (name, the numbers that change the look for it)
-    references: Vec<(String, String)>,
+    /// the names of those looks
+    looks: Vec<String>,
 }
 
 impl Album {
     /// mods: the state of those in use, as they can change the models
     pub fn new(data_dir: &Path, mods: String) -> Album {
-        Album { folder: data_dir.join(FOLDER), mods, wanted: BTreeMap::new(), references: Vec::new() }
-    }
-
-    /// also the photos of the poses and bodies the loader's lists show, of the game's own character (no mod changes it)
-    pub fn with_references(mut self) -> Album {
-        self.references = character_editor::reference_pictures();
-        self
+        Album { folder: data_dir.join(FOLDER), mods, wanted: BTreeMap::new(), looks: Vec::new() }
     }
 
     /// the picture file of a character; meanwhile: the one to show as long as there is no photo
     pub fn picture(&mut self, look_name: &str, look: &[u8], meanwhile: Vec<u8>) -> Arc<dyn FileData> {
         let name = format!("{look_name}_{:08x}", crc32(&[look, self.mods.as_bytes()].concat()));
         self.wanted.insert(name.clone(), crc32(look_name.as_bytes()));
+        self.looks.push(look_name.to_owned());
         let photo = self.folder.join(format!("{name}.rgba"));
         Arc::new(Picture { photo, look_name: look_name.to_owned(), meanwhile: Arc::new(meanwhile), now: Mutex::default() })
     }
 
     /// tells the game's code which photos to take
     pub fn finish(&self) {
-        let mut lines: String = self.wanted.iter().map(|(name, look)| format!("{look:08x} {name}\n")).collect();
-        // after the new characters, which the game needs more; once a photo is there the game's code skips its line
-        let reference_look = crc32(character_editor::PICTURE_LOOK.as_bytes());
-        lines.extend(self.references.iter().map(|(name, numbers)| format!("{reference_look:08x} {name} {numbers}\n")));
+        portraits::set_photographed(self.looks.iter().cloned());
+        let lines: String = self.wanted.iter().map(|(name, look)| format!("{look:08x} {name}\n")).collect();
         let written = if lines.is_empty() && !self.folder.exists() {
             Ok(())
         } else {
@@ -98,6 +95,9 @@ impl Picture {
         // one from before the mods changed is closer than another character's
         let photo = own.or_else(|| std::fs::read(self.old().pop()?).ok());
         let made = photo.and_then(|photo| picture_file(&photo, &self.meanwhile, &self.look_name));
+        if let Some(made) = &made {
+            portraits::icon_changed(crc32(self.look_name.as_bytes()), made);
+        }
         made.map_or_else(|| self.meanwhile.clone(), Arc::new)
     }
 
@@ -171,23 +171,23 @@ fn picture_file(photo: &[u8], like: &[u8], look_name: &str) -> Option<Vec<u8>> {
     }
     let mut file = like[..HEADER].to_vec();
     file[OWN_NUMBERS].copy_from_slice(&own_numbers(look_name));
-    file.extend(etc1a4(&shrink(&without_background(photo))));
+    file.extend(etc1a4(&shrink(&without_background(photo, PHOTO))));
     Some(file)
 }
 
 /// the game smooths the edge of the figure into the photo's background, which is pure magenta (character_pictures.c): takes that out
 /// again, only next to see-through pixels, so a pink character keeps its colour
-pub(super) fn without_background(photo: &[u8]) -> Vec<u8> {
+pub(super) fn without_background(photo: &[u8], (width, height): (usize, usize)) -> Vec<u8> {
     let mut clean = photo.to_vec();
-    let is_empty = |x: usize, y: usize| photo[(y * PHOTO.0 + x) * 4 + 3] == 0;
-    for y in 0..PHOTO.1 {
-        for x in 0..PHOTO.0 {
-            let mut rows = y.saturating_sub(1)..(y + 2).min(PHOTO.1);
-            let at_edge = rows.any(|y| (x.saturating_sub(1)..(x + 2).min(PHOTO.0)).any(|x| is_empty(x, y)));
+    let is_empty = |x: usize, y: usize| photo[(y * width + x) * 4 + 3] == 0;
+    for y in 0..height {
+        for x in 0..width {
+            let mut rows = y.saturating_sub(1)..(y + 2).min(height);
+            let at_edge = rows.any(|y| (x.saturating_sub(1)..(x + 2).min(width)).any(|x| is_empty(x, y)));
             if is_empty(x, y) || !at_edge {
                 continue;
             }
-            let pixel = &mut clean[(y * PHOTO.0 + x) * 4..][..4];
+            let pixel = &mut clean[(y * width + x) * 4..][..4];
             // the share of magenta, as much as there can be: it has no green
             let share = pixel[0].min(pixel[2]).saturating_sub(pixel[1]);
             let kept = 255 - share;
@@ -196,6 +196,16 @@ pub(super) fn without_background(photo: &[u8]) -> Vec<u8> {
         }
     }
     clean
+}
+
+/// how much of a pixel is on the card, 0 to 1, in a picture so many times the icon's size
+pub(super) fn on_card(x: usize, y: usize, times: usize) -> f32 {
+    let past = |at: usize, size: f32| {
+        let at = (at as f32 + 0.5) / times as f32;
+        (CARD_CORNER - at).max(at - (size - CARD_CORNER)).max(0.0)
+    };
+    let outside = past(x, CARD.0).hypot(past(y, CARD.1)) - CARD_CORNER;
+    (0.5 - outside * times as f32).clamp(0.0, 1.0)
 }
 
 /// to the size the game shows, colours count as much as they can be seen
@@ -222,7 +232,7 @@ fn shrink(photo: &[u8]) -> Vec<Pixel> {
                 }
             }
             let seen = sum[3].max(f32::MIN_POSITIVE);
-            picture[y * PICTURE.0 + x] = [sum[0] / seen, sum[1] / seen, sum[2] / seen, sum[3] / weights];
+            picture[y * PICTURE.0 + x] = [sum[0] / seen, sum[1] / seen, sum[2] / seen, sum[3] / weights * on_card(x, y, 1)];
         }
     }
     picture
@@ -317,26 +327,17 @@ fn etc1(block: &[Pixel; 16]) -> u64 {
 mod tests {
     use super::*;
 
-    /// the lines that character_pictures.c reads: the look, a name, then six numbers for a pose or body photo
     #[test]
-    fn asks_for_the_pose_and_body_photos() {
-        let data = std::env::temp_dir().join(format!("zakuro-references-{}", std::process::id()));
-        Album::new(&data, String::new()).with_references().finish();
-        let wanted = std::fs::read_to_string(data.join(FOLDER).join(WANTED)).unwrap();
-        let lines: Vec<Vec<&str>> = wanted.lines().map(|line| line.split(' ').collect()).collect();
-        let poses = character_editor::POSE_NAMES.len();
-        // every pose twice, every body the table names but "No look"
-        assert_eq!(lines.len(), poses * 2 + 21);
-        assert!(lines.iter().all(|line| line.len() == 8 && line[0] == "d4fe5c07"));
-        assert!(lines.iter().all(|line| line[2..].iter().all(|number| number.parse::<i32>().is_ok())));
-        let names: std::collections::BTreeSet<&str> = lines.iter().map(|line| line[1]).collect();
-        assert_eq!(names.len(), lines.len());
-        assert!(wanted.contains("d4fe5c07 idle_21 2 0 21 0 -1 0\n"));
-        assert!(wanted.contains("d4fe5c07 idle2_05 2 0 0 5 39 0\n"));
-        assert!(wanted.contains("d4fe5c07 body_1_4 4 1 0 0 -1 0\n"));
-        assert_eq!(character_editor::body_picture(1 | 4 << 8).as_deref(), Some("body_1_4"));
-        assert_eq!(character_editor::pose_picture(poses as u32, false), None);
-        std::fs::remove_dir_all(&data).unwrap();
+    fn a_card_has_round_corners() {
+        for times in [1, 4, 5] {
+            let at = |x: usize, y: usize| on_card(x * times + times / 2, y * times + times / 2, times);
+            assert!([at(0, 0), at(46, 0), at(0, 68), at(46, 68), at(47, 30), at(20, 69)].iter().all(|seen| *seen < 1e-5));
+            assert!([at(0, 30), at(46, 30), at(20, 0), at(20, 68), at(6, 6)].iter().all(|seen| *seen > 1.0 - 1e-5));
+        }
+        // the most any of the game's icons shows there (corners differ a little: 0.07 to 0.2, 0.47 to 0.6, 0.87 to 0.93)
+        for (x, y, shown) in [(2, 0, 0.0), (3, 0, 0.13), (4, 0, 0.55), (5, 0, 0.9), (6, 0, 1.0), (1, 1, 0.0), (2, 1, 0.47)] {
+            assert!((on_card(x, y, 1) - shown).abs() < 0.1, "{x} {y}: {}", on_card(x, y, 1));
+        }
     }
 
     /// a block's colours, from the ETC1 standard
@@ -381,7 +382,7 @@ mod tests {
         // beside the see-through one: grey with half magenta, and grey alone
         photo[4..8].copy_from_slice(&[180, 53, 180, 255]);
         photo[PHOTO.0 * 4..][..4].copy_from_slice(&[127, 127, 127, 255]);
-        let clean = without_background(&photo);
+        let clean = without_background(&photo, PHOTO);
         assert_eq!(clean[4..8], [105, 105, 105, 128]);
         assert_eq!(clean[PHOTO.0 * 4..][..4], [127, 127, 127, 255]);
         assert_eq!(clean[8..12], pink);

@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from port_paths import ASSETS, OLD_SAVE, RELEASE  # noqa: E402
 
-ROM = RELEASE / 'game/Dragon Ball Fusions (USA) (Decrypted).3ds'      # the update is beside it
+ROM = RELEASE / 'roms/Dragon Ball Fusions (USA) (Decrypted).3ds'      # the update is beside it
 SAVE_IN_DATA = 'user/savedata/00040000001AA900'
 WORK = ASSETS / 'modpacks/boot'
 

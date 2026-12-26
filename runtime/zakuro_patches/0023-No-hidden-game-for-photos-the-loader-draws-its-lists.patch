@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 21:27:35 -0500
+Subject: [PATCH] No hidden game for photos, the loader draws its lists itself
+
+---
+ crates/zakuro/src/cli.rs |  4 ----
+ crates/zakuro/src/lib.rs | 26 ++++----------------------
+ 2 files changed, 4 insertions(+), 26 deletions(-)
+
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index 5829e9c..7ff9cff 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -26,8 +26,6 @@ pub struct Options {
+     pub interpreter: bool,
+     /// play no sound (shh)
+     pub mute: bool,
+-    /// only take the photos for the mod loader's lists, hidden (photo_maker.rs)
+-    pub take_pictures: bool,
+     /// start in full screen, like F11
+     pub fullscreen: bool,
+     /// where the window opens, so full screen lands on that screen
+@@ -104,7 +102,6 @@ pub fn parse() -> Result<Options, String> {
+         data: None,
+         interpreter: false,
+         mute: false,
+-        take_pictures: false,
+         fullscreen: false,
+         at: None,
+         focus_pad: false,
+@@ -155,7 +152,6 @@ pub fn parse() -> Result<Options, String> {
+             }
+             "--interpreter" => options.interpreter = true,
+             "--mute" => options.mute = true,
+-            crate::photo_maker::OPTION => options.take_pictures = true,
+             "--fullscreen" => options.fullscreen = true,
+             "--focus-pad" => options.focus_pad = true,
+             "--state-save" => options.state_save = Some(args.next().ok_or("--state-save needs a file")?),
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 8222c5e..275b5fc 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -17,7 +17,6 @@ mod colour_panel;
+ mod convert_page;
+ pub mod mod_loader;
+ mod mod_window;
+-mod photo_maker;
+ mod present;
+ mod pro_controller;
+ #[allow(dead_code)]
+@@ -146,7 +145,7 @@ pub(crate) fn without_update(system: &System) -> bool {
+ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
+ 
+-    let mut options = match cli::parse() {
++    let options = match cli::parse() {
+         Ok(options) => options,
+         Err(message) => {
+             eprintln!("zakuro: {message}");
+@@ -155,7 +154,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+     };
+     // started w/o a game (from Steam or a double click) it plays the one in roms\, a folder that is there
+     // from the first start, as that is what tells a release's folder too
+-    if linked.is_some() && options.rom.is_none() && !options.test_pattern && options.headless.is_none() && !options.take_pictures {
++    if linked.is_some() && options.rom.is_none() && !options.test_pattern && options.headless.is_none() {
+         release::roms_dir();
+     }
+     // a portable release keeps the GPU's pipeline cache in its documents\ too (zakuro-gpu reads this)
+@@ -174,18 +173,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+     }
+ 
+     let data_dir = options.data.clone().map(PathBuf::from).map(release::or_portable).or_else(release::data_dir).or_else(default_data_dir);
+-    // the photos are taken w/ a data folder that is thrown away, and w/o a log so the game's own stays
+-    let mut photo_maker = None;
+-    let data_dir = if options.take_pictures {
+-        photo_maker = data_dir.as_deref().and_then(photo_maker::PhotoMaker::new);
+-        let Some(maker) = &photo_maker else { return };
+-        std::env::set_var("ZAKURO_CACHE_DIR", maker.data_dir().join("cache"));
+-        options.headless = Some(0);
+-        Some(maker.data_dir().to_path_buf())
+-    } else {
+-        data_dir
+-    };
+-    if let Some(dir) = data_dir.as_ref().filter(|_| photo_maker.is_none()) {
++    if let Some(dir) = &data_dir {
+         // a release keeps its log in logs\ beside the game, not in the data folder
+         report::to_file(&release::logs_dir().unwrap_or_else(|| dir.clone()));
+         release::make_folders(dir);
+@@ -264,12 +252,6 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+ 
+     if let Some(frames) = app.options.headless {
+         app.start();
+-        if let (Some(maker), Some(game)) = (&mut photo_maker, &mut app.game) {
+-            maker.run(&mut game.system);
+-            // it lets go of its files first, the maker deletes them
+-            app.game = None;
+-            return;
+-        }
+         if let Some(game) = &mut app.game {
+             run_headless(&mut game.system, frames);
+             if let Some(file) = app.options.state_save.clone() {
+@@ -926,7 +908,7 @@ impl App {
+     /// there beforehand say nothing about which game is wanted. A game named on the command line is what is wanted
+     fn is_first_start(&self) -> bool {
+         let named = self.options.rom.as_deref().is_some_and(|rom| !release::is_in_roms(Path::new(rom)));
+-        let by_hand = self.options.headless.is_none() && !self.options.take_pictures && self.options.state_load.is_none();
++        let by_hand = self.options.headless.is_none() && self.options.state_load.is_none();
+         self.linked.is_some() && by_hand && !named && set_up_name().is_some_and(|folder| !self.settings.set_up.contains(&folder))
+     }
+ 

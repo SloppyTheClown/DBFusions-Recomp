@@ -184,22 +184,37 @@ pub fn paths(original: ReadOriginal, _size: u64) -> Result<Vec<String>, FsError>
 
 /// a file of a CPK, unpacked; None when the CPK doesn't have it
 pub fn read_file(original: ReadOriginal, size: u64, path: &str) -> Result<Option<Vec<u8>>, FsError> {
+    let mut found = [None];
+    read_files(original, size, &[path], &mut found)?;
+    let [file] = found;
+    Ok(file)
+}
+
+/// the files of a CPK, unpacked, put into found where that has none yet
+pub fn read_files(original: ReadOriginal, size: u64, paths: &[&str], found: &mut [Option<Vec<u8>>]) -> Result<(), FsError> {
     let header = Table::read(original, 0)?;
     let toc_at = header.number(0, "TocOffset")?;
     let toc = Table::read(original, toc_at)?;
-    let wanted = sort_key(path);
-    let Some(row) = toc.paths()?.iter().position(|path| sort_key(path) == wanted) else { return Ok(None) };
-    let at = toc.number(row, "FileOffset")? + toc_at.min(header.number(0, "ContentOffset")?);
-    let length = toc.number(row, "FileSize")?;
-    if at.checked_add(length).is_none_or(|end| end > size) {
-        return Err(BAD);
+    let content_at = toc_at.min(header.number(0, "ContentOffset")?);
+    let mut rows = HashMap::new();
+    for (row, path) in toc.paths()?.iter().enumerate() {
+        rows.entry(sort_key(path)).or_insert(row);
     }
-    let mut data = vec![0; length as usize];
-    original(at, &mut data);
-    if data.starts_with(b"CRILAYLA") {
-        return unlayla(&data).map(Some).ok_or(FsError::BadRomFs("a file of a CPK can't be unpacked"));
+    for (path, found) in paths.iter().zip(found).filter(|(_, found)| found.is_none()) {
+        let Some(&row) = rows.get(&sort_key(path)) else { continue };
+        let at = toc.number(row, "FileOffset")? + content_at;
+        let length = toc.number(row, "FileSize")?;
+        if at.checked_add(length).is_none_or(|end| end > size) {
+            return Err(BAD);
+        }
+        let mut data = vec![0; length as usize];
+        original(at, &mut data);
+        if data.starts_with(b"CRILAYLA") {
+            data = unlayla(&data).ok_or(FsError::BadRomFs("a file of a CPK can't be unpacked"))?;
+        }
+        *found = Some(data);
     }
-    Ok(Some(data))
+    Ok(())
 }
 
 /// unpacks CRILAYLA: LZ read from the end to the start, the first 0x100 bytes are stored after it; the same as in modkit/cpk.py

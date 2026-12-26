@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Fri, 25 Dec 2026 15:35:23 -0500
+Subject: [PATCH] The console build goes to a 3DS in the network
+
+---
+ crates/zakuro/src/lib.rs      | 26 +++++++++++++++++++++++++-
+ crates/zakuro/src/menus.rs    |  7 +++++++
+ crates/zakuro/src/settings.rs |  5 ++++-
+ 3 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 1fdacd0..0c0b4c6 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -14,6 +14,8 @@ mod menus;
+ mod microphone;
+ mod character_page;
+ mod colour_panel;
++mod console_sync;
++mod console_window;
+ mod convert_page;
+ pub mod mod_loader;
+ mod mod_window;
+@@ -271,6 +273,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         setup: SetupScreen::default(),
+         checked: None,
+         updater: Updater::default(),
++        console: console_window::Console::default(),
+         dropped: Vec::new(),
+         data_dir,
+         game: None,
+@@ -585,6 +588,8 @@ struct App {
+     /// the game file that was checked last and its whole update
+     checked: Option<(PathBuf, Option<PathBuf>)>,
+     updater: Updater,
++    /// sends the console build to a 3DS
++    console: console_window::Console,
+     /// the files dropped on the window since the last frame
+     dropped: Vec<PathBuf>,
+     menus: Menus,
+@@ -1792,6 +1797,12 @@ impl App {
+             Action::DownloadUpdate => self.updater.download(),
+             Action::InstallUpdate => self.install_update(event_loop),
+             Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
++            Action::Console => self.console.open(),
++            Action::ShowConsoleBuilds => {
++                if let Some(folder) = console_window::folder().filter(|folder| std::fs::create_dir_all(folder).is_ok()) {
++                    show_folder(&folder);
++                }
++            }
+             Action::Recompile(games) => self.recompile(games, false),
+             Action::DownloadCompiler(games) => self.recompile(games, true),
+             Action::Mods(program_id) if program_id == zakuro_core::version::game() => {
+@@ -2465,6 +2476,7 @@ impl App {
+         let case = self.radar_case.as_ref();
+         let (back_button, map_closes) = (self.back_button.as_ref(), self.map_closes);
+         menus.hotkeys = settings.hotkeys.clone();
++        let (console, data_dir) = (&mut self.console, self.data_dir.clone());
+         let own = program_id.is_some_and(|id| settings.has_own(id));
+         let stopped = paused || menus.over_game();
+         let mut actions = Vec::new();
+@@ -2494,7 +2506,12 @@ impl App {
+                     menus.search_box(ui.ctx(), search_at, search_place, search_scale);
+                     menus.colours.ui(ui.ctx(), colours_at, colour_button_at);
+                 }
+-                None => actions.extend(setup.ui(ui)),
++                None => {
++                    actions.extend(setup.ui(ui));
++                    if console_window::corner_button(ui.ctx()) {
++                        actions.push(Action::Console);
++                    }
++                }
+             }
+             actions.extend(menus.settings(ui.ctx(), settings, own));
+             actions.extend(menus.game_settings(ui.ctx(), settings));
+@@ -2508,6 +2525,13 @@ impl App {
+                 actions.extend(menus.keyboard(ui.ctx(), request));
+             }
+             actions.extend(updater.window(ui.ctx()));
++            let wanted = console.window(ui.ctx(), &mut settings.console_address, data_dir.as_deref());
++            if wanted.save {
++                settings.save();
++            }
++            if wanted.show_folder {
++                actions.push(Action::ShowConsoleBuilds);
++            }
+             menus.skip_question(ui.ctx());
+             menus.message(ui.ctx());
+         });
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 0140972..e77c46d 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -46,6 +46,10 @@ pub enum Action {
+     DownloadUpdate,
+     InstallUpdate,
+     ShowReleases,
++    /// open the window that sends the console build to a 3DS
++    Console,
++    /// show the folder for the console build
++    ShowConsoleBuilds,
+     /// recompile these games of the library, one after another
+     Recompile(Vec<Wanted>),
+     /// download a compiler, then recompile these games of the library w/ it
+@@ -832,6 +836,9 @@ impl Menus {
+                 if has_mods && wide(ui, "Mods") {
+                     actions.push(Action::Mods(zakuro_core::version::game()));
+                 }
++                if crate::console_window::folder().is_some() && wide(ui, "Nintendo 3DS…") {
++                    actions.push(Action::Console);
++                }
+                 if wide(ui, "Multiplayer") {
+                     self.multiplayer_open = true;
+                 }
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 7053558..e6585c0 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -690,6 +690,8 @@ pub struct Settings {
+     pub set_up: std::collections::BTreeSet<String>,
+     /// look for a newer release at the start
+     pub check_for_updates: bool,
++    /// the address of a 3DS for the console build, when it isn't found by itself
++    pub console_address: String,
+     /// a picture behind the library
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+@@ -787,6 +789,7 @@ impl Default for Settings {
+             without_update: std::collections::BTreeSet::new(),
+             set_up: std::collections::BTreeSet::new(),
+             check_for_updates: true,
++            console_address: String::new(),
+             background: None,
+             background_opacity: 0.35,
+             hotkeys: Hotkeys::default(),
+@@ -987,7 +990,7 @@ mod tests {
+ 
+     #[test]
+     fn missing_fields_take_their_defaults() {
+-        let settings: Settings = toml::from_str("mute = true\n[keys]\na = \"KeyK\"\n").unwrap();
++        let settings: Settings = toml::from_str("mute = true\nsend_to_console = true\n[keys]\na = \"KeyK\"\n").unwrap();
+         assert!(settings.mute);
+         assert_eq!(settings.keys.a, KeyCode::KeyK);
+         assert_eq!(settings.keys.b, Keys::default().b);

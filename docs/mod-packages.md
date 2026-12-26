@@ -43,6 +43,8 @@ The package form, how the port serves files from zips, the tool, the tests.
 | `rows` | `table`, `rows` | changes fields of rows that the game has |
 | `character` | `like` or `replace`; optional `name`, `full_name`, `description`, `icon`, `look`, `listed`, `fields`, `moves` | a new character (a copy of `like` with changes), or changes to one of the game's |
 | `ex_fusion` | `result`, `first`, `second`; optional `skill`, `rank`, `energy`, `conditions` | who two characters become; a pair the game already has is changed |
+| `transformation` | `name`, `characters`, `hair`, `aura`, ...: [below](#transformations-and-fusions-in-battle) | a new form that characters can use in battle, like Super Saiyan |
+| `battle_fusion` | `result`, `first`, `second`, `moves`; optional `move` | two characters of a team who can fuse in the middle of a battle, like Goten and Trunks |
 | `avatar` | `name`, `file` | a created character (552 bytes, an `.avt`); the player puts it into the save in the loader |
 | `texture` | `file` | a picture for the emulator's custom textures, `tex1_<w>x<h>_<hash>_<format>.png` |
 | `feature` | `feature` | the mod needs this addition of the port: `skip_cutscenes`, `skip_notifications`, `character_search`, `added_characters` |
@@ -77,7 +79,35 @@ The package form, how the port serves files from zips, the tool, the tests.
 * `skill`, `rank` (C, B, A, S, G) and `energy` of a fusion may be left out if the game has a fusion with the same result, or with `like` as
   the result; otherwise the package must give them.
 * A character can be in at most 10 EX fusions, the created hero in 344. The game has no check for this, so the loader leaves the next one out.
+* A new character can always do an EX fusion with the created hero: without one in its package (`first` `0x0`) it gets the one of `like`,
+  with the same skill, rank, energy and levels but no story conditions. Players see it in the Save Editor under "Fused with".
 * `rows` can't add rows, and refuses tables whose ids are not unique. The list is in `loader/parts.rs`.
+
+### Transformations and fusions in battle
+```json
+{"key": "potential", "type": "transformation", "name": "Potential Unleashed", "description": "Self\nPotential Unleashed", "label": "PU",
+ "boost": 100, "speed": 0, "turns": 3, "energy": 5,
+ "hair": "vhair_039a", "hair_color": "#FF2BC6", "hair_color_2": "#20F0FF", "eyes": "#20F0FF",
+ "aura": "#FFFFFF", "glow": "#FFFFFF", "rainbow": true, "characters": [{"character": "0x100", "level": 1}]}
+{"key": "fusion", "type": "battle_fusion", "result": "@kallohan", "first": "0x241", "second": "0x100",
+ "moves": [["0x...", "0x...", "0x..."]]}
+```
+A **transformation** is a Special Move its characters have in every battle, on top of the moves they equipped. The save doesn't change.
+* `characters` (1 to 32) with the level each needs. `0x0` is the created hero. Enemies with the same character have the move too.
+* `boost`: percent more power and guard (0 to 1600, default 100, Super Saiyan's). `speed`: percent (-100 to 1600, default 0).
+  `turns`: 1 to 99, default 3. `energy`: Ki it costs, 0 to 10, default 5.
+* `hair`: `own` (default), `super_saiyan` (the hair and colours Super Saiyan gives; no colours then) or a hair: the game's name for it,
+  `"0x..."` or `@key` of a `part`. `hair_color`, `hair_color_2` (many hairs have a second colour) and `eyes`: without them the character's own.
+* `aura`: colour of the flames, `glow`: of the shine on the body (default: same as `aura`). `rainbow: true` lets both change through all colours.
+* `label`: 1 to 8 letters over the fighter's head; default: the first letters of the name's words.
+* The game has room for **4 transformations** of mods at the same time. One more is left out, with a line in the log.
+
+A **battle_fusion** gives both characters the move "Fusion" when they are in the same team. After 3 turns, or when the battle ends, they split.
+* `result` is a real character of its own, so its stats decide how strong the fusion is. Usually a new `character` in the same package.
+* `moves`: the fused fighter's three moves for each ten levels: 1 to 10 lists, the last one counts for all higher levels. Give the id of a
+  **version** of the move (`ex_skill_equip_param.bin` +4). Versions have ranks from C to G and bonuses that go with them, and the game's own
+  fusions climb through them. A general move id also works, but then the fighter always gets the first version, rank C, the weakest.
+* `move`: another fusion move than the normal one, `0x28bee6b1`.
 
 ### `last_start.json`
 `<data>/mods/last_start.json` is written by the game at each start: which mods it left out and why. The loader shows it at the mod.
@@ -96,6 +126,8 @@ and the file stays as it is.
   voice, pose) and *dressed as* the one the mod was made for. The converter guesses both, by the look's name or by the models, and
   you can change the guess. What the two would turn into (Super Saiyan and so on) is not taken over.
 * Models of a download that the look doesn't use stay in the package as spare parts, to choose in the character editor.
+* **Models that lack textures** they say they have can crash the game. The page lists them, and "Repair them in the package" (on) puts the game's own light textures in. For a package that
+  is installed already the loader shows a yellow caution sign beside its name; its Details say what is wrong and save a repaired copy.
 * What it can't place is left out and listed. It needs the game's `.3ds` with the update's `.cia` beside it, to know the game's files.
 * The same from a command line, for checks: the example `mod_converter_tool` (header of `loader/mod_converter_tool.rs`).
 
@@ -124,6 +156,7 @@ and the file stays as it is.
 | File | What |
 |---|---|
 | `characters.rs` | new characters and EX fusions |
+| `battle.rs` | transformations and fusions in battle: rows in the game's tables, and what `mods/battle_forms` needs to know |
 | `messages.rs` | adds names and profiles to the game's texts |
 | `parts.rs` | new parts, looks and rows: gives the numbers, changes the tables |
 | `pictures.rs` | the cards' pictures of new characters, from the photos the game takes |
@@ -153,7 +186,7 @@ and the file stays as it is.
   damaged packages. Needs the example `dump_romfs_file` (command in its header). About 20 s.
 * `python tests/modpack_parts_test.py <packages with parts>`: the changed tables byte for byte against a second implementation in Python;
   numbers after an update, another order and another mod in front. About a minute.
-* `python tests/modpack_fusions_test.py`: characters and EX fusions, checked the same way; broken packages and the limits. About 10 s.
+* `python tests/modpack_fusions_test.py`: characters, EX fusions, transformations and fusions in battle, checked the same way; broken packages and the limits. About 10 s.
 * `python tests/modpack_rules_test.py`: ids, versions, order, downloads, refused items. A few seconds.
 * `python tests/mod_library_test.py [steps] [seed]`: the loader's code (`loader/mod_library.rs`) and `modpack.py` do the same random
   changes to two folders and must agree after each one. Needs the example `mod_library_tool`. About 20 s.

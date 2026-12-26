@@ -1,0 +1,689 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 16:34:35 -0500
+Subject: [PATCH] Radar smaller and without gaps, a battle's too, the map
+ whole, the right stick for the camera and the map
+
+---
+ crates/zakuro/src/colour_panel.rs |  15 +-
+ crates/zakuro/src/gamepad.rs      |  25 +++
+ crates/zakuro/src/lib.rs          | 101 ++++++++---
+ crates/zakuro/src/menus.rs        |   2 +
+ crates/zakuro/src/radar.rs        | 279 ++++++++++++++++++++++--------
+ 5 files changed, 314 insertions(+), 108 deletions(-)
+
+diff --git a/crates/zakuro/src/colour_panel.rs b/crates/zakuro/src/colour_panel.rs
+index 5abbb7f..cb506dc 100644
+--- a/crates/zakuro/src/colour_panel.rs
++++ b/crates/zakuro/src/colour_panel.rs
+@@ -668,26 +668,29 @@ impl ColourPicker {
+     }
+ 
+     /// the page over the bottom screen at (x, y, width, height), in points, w/ the button's corner somewhere else if that is given
+-    pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32), button_at: Option<(f32, f32)>) {
++    pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32), button_at: Option<Rect>) {
+         let Some(panel) = self.panel.clone() else { return };
+         let (x, y, width, height) = at;
+         let scale = (width / SCREEN.x).min(height / SCREEN.y);
+         let origin = Pos2::new(x, y);
+         let to_screen = |rect: Rect| Rect::from_min_max(origin + rect.min.to_vec2() * scale, origin + rect.max.to_vec2() * scale);
+         let point = |at: Pos2| origin + at.to_vec2() * scale;
+-        let button = to_screen(BUTTON);
+-        let button = button_at.map_or(button, |(x, y)| Rect::from_min_size(Pos2::new(x, y), button.size()));
++        let button = button_at.unwrap_or_else(|| to_screen(BUTTON));
++        let button_scale = button.height() / BUTTON.height();
+         let font = |size: f32| FontId::proportional(size * scale);
+         let mut button_clicked = false;
+         egui::Area::new(egui::Id::new("colour button")).fixed_pos(button.min).constrain(false).show(ctx, |ui| {
+             let (rect, response) = ui.allocate_exact_size(button.size(), Sense::click());
+             let focused = if self.custom { self.focus == Some(Focus::Done) } else { self.on_button };
+             let painter = ui.painter();
+-            game_button(painter, rect, scale, focused || response.hovered());
++            game_button(painter, rect, button_scale, focused || response.hovered());
+             let text = if self.custom { "Confirm" } else { "Custom Color" };
+-            painter.text(rect.center(), Align2::CENTER_CENTER, text, font(11.0), INK);
++            // a small button's text may fill more of it, and the letter of its key is left of that text's middle
++            let small = if button_at.is_some() { 1.2 } else { 1.0 };
++            let aside = if button_at.is_some() && !self.custom { 7.0 * button_scale } else { 0.0 };
++            painter.text(rect.center() - Vec2::new(aside, 0.0), Align2::CENTER_CENTER, text, FontId::proportional(11.0 * small * button_scale), INK);
+             if !self.custom {
+-                badge(painter, Pos2::new(rect.right() - 13.0 * scale, rect.center().y), scale, "Y");
++                badge(painter, Pos2::new(rect.right() - 13.0 * button_scale, rect.center().y), button_scale, "Y");
+             }
+             button_clicked = response.clicked();
+         });
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 02caea7..ef10ad8 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -129,6 +129,22 @@ fn sticks(state: &mut InputState, [x, y]: [f32; 2], [cx, cy]: [f32; 2]) {
+     }
+ }
+ 
++/// The C stick presses the D-pad too, in eight directions, for a game that turns its camera with that.
++pub fn camera_stick(mut state: InputState) -> InputState {
++    // sin 22.5 degrees: a direction between two presses both
++    const SHARE: f32 = 0.38;
++    let (x, y) = (state.c_stick_x, state.c_stick_y);
++    let far = x.hypot(y);
++    if far > DEADZONE {
++        for (button, share) in [(PadState::RIGHT, x / far), (PadState::LEFT, -x / far), (PadState::UP, y / far), (PadState::DOWN, -y / far)] {
++            if share > SHARE {
++                state.buttons.set(button, true);
++            }
++        }
++    }
++    state
++}
++
+ /// a controller button as a person would call it
+ pub fn button_name(button: Button) -> &'static str {
+     match button {
+@@ -159,6 +175,15 @@ pub fn button_name(button: Button) -> &'static str {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn the_c_stick_turns_the_camera() {
++        let pressed = |x, y| camera_stick(InputState { c_stick_x: x, c_stick_y: y, ..InputState::default() }).buttons;
++        assert_eq!(pressed(0.0, 0.05), PadState::empty());
++        assert_eq!(pressed(0.9, 0.1), PadState::RIGHT);
++        assert_eq!(pressed(-0.6, 0.6), PadState::LEFT | PadState::UP);
++        assert_eq!(pressed(0.0, -1.0), PadState::DOWN);
++    }
++
+     /// w/ no controller, or no way to ask for one, the keyboard's input goes thru as it was
+     #[test]
+     fn no_controller_leaves_the_keyboard_alone() {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 894635e..977fe08 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -91,9 +91,9 @@ pub trait GameOverlay {
+         false
+     }
+ 
+-    /// called after touches_top: does the bottom screen show a map now that belongs in the top one's corner
+-    fn shows_map(&mut self) -> bool {
+-        false
++    /// called after touches_top: the map that the bottom screen shows now and that belongs in the top one's corner
++    fn shows_map(&mut self) -> Option<ShownMap> {
++        None
+     }
+ 
+     /// the same for a message on the bottom screen that the player has to see while the top one has nothing
+@@ -123,6 +123,15 @@ pub trait GameOverlay {
+ 
+ pub use colour_panel::{ColourChoice, ColourPanel};
+ 
++/// a map on the bottom screen, see Overlay::shows_map
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ShownMap {
++    /// the field's, which fills the screen
++    Field,
++    /// a battle's round one
++    Battle,
++}
++
+ /// a search box over the game, at the top of its bottom screen
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct SearchBox {
+@@ -221,7 +230,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         cutscene: None,
+         hurrying: false,
+         touches_top: false,
+-        shows_map: false,
++        shows_map: None,
+         shows_message: false,
+         map_is_large: false,
+         held_before: PadState::empty(),
+@@ -592,7 +601,7 @@ struct App {
+     /// the top screen alone is shown and takes the touches
+     touches_top: bool,
+     /// the overlay wants the bottom screen's map on the top one: in the corner, or over all of it after a click
+-    shows_map: bool,
++    shows_map: Option<ShownMap>,
+     shows_message: bool,
+     map_is_large: bool,
+     /// the buttons held when ask_to_skip last looked
+@@ -777,8 +786,13 @@ impl ApplicationHandler for App {
+             WindowEvent::MouseInput { state, button, .. } => {
+                 if button == MouseButton::Left {
+                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
+-                    if self.mouse_down && self.map_place().is_some_and(|top| self.map_is_large || radar::Radar::new(top).has(self.cursor)) {
+-                        self.map_is_large = !self.map_is_large;
++                    // the large map takes touches itself ("Help", another view), a click beside it closes it
++                    if self.mouse_down && self.map_place().is_some_and(|(top, map)| match self.map_is_large {
++                        true => !self.large_map_touched().is_some_and(|picture| has(picture, self.cursor)),
++                        false => radar::Radar::new(top, map).has(self.cursor),
++                    }) {
++                        self.toggle_map();
++                        self.mouse_down = false;
+                     }
+                     self.touch();
+                 }
+@@ -1257,6 +1271,7 @@ impl App {
+                 }
+                 KeyCode::F1 => self.pause(),
+                 KeyCode::F2 => self.switch_screens(),
++                KeyCode::F3 if self.map_place().is_some() => self.toggle_map(),
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+@@ -1293,6 +1308,9 @@ impl App {
+             } else if button == gilrs::Button::LeftThumb && self.menus.search.is_some() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
+                 // the left stick's click, while no console button is on it, for a system's own on-screen keyboard
+                 self.menus.toggle_search();
++            } else if button == gilrs::Button::RightThumb && self.map_place().is_some() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
++                // the right stick's click, while no console button is on it: the radar large and back
++                self.toggle_map();
+             }
+         }
+     }
+@@ -1302,9 +1320,19 @@ impl App {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+     }
+ 
+-    /// the top screen's picture while the map is on it
+-    fn map_place(&self) -> Option<Viewport> {
+-        self.inset_place().filter(|_| self.shows_map)
++    /// the top screen's picture while a map is on it, and which one
++    fn map_place(&self) -> Option<(Viewport, ShownMap)> {
++        self.inset_place().zip(self.shows_map)
++    }
++
++    /// between the radar in the corner and the large map
++    fn toggle_map(&mut self) {
++        self.map_is_large = !self.map_is_large && self.map_place().is_some();
++    }
++
++    /// where the field's map is while it's large: a touch on it is one on the bottom screen
++    fn large_map_touched(&self) -> Option<Viewport> {
++        self.map_place().filter(|&(_, map)| self.map_is_large && map == ShownMap::Field).map(|(top, _)| radar::map_picture(top))
+     }
+ 
+     /// the top screen's picture if something of the bottom one can go on it. Not on a turned or halved picture
+@@ -1321,7 +1349,7 @@ impl App {
+         let size = window.inner_size();
+         let (top, bottom) = self.places(size);
+         // w/ the top screen alone there's nothing to touch, unless the game put it there
+-        let Some(bottom) = bottom.or(top.filter(|_| self.touches_top)) else {
++        let Some(bottom) = bottom.or(self.large_map_touched()).or(top.filter(|_| self.touches_top)) else {
+             self.keyboard.touch(None);
+             return;
+         };
+@@ -1818,7 +1846,7 @@ impl App {
+             self.cutscene = None;
+             self.hurrying = false;
+             self.touches_top = false;
+-            self.shows_map = false;
++            self.shows_map = None;
+             self.shows_message = false;
+             return;
+         }
+@@ -1886,9 +1914,9 @@ impl App {
+         // a game waiting on its keyboard waits for the user, not running
+         let typing = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some());
+         let playing = self.game.is_some() && !self.paused && !self.menus.over_game() && self.menus.skip_prompt.is_none() && !typing;
+-        // Tab or a controller's right trigger, or the right stick's click while ZR has the trigger, whichever no console button is on
+-        let free = |button: gilrs::Button| self.settings.pad.map().iter().all(|&(_, bound)| bound != button);
+-        let trigger = [gilrs::Button::RightTrigger2, gilrs::Button::RightThumb].into_iter().find(|&button| free(button));
++        // Tab, or a controller's right trigger while no console button is on it. (It was the right stick's click too, until that
++        // surprised someone; it is the map's now.)
++        let trigger = Some(gilrs::Button::RightTrigger2).filter(|trigger| self.settings.pad.map().iter().all(|(_, bound)| bound != trigger));
+         let pad = self.focused || !self.options.focus_pad;
+         let fast = playing && (self.hurrying || self.fast_forward_key || (pad && trigger.is_some_and(|trigger| self.gamepads.holding(trigger))));
+         if fast {
+@@ -1986,6 +2014,10 @@ impl App {
+         if game.replay.is_none() {
+             self.withheld |= self.menus.colours.pad(&mut input);
+         }
++        // the game turns its camera with the D-pad and does nothing with the C stick, which a controller's right stick is
++        if self.overlay.is_some() && game.replay.is_none() && !self.menus.colours.is_open() {
++            input = gamepad::camera_stick(input);
++        }
+         input.buttons &= !self.withheld;
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+@@ -2004,8 +2036,8 @@ impl App {
+             self.cutscene = overlay.cutscene(pressed).filter(|_| game.replay.is_none());
+             self.hurrying = overlay.hurries();
+             self.touches_top = overlay.touches_top(self.layout == settings::Screens::TopOnly);
+-            self.shows_map = overlay.shows_map() && game.replay.is_none();
+-            self.map_is_large &= self.shows_map;
++            self.shows_map = overlay.shows_map().filter(|_| game.replay.is_none());
++            self.map_is_large &= self.shows_map.is_some();
+             self.shows_message = overlay.shows_message() && game.replay.is_none();
+             self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+@@ -2234,7 +2266,8 @@ impl App {
+             .map(ago);
+         let program_id = self.program_id();
+         let (top, bottom) = self.window.as_ref().map_or((None, None), |window| self.places(window.inner_size()));
+-        let radar = self.map_place().filter(|_| !self.map_is_large).map(radar::Radar::new);
++        let map = self.map_place();
++        let map_is_large = self.map_is_large;
+         let called = self.bar_called();
+         let bar = self.game.is_some() && menus::bar_shows(&self.settings, self.is_full_screen(), self.menus.menu_open, called);
+         let bar_pixels = if bar { self.top_bar_pixels() } else { 0 };
+@@ -2268,14 +2301,18 @@ impl App {
+         let search_at = (search_at.0 / points, (search_at.1 / points).max(bar_comes), search_at.2 / points);
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+         // w/ the top screen alone it goes left of the character, under the title: these are the top screen's columns and lines
+-        // The button goes under "Rotate Chara." on the right, its own place would be over the race's name.
++        // The button, "Custom Color" or "Confirm", is small and beside the race's name under the colors (user, 2026-12-23)
+         let colour_button_at = top.filter(|_| bottom.is_none()).map(|top| {
+-            let line = top.height / 240.0;
+-            ((top.x + top.width - 154.0 * line) / points, (top.y + 20.0 * line) / points)
++            let line = top.height / 240.0 / points;
++            let corner = egui::pos2(top.x / points, top.y / points) + egui::vec2(130.0, 178.0) * line;
++            egui::Rect::from_min_size(corner, egui::vec2(100.0, 19.0) * line)
+         });
+         let colours_at = bottom.map(|screen| (screen.x, screen.y, screen.width, screen.height)).or_else(|| {
++            // As much as there is between the hint (it ends at line 51), the character and the race's name (from line 178 on): the page
++            // begins 6 columns and 35 lines into this. Wider, the colors would be over the hair they are for.
+             let (top, line) = top.map(|top| (top, top.height / 240.0))?;
+-            Some((top.x + 4.0 * line, top.y + 36.0 * line, top.width * 0.56, 200.0 * line))
++            const SCALE: f32 = 0.8;
++            Some((top.x + (3.0 - 6.0 * SCALE) * line, top.y + (54.0 - 35.0 * SCALE) * line, 320.0 * SCALE * line, 240.0 * SCALE * line))
+         });
+         let colours_at = colours_at.unwrap_or((0.0, 0.0, size.width as f32, size.height as f32));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+@@ -2291,8 +2328,11 @@ impl App {
+                         actions.extend(menus.top_bar(ui.ctx(), fps, fast, stopped, single));
+                     }
+                     actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, paused, updater, saved.as_deref()));
+-                    if let Some(radar) = &radar {
+-                        radar.paint(ui.ctx(), points);
++                    match map {
++                        Some((top, ShownMap::Field)) if map_is_large => radar::paint_beside(ui.ctx(), top, points),
++                        Some((top, map)) if map_is_large => radar::Radar::large(top, map).paint(ui.ctx(), points),
++                        Some((top, map)) => radar::Radar::new(top, map).paint(ui.ctx(), points),
++                        None => {}
+                     }
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+@@ -2339,8 +2379,12 @@ impl App {
+         };
+         let right = right.unwrap_or_else(|| blank(Screen::Top));
+         let room_for_bar = self.room_for_bar();
+-        let inset = self.map_place().map(|top| if self.map_is_large { radar::whole(top) } else { radar::Radar::new(top).inset() });
+-        let inset = inset.or_else(|| self.inset_place().filter(|_| self.shows_message).map(radar::message));
++        let inset = self.map_place().map(|(top, map)| match (self.map_is_large, map) {
++            (true, ShownMap::Field) => radar::whole(top),
++            (true, ShownMap::Battle) => radar::Radar::large(top, map).inset(),
++            (false, _) => radar::Radar::new(top, map).inset(),
++        });
++        let inset = inset.or_else(|| self.inset_place().filter(|_| self.shows_message).map(radar::whole));
+         let Some(backend) = &mut self.backend else { return };
+         backend.set_top_bar(room_for_bar);
+         backend.set_inset(inset);
+@@ -2427,6 +2471,11 @@ fn shown_right(system: &mut System) -> Option<(zakuro_core::Screen, Option<GpuSc
+ /// keeps the renderer kind referenced even when a backend feature is off
+ const _: RendererKind = RendererKind::Software;
+ 
++/// is the place in the rectangle
++fn has(area: Viewport, (x, y): (f32, f32)) -> bool {
++    x >= area.x && y >= area.y && x < area.x + area.width && y < area.y + area.height
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index f04c2f0..25d6a0a 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1078,6 +1078,8 @@ impl Menus {
+                     }
+                     SettingsTab::Controls => {
+                         ui.heading("Keyboard");
++                        let own = "Tab, held down: high speed. F3 or the right stick's click: the radar large and small again, with the top screen alone.";
++                        ui.label(RichText::new(own).weak());
+                         egui::Grid::new("controls").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                             for (i, (name, key)) in settings.keys.all_mut().into_iter().enumerate() {
+                                 ui.label(name);
+diff --git a/crates/zakuro/src/radar.rs b/crates/zakuro/src/radar.rs
+index defbb30..b69750f 100644
+--- a/crates/zakuro/src/radar.rs
++++ b/crates/zakuro/src/radar.rs
+@@ -1,100 +1,210 @@
+-//! With the top screen alone shown: the bottom screen's map in its corner, inside a dragon radar, or over all of it after a click.
+-//! The presenter draws the map itself (zakuro_gpu::Inset), the radar around it is drawn here, over that.
+-use egui::{Color32, Pos2, Stroke, Vec2};
++//! With the top screen alone shown: the bottom screen's map in its corner, inside a dragon radar ("the radar"), or large ("the map").
++//! The presenter draws the map itself (zakuro_gpu::Inset), what is around it is drawn here, over that.
++use crate::ShownMap;
++use egui::{Color32, ColorImage, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
+ use zakuro_common::Screen;
+ use zakuro_gpu::{Inset, Viewport};
+ 
+-// in lines of the top screen, which has 240 whatever the window's size
+-/// the radar's middle, from the picture's right edge and its top
++/// The radar is drawn in units of its own. A line of the top screen, which has 240 whatever the window's size, has this many
++/// (three quarters of the first one, which was too large: user, 2026-12-23).
++const SIZE: f32 = 0.75;
++/// its middle, from the picture's right edge and its top. In a battle the goal's text is above it
+ const FROM_RIGHT: f32 = 49.0;
+ const FROM_TOP: f32 = 56.0;
++const FROM_TOP_BATTLE: f32 = 79.0;
+ /// how far the map goes from there, and the case around it
+ const MAP: f32 = 34.0;
+ const CASE: f32 = 42.0;
+-/// how much of the bottom screen's 240 lines the round map is high: the player is in the middle, the texts at the lower edge stay outside
+-const MAP_LINES: f32 = 168.0;
+-/// The round map is drawn in this many strips. Their corners stick out by up to a strip's height, which is far less than the case is wide.
+-const STRIPS: usize = 34;
++/// the button on top ends this far from the middle
++const BUTTON: f32 = 49.0;
++/// a battle's map made large, in lines of the top screen from its middle to the case's edge
++const LARGE: f32 = 104.0;
++/// The round map is drawn in strips this many pixels high. Their corners stick out by about as much, which the case covers.
++const STRIP: f32 = 2.0;
+ 
+ #[derive(Clone, Copy, PartialEq, Debug)]
+ pub struct Radar {
+     x: f32,
+     y: f32,
+-    /// pixels a line of the top screen
+-    line: f32,
++    /// pixels a unit
++    unit: f32,
++    map: ShownMap,
+ }
+ 
+ impl Radar {
+     /// the radar in the corner of the top screen's picture
+-    pub fn new(top: Viewport) -> Radar {
+-        let line = top.height / Screen::Top.height() as f32;
+-        Radar { x: top.x + top.width - FROM_RIGHT * line, y: top.y + FROM_TOP * line, line }
++    pub fn new(top: Viewport, map: ShownMap) -> Radar {
++        let unit = top.height / Screen::Top.height() as f32 * SIZE;
++        let from_top = match map {
++            ShownMap::Field => FROM_TOP,
++            ShownMap::Battle => FROM_TOP_BATTLE,
++        };
++        // whole pixels: the case is a picture, between them it would be blurred
++        Radar { x: (top.x + top.width - FROM_RIGHT * unit).round(), y: (top.y + from_top * unit).round(), unit, map }
++    }
++
++    /// the radar large in the middle, for a battle's map
++    pub fn large(top: Viewport, map: ShownMap) -> Radar {
++        let unit = top.height / Screen::Top.height() as f32 * LARGE / CASE;
++        Radar { x: (top.x + top.width / 2.0).round(), y: (top.y + top.height / 2.0 + 3.0 * unit).round(), unit, map }
+     }
+ 
+     pub fn has(&self, (x, y): (f32, f32)) -> bool {
+-        (x - self.x).hypot(y - self.y) <= CASE * self.line
++        (x - self.x).hypot(y - self.y) <= CASE * self.unit
+     }
+ 
+     /// the map in it
+     pub fn inset(&self) -> Inset {
+-        let radius = MAP * self.line;
+-        let height = 2.0 * radius * Screen::Bottom.height() as f32 / MAP_LINES;
+-        let width = height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
+-        let strip = 2.0 * radius / STRIPS as f32;
+-        let clips = (0..STRIPS).map(|index| {
+-            let (above, below) = (index as f32 * strip - radius, (index + 1) as f32 * strip - radius);
++        // where on the bottom screen the middle is, and how many of its lines the glass shows
++        let (middle, lines) = match self.map {
++            // the player is in the middle, the texts at the lower edge stay outside
++            ShownMap::Field => ((160.0, 120.0), 168.0),
++            // the round map (its panes "Picture_map" and "Null_grid": 34 below the screen's middle, 120 wide)
++            ShownMap::Battle => ((160.0, 154.0), 121.0),
++        };
++        let radius = MAP * self.unit;
++        let line = 2.0 * radius / lines;
++        let picture = Viewport {
++            x: self.x - middle.0 * line,
++            y: self.y - middle.1 * line,
++            width: Screen::Bottom.width() as f32 * line,
++            height: Screen::Bottom.height() as f32 * line,
++        };
++        let strips = (2.0 * radius / STRIP).ceil() as usize;
++        let clips = (0..strips).map(|index| {
++            let (above, below) = (index as f32 * STRIP - radius, (index + 1) as f32 * STRIP - radius);
+             // where the circle is widest in the strip
+             let nearest = if above < 0.0 && below > 0.0 { 0.0 } else { above.abs().min(below.abs()) };
+             let half = (radius * radius - nearest * nearest).max(0.0).sqrt();
+-            Viewport { x: self.x - half, y: self.y + above, width: 2.0 * half, height: strip }
++            Viewport { x: self.x - half, y: self.y + above, width: 2.0 * half, height: STRIP }
+         });
+-        Inset { picture: Viewport { x: self.x - width / 2.0, y: self.y - height / 2.0, width, height }, clips: clips.collect() }
++        Inset { picture, clips: clips.collect() }
+     }
+ 
+     /// the case, the glass with its lines, and the button on top. points is how many pixels a point has
+     pub fn paint(&self, ctx: &egui::Context, points: f32) {
+-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("dragon radar")));
+-        let line = self.line / points;
+-        let middle = Pos2::new(self.x / points, self.y / points);
+-        let (dark, white, shade) = (Color32::from_rgb(52, 56, 62), Color32::from_rgb(238, 240, 242), Color32::from_rgb(176, 182, 190));
+-        // the button, half of it behind the case
+-        let button = egui::Rect::from_center_size(middle - Vec2::new(0.0, (CASE + 2.0) * line), Vec2::new(15.0, 9.0) * line);
+-        painter.rect_filled(button.expand(line), 2.5 * line, dark);
+-        painter.rect_filled(button, 2.0 * line, shade);
+-        painter.rect_filled(egui::Rect::from_min_size(button.min, Vec2::new(button.width(), 2.5 * line)), 2.0 * line, white);
+-        // the lines on the glass
+-        let grid = Stroke::new(0.5 * line, Color32::from_rgba_unmultiplied(190, 255, 170, 70));
+-        for step in -2..=2 {
+-            let away = step as f32 * MAP / 3.0;
+-            let half = (MAP * MAP - away * away).sqrt() * line;
+-            let away = away * line;
+-            painter.line_segment([middle + Vec2::new(away, -half), middle + Vec2::new(away, half)], grid);
+-            painter.line_segment([middle + Vec2::new(-half, away), middle + Vec2::new(half, away)], grid);
+-        }
+-        // the case: rings from the glass out
+-        let ring = |from: f32, to: f32, colour: Color32| painter.circle_stroke(middle, (from + to) / 2.0 * line, Stroke::new((to - from) * line, colour));
+-        ring(MAP - 0.5, MAP + 1.2, dark);
+-        ring(MAP + 1.0, MAP + 3.2, shade);
+-        ring(MAP + 3.0, CASE - 1.0, white);
+-        ring(CASE - 1.2, CASE, dark);
++        let half = ((CASE + 1.0) * self.unit).ceil();
++        let above = ((BUTTON + 1.0) * self.unit).ceil();
++        let size = [2 * half as usize, (above + half) as usize];
++        let id = egui::Id::new("dragon radar");
++        let kept = ctx.data(|data| data.get_temp::<TextureHandle>(id)).filter(|texture| texture.size() == size);
++        let texture = kept.unwrap_or_else(|| {
++            let texture = ctx.load_texture("dragon radar", case(size, half, above, self.unit), TextureOptions::LINEAR);
++            ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
++            texture
++        });
++        let rect = Rect::from_min_size(Pos2::new((self.x - half) / points, (self.y - above) / points), Vec2::new(size[0] as f32, size[1] as f32) / points);
++        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, id));
++        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+     }
+ }
+ 
+-/// the first of the bottom screen's lines that the large map shows: from about line 208 on there are "Help" and a hint for its own touches
+-const FIRST_LINE: f32 = 12.0;
++/// a color and how much of what is below it covers
++type Paint = ([f32; 3], f32);
+ 
+-/// the map over the whole top screen: as wide as that, what is then too high is cut off, mostly below
+-pub fn whole(top: Viewport) -> Inset {
+-    let height = top.width * Screen::Bottom.height() as f32 / Screen::Bottom.width() as f32;
+-    // a wide top screen would cut off too much, there the map is stretched
+-    let height = height.min(top.height * 1.25);
+-    Inset { picture: Viewport { y: top.y - height * FIRST_LINE / Screen::Bottom.height() as f32, height, ..top }, clips: vec![top] }
++/// paints above over below
++fn over(above: Paint, below: Paint) -> Paint {
++    let cover = above.1 + below.1 * (1.0 - above.1);
++    if cover <= 0.0 {
++        return ([0.0; 3], 0.0);
++    }
++    let mix = |at: usize| (above.0[at] * above.1 + below.0[at] * below.1 * (1.0 - above.1)) / cover;
++    ([mix(0), mix(1), mix(2)], cover)
++}
++
++/// The radar without its map, as a picture whose middle is half from the left and above from the top. Worked out for each pixel, so there
++/// are no steps at its edges and no gaps between its parts, whatever the size.
++fn case(size: [usize; 2], half: f32, above: f32, unit: f32) -> ColorImage {
++    let pixels = (0..size[0] * size[1]).map(|index| {
++        let x = ((index % size[0]) as f32 + 0.5 - half) / unit;
++        let y = ((index / size[0]) as f32 + 0.5 - above) / unit;
++        let (color, cover) = case_at(x, y, 1.0 / unit);
++        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
++        Color32::from_rgba_unmultiplied(byte(color[0]), byte(color[1]), byte(color[2]), byte(cover))
++    });
++    ColorImage::new(size, pixels.collect())
++}
++
++/// the radar's color at a place, in its units from its middle; pixel is how large one is
++fn case_at(x: f32, y: f32, pixel: f32) -> Paint {
++    const DARK: [f32; 3] = [0.16, 0.18, 0.21];
++    let away = x.hypot(y);
++    // 1 inside an edge, 0 outside, in between on the pixels it goes through
++    let inside = |distance: f32| (0.5 - distance / pixel).clamp(0.0, 1.0);
++    let grey = |light: f32| [0.93 * light, 0.95 * light, 0.98 * light];
++    // the button on top, partly behind the case: a rounded box
++    let box_edge = |half_width: f32, top: f32, bottom: f32, round: f32| {
++        let from = (x.abs() - (half_width - round)).max(0.0);
++        let middle = (top + bottom) / 2.0;
++        let up = ((y - middle).abs() - ((bottom - top) / 2.0 - round)).max(0.0);
++        from.hypot(up) - round
++    };
++    let button_light = 1.0 - 0.42 * ((y + BUTTON) / 7.0).clamp(0.0, 1.0);
++    let mut paint = (DARK, inside(box_edge(8.5, -BUTTON, -38.0, 2.6)));
++    paint = over((grey(button_light), inside(box_edge(7.4, -BUTTON + 1.1, -38.0, 2.0))), paint);
++    // the glass: its lines, darker toward the edge, light from the upper left on it
++    if away < MAP + 1.0 {
++        let spacing = MAP / 3.0;
++        let from_line = |at: f32| (at - (at / spacing).round() * spacing).abs() - 0.22;
++        let line = inside(from_line(x).min(from_line(y)));
++        let edge = ((away / MAP - 0.72) / 0.28).clamp(0.0, 1.0);
++        paint = ([0.0, 0.10, 0.02], 0.55 * edge * edge);
++        paint = over(([0.75, 1.0, 0.67], 0.28 * line), paint);
++        let shine = 1.0 - ((x + 13.0) / 17.0).hypot((y + 19.0) / 9.0);
++        paint = over(([1.0; 3], 0.30 * shine.clamp(0.0, 1.0)), paint);
++    }
++    // the case: a dark edge, a white ring that is round like a tube, a dark groove at the glass
++    let ring = |from: f32, to: f32| inside(away - to) * inside(from - away);
++    paint = over((DARK, ring(MAP - 0.6, CASE)), paint);
++    let (inner, outer) = (MAP + 0.9, CASE - 1.0);
++    let across = ((away - inner) / (outer - inner) * 2.0 - 1.0).clamp(-1.0, 1.0);
++    // how far the surface leans toward the light, which comes from above and a little from the left
++    let toward_light = if away > 0.0 { (-0.45 * x - 0.89 * y) / away } else { 0.0 };
++    let light = 0.86 + 0.22 * across * toward_light - 0.10 * across * across;
++    over((grey(light), ring(inner, outer)), paint)
+ }
+ 
+-/// all of the bottom screen in the middle of the top one, in its own size: for a message while the top screen has nothing
+-pub fn message(top: Viewport) -> Inset {
++/// the map large on the top screen: all of the bottom screen in its own shape, with "Help" and the hint for its own touches
++pub fn map_picture(top: Viewport) -> Viewport {
+     let width = top.height * Screen::Bottom.width() as f32 / Screen::Bottom.height() as f32;
+-    let picture = Viewport { x: top.x + (top.width - width) / 2.0, width, ..top };
++    Viewport { x: (top.x + (top.width - width) / 2.0).round(), width: width.round(), ..top }
++}
++
++/// what is left of the top screen beside that: in the map's own color, which gets darker toward the corners, and a cross to close it
++pub fn paint_beside(ctx: &egui::Context, top: Viewport, points: f32) {
++    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("beside the map")));
++    let map = map_picture(top);
++    // the map's own colors at its left and right edge, from the top to the bottom (from pictures of it, 2026-12-23)
++    let shades: [(f32, [u8; 3]); 5] = [(0.0, [8, 62, 0]), (0.27, [16, 132, 0]), (0.5, [22, 146, 0]), (0.73, [16, 132, 0]), (1.0, [8, 62, 0])];
++    for (left, right) in [(top.x, map.x), (map.x + map.width, top.x + top.width)] {
++        if right <= left {
++            continue;
++        }
++        let mut mesh = egui::Mesh::default();
++        for (at, [red, green, blue]) in shades {
++            let y = (top.y + top.height * at) / points;
++            for x in [left, right] {
++                mesh.colored_vertex(Pos2::new(x / points, y), Color32::from_rgb(red, green, blue));
++            }
++        }
++        for band in 0..shades.len() as u32 - 1 {
++            mesh.add_triangle(2 * band, 2 * band + 1, 2 * band + 2);
++            mesh.add_triangle(2 * band + 1, 2 * band + 3, 2 * band + 2);
++        }
++        painter.add(mesh);
++    }
++    let line = top.height / Screen::Top.height() as f32 / points;
++    let middle = Pos2::new((top.x + top.width) / points, top.y / points) + Vec2::new(-16.0, 16.0) * line;
++    painter.circle(middle, 9.0 * line, Color32::from_rgb(20, 24, 20), Stroke::new(1.2 * line, Color32::from_rgb(8, 219, 33)));
++    for lean in [-1.0, 1.0] {
++        let arm = Vec2::new(3.6, 3.6 * lean) * line;
++        painter.line_segment([middle - arm, middle + arm], Stroke::new(1.6 * line, Color32::WHITE));
++    }
++}
++
++/// all of the bottom screen in the middle of the top one, in its own size: the large map, or a message while the top screen has nothing
++pub fn whole(top: Viewport) -> Inset {
++    let picture = map_picture(top);
+     Inset { picture, clips: vec![picture] }
+ }
+ 
+@@ -106,35 +216,52 @@ mod tests {
+ 
+     #[test]
+     fn the_radar_is_inside_the_corner() {
+-        let radar = Radar::new(TOP);
+-        assert!(radar.x + CASE * 2.0 < TOP.x + TOP.width && radar.y - (CASE + 8.0) * 2.0 > TOP.y);
+-        assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 80.0, radar.y)));
+-        assert!(!radar.has((radar.x + 80.0, radar.y + 80.0)));
++        for map in [ShownMap::Field, ShownMap::Battle] {
++            let radar = Radar::new(TOP, map);
++            assert!(radar.x + CASE * radar.unit < TOP.x + TOP.width && radar.y - BUTTON * radar.unit > TOP.y);
++            assert!(radar.has((radar.x, radar.y)) && radar.has((radar.x + 60.0, radar.y)));
++            assert!(!radar.has((radar.x + 60.0, radar.y + 60.0)));
++            let large = Radar::large(TOP, map);
++            assert!(large.y - BUTTON * large.unit >= TOP.y && large.y + CASE * large.unit <= TOP.y + TOP.height);
++        }
+     }
+ 
+     /// strips that leave no gap, inside the map's picture, and never beyond the case
+     #[test]
+     fn the_strips_make_a_circle() {
+-        let radar = Radar::new(TOP);
+-        let Inset { picture, clips } = radar.inset();
+-        assert_eq!(clips.len(), STRIPS);
+-        for pair in clips.windows(2) {
+-            assert!((pair[0].y + pair[0].height - pair[1].y).abs() < 0.01);
++        for radar in [Radar::new(TOP, ShownMap::Field), Radar::new(TOP, ShownMap::Battle), Radar::large(TOP, ShownMap::Battle)] {
++            let Inset { picture, clips } = radar.inset();
++            for pair in clips.windows(2) {
++                assert!((pair[0].y + pair[0].height - pair[1].y).abs() < 0.01);
++            }
++            assert!(clips.last().unwrap().y + STRIP >= radar.y + MAP * radar.unit);
++            for clip in &clips {
++                assert!(clip.x >= picture.x && clip.x + clip.width <= picture.x + picture.width);
++                for y in [clip.y, clip.y + clip.height] {
++                    assert!((clip.x - radar.x).hypot(y - radar.y) < (CASE - 1.0) * radar.unit);
++                }
++            }
+         }
+-        for clip in &clips {
+-            assert!(clip.x >= picture.x && clip.x + clip.width <= picture.x + picture.width);
+-            for y in [clip.y, clip.y + clip.height] {
+-                assert!((clip.x - radar.x).hypot(y - radar.y) < (CASE - 2.0) * radar.line);
++    }
++
++    /// the case has no gap between the map and its outer edge, in any direction, and nothing beyond that but the button
++    #[test]
++    fn the_case_is_closed() {
++        for step in 0..360 {
++            let (sine, cosine) = (step as f32).to_radians().sin_cos();
++            for away in [MAP, MAP + 1.0, MAP + 3.0, CASE - 1.0, CASE - 0.5] {
++                assert!(case_at(away * cosine, away * sine, 0.3).1 > 0.99, "{away} at {step} degrees");
+             }
++            assert!(case_at(20.0 * cosine, 20.0 * sine, 0.3).1 < 0.6, "the map can be seen");
+         }
++        assert_eq!(case_at(0.0, CASE + 0.5, 0.3).1, 0.0);
++        assert!(case_at(0.0, -CASE - 2.0, 0.3).1 > 0.99, "the button");
+     }
+ 
+     #[test]
+-    fn the_whole_map_fills_the_screen() {
++    fn the_large_map_is_whole() {
+         let Inset { picture, clips } = whole(TOP);
+-        assert_eq!(clips, [TOP]);
+-        assert!((picture.x, picture.width) == (TOP.x, TOP.width) && picture.y < TOP.y && picture.height > TOP.height);
+-        let line = picture.height / 240.0;
+-        assert!((TOP.y + TOP.height - picture.y) / line < 208.0, "Help shows");
++        assert_eq!(clips, [picture]);
++        assert!(picture.height == TOP.height && picture.width == 640.0 && picture.x == 180.0);
+     }
+ }

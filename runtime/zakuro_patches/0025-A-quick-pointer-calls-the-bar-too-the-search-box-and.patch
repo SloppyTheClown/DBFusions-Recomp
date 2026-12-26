@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 21:47:15 -0500
+Subject: [PATCH] A quick pointer calls the bar too, the search box and frame
+ rate stay clear of it
+
+---
+ crates/zakuro/src/lib.rs   | 8 +++++++-
+ crates/zakuro/src/menus.rs | 7 +++++--
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 18382a3..05c6c5a 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -759,6 +759,10 @@ impl ApplicationHandler for App {
+             WindowEvent::CursorMoved { position, .. } => {
+                 self.cursor = (position.x as f32, position.y as f32);
+                 self.pointer_in_window = true;
++                // here too, not only once a frame: a quick pointer is out of the window again by then
++                if self.cursor.1 < self.top_bar_pixels() as f32 {
++                    self.bar_called_until = self.bar_called_until.max(Some(Instant::now() + BAR_AFTER_POINTER));
++                }
+                 self.touch();
+                 self.tilt();
+             }
+@@ -2198,7 +2202,9 @@ impl App {
+         let points = gui.ctx.pixels_per_point();
+         self.menus.top_bar = bar_pixels as f32 / points;
+         let search_at = bottom.map_or((0.0, 0.0, size.width as f32), |screen| (screen.x, screen.y, screen.width));
+-        let search_at = (search_at.0 / points, search_at.1 / points, search_at.2 / points);
++        // a bar that hides by itself comes over the picture, it must not come over the box someone is about to click
++        let bar_comes = if self.settings.show_top_bar && self.settings.auto_hide_top_bar { TOP_BAR as f32 } else { 0.0 };
++        let search_at = (search_at.0 / points, (search_at.1 / points).max(bar_comes), search_at.2 / points);
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+         let colours_at = bottom.map_or((0.0, 0.0, size.width as f32, size.height as f32), |screen| (screen.x, screen.y, screen.width, screen.height));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index df37c2f..72e5e20 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -726,9 +726,12 @@ impl Menus {
+         }
+         if let Some(fps) = fps {
+             // clicks go thru to the screen under it
+-            egui::Area::new(egui::Id::new("fps")).fixed_pos(egui::pos2(8.0, 8.0)).interactable(false).show(&ctx, |ui| {
++            let place = egui::Area::new(egui::Id::new("fps")).interactable(false);
++            // the search box may have the upper corner
++            let place = if self.search.is_some() { place.anchor(egui::Align2::RIGHT_BOTTOM, Vec2::splat(-8.0)) } else { place.fixed_pos(egui::pos2(8.0, 8.0)) };
++            place.show(&ctx, |ui| {
+                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                    ui.label(RichText::new(format!("{fps:.0} fps")).monospace());
++                    ui.add(egui::Label::new(RichText::new(format!("{fps:.0} fps")).monospace()).extend());
+                 });
+             });
+         }

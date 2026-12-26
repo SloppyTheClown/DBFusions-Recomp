@@ -15,3 +15,8 @@ jp-1.0.0	541CF8	548820	8	ldr r0,[r0,#8] and falls into the search for a part; th
 1.0.0	6FDD25	630CE1	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version
 eu-1.0.0	6FDD25	6F6D05	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version
 jp-1.0.0	6FDD25	6F5CB5	1	the character maker's mode byte, 1 after 6FDD24: the same 12 reads of [6FDD24 + 1] in every version
+jp-1.0.0	42F640	431264	112	the caller of 40B510 / 40E1F4 with a fighter: the same 28 instructions
+1.0.0	4DEBA4	44E5CC	4	slot 1 of the table of the step that gives a fighter its new look (6DDB7C), between 4DF060 and the plain slots that every step has
+jp-1.0.0	4DEBA4	4DBF04	4	slot 1 of the table of the step that gives a fighter its new look (6DDB7C), between 4DF060 and the plain slots that every step has
+1.0.0	4FE63C	469460	4	the step of the scene with the logos, which this version doesn't have: the movie's (4F9DA8) instead, title_first.c does nothing there
+jp-1.0.0	4FE63C	4F6D98	4	the step of the scene with the logos, which this version doesn't have: the movie's (4F9DA8) instead, title_first.c does nothing there

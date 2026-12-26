@@ -1,5 +1,5 @@
 //! what mod packages change in the game's tables: new or replaced parts, characters' looks, fields of rows; characters.rs has the
-//! characters and EX fusions
+//! characters and EX fusions, battle.rs the in-battle fusions and transformations
 //! all of it is in pac/root.jarc, which is changed in memory; the numbers given to new parts are kept in <data>/slots.json:
 //! a part has the number it got first for good, whatever happens to the order or the mod's version, as saves hold it
 //! format: docs/mod-packages.md; put into Zakuro by fix_zakuro.py
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use zakuro_fs::cpk_layer::{CpkFile, FileData};
 
+use super::battle::{BattleFusion, Form};
 use super::characters::{Character, CharacterSlot, Fusion, FusionSlot, GameFile};
 use super::pictures::Album;
 use super::{jarc, placed, Need, Place};
@@ -27,22 +28,22 @@ const PARAM: &str = "chara/param/";
 pub const LOOKS: &str = "chara/param/configure.jarc/";
 pub const LOOK_SIZE: usize = 0x120;
 /// where a look has its part ids: body, leg, head, hair, face, exfp, item, as numbered in ids
-const LOOK_PARTS: usize = 0xF8;
+pub(super) const LOOK_PARTS: usize = 0xF8;
 /// row sizes of part_*, part_v*, make_*
-const PART_ROW: usize = 0x1C;
-const SHOWN_ROW: usize = 0xF4;
+pub(super) const PART_ROW: usize = 0x1C;
+pub(super) const SHOWN_ROW: usize = 0xF4;
 const MAKE_ROW: usize = 0x30;
 /// what comes after a part_* row's id
 pub const PART_FIELDS: usize = PART_ROW - 4;
 /// in a part_v* row: the part_* ids, one per body type (58A818)
-const SHOWN_PARTS: Range<usize> = 0x18..0x34;
+pub(super) const SHOWN_PARTS: Range<usize> = 0x18..0x34;
 /// in a make_* row: for which races and sexes it is listed (58CB2C)
 const MAKE_FLAGS: Range<usize> = 0x26..0x2F;
 /// rows the game has room for in a part table, and entries in a list of the creation screen
 const MAX_PARTS: usize = 2048;
 const MAX_CHOICES: usize = 200;
 const SLOTS_FORMAT: u32 = 1;
-const NO_PART: u32 = u32::MAX;
+pub(super) const NO_PART: u32 = u32::MAX;
 
 /// the parts a package can have, as numbered in part ids
 #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -56,10 +57,10 @@ pub enum Kind {
 }
 
 /// all kinds of part ids, the table at 6FC1DC
-const KINDS: [&str; 15] =
+pub(super) const KINDS: [&str; 15] =
     ["", "body", "leg", "head", "hair", "face", "exfp", "item", "vbody", "vleg", "vhead", "vhair", "vface", "vexfp", "vitem"];
 /// from a kind to the one of its part_v* ids
-const SHOWN: u32 = 7;
+pub(super) const SHOWN: u32 = 7;
 /// the tables at 6FC624 and 6FC634
 const SEXES: [&str; 3] = ["m", "f", "mask"];
 const LETTERS: [&str; 10] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "mask"];
@@ -255,11 +256,14 @@ pub struct Changes {
     pub rows: Vec<Rows>,
     pub characters: Vec<Character>,
     pub fusions: Vec<Fusion>,
+    pub battle_fusions: Vec<BattleFusion>,
+    pub forms: Vec<Form>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.parts.is_empty() && self.looks.is_empty() && self.rows.is_empty() && self.characters.is_empty() && self.fusions.is_empty()
+        let no_battle = self.battle_fusions.is_empty() && self.forms.is_empty();
+        self.parts.is_empty() && self.looks.is_empty() && self.rows.is_empty() && self.characters.is_empty() && self.fusions.is_empty() && no_battle
     }
 }
 
@@ -339,6 +343,10 @@ pub struct Made {
     pub messages: BTreeMap<u32, String>,
     /// rows of the EX fusion table after the game's own, by their place there
     pub fusions: BTreeMap<usize, Vec<u8>>,
+    /// the characters the mods named
+    pub names: super::characters::CharacterNames,
+    /// the transformations for the game's code, each as the text it reads (battle.rs)
+    pub forms: Vec<String>,
 }
 
 /// the numbers "@" stands for: a mod's own by their keys, those of the mods it needs by "<mod's id>/<key>"
@@ -488,6 +496,19 @@ impl Tables {
         }
         for fusion in &changes.fusions {
             self.change_fusion(owner, title, fusion, &likes, &ids).map_err(|error| format!("{}: {error}", fusion.key))?;
+        }
+        for character in changes.characters.iter().filter(|character| character.replace.is_none()) {
+            let id = ids[character.key.as_str()];
+            // the character is fine without it
+            if let Err(error) = self.hero_fusion(owner, title, character, id, likes.get(&id).copied().unwrap_or(id)) {
+                log::warn!("mods: {title}: {} gets no EX fusion with the created hero: {error}", character.key);
+            }
+        }
+        for fusion in &changes.battle_fusions {
+            self.change_battle_fusion(title, fusion, &ids).map_err(|error| format!("{}: {error}", fusion.key))?;
+        }
+        for form in &changes.forms {
+            self.change_form(owner, title, form, &ids).map_err(|error| format!("{}: {error}", form.key))?;
         }
         for rows in &changes.rows {
             self.change_rows(rows, &ids).map_err(|error| format!("{}: {error}", rows.key))?;
@@ -677,7 +698,7 @@ pub fn set_fields(row: &mut [u8], fields: &[Field], ids: &Ids) -> Result<(), Str
 }
 
 /// an id from 0x..., a part's name, or @ and a key
-fn resolve(text: &str, ids: &Ids) -> Result<u32, String> {
+pub(super) fn resolve(text: &str, ids: &Ids) -> Result<u32, String> {
     if let Some(key) = text.strip_prefix('@') {
         return ids.get(key).copied().ok_or_else(|| match key.split_once('/') {
             Some((other, key)) => format!("{key:?} of the mod {other} isn't there, or that mod isn't under needs"),

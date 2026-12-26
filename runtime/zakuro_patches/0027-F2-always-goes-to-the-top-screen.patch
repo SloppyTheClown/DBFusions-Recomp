@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 23 Dec 2026 07:50:04 -0500
+Subject: [PATCH] F2 always goes to the top screen
+
+---
+ crates/zakuro/src/settings.rs | 19 +++++++------------
+ 1 file changed, 7 insertions(+), 12 deletions(-)
+
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 7ff510f..f985972 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -550,12 +550,10 @@ pub struct Settings {
+     pub scale: u32,
+     #[serde(deserialize_with = "or_default")]
+     pub layout: Screens,
+-    /// the arrangements last used w/ both screens and w/ one, F2 switches between the two
++    /// the arrangement last used w/ both screens, F2 comes back to it
+     #[serde(deserialize_with = "or_default")]
+     pub last_dual: Screens,
+     #[serde(deserialize_with = "or_default")]
+-    pub last_single: Screens,
+-    #[serde(deserialize_with = "or_default")]
+     pub orientation: Orientation,
+     /// how the screens' pixels look scaled up
+     #[serde(deserialize_with = "or_default")]
+@@ -621,21 +619,19 @@ pub struct Settings {
+ }
+ 
+ impl Settings {
+-    /// keeps the arrangement as the last one used w/ both screens, or w/ one
++    /// keeps the arrangement as the last one used w/ both screens
+     pub fn remember_layout(&mut self, layout: Screens) {
+-        match layout.is_single() {
+-            true => self.last_single = layout,
+-            false => self.last_dual = layout,
++        if !layout.is_single() {
++            self.last_dual = layout;
+         }
+     }
+ 
+-    /// from both screens to one, or back: the arrangement last used that way
++    /// from both screens to the top one, or back to the arrangement last used w/ both. Never to the bottom one, also when that
++    /// was used last: One Screen puts what's to be clicked on the top screen. F9 goes to the other
+     pub fn switched_layout(&self, now: Screens) -> Screens {
+         match now.is_single() {
+             true if !self.last_dual.is_single() => self.last_dual,
+             true => Screens::Stacked,
+-            false if self.last_single.is_single() => self.last_single,
+-            // never used one screen yet
+             false => Screens::TopOnly,
+         }
+     }
+@@ -655,7 +651,6 @@ impl Default for Settings {
+             scale: 2,
+             layout: Screens::Stacked,
+             last_dual: Screens::Stacked,
+-            last_single: Screens::TopOnly,
+             orientation: Orientation::North,
+             filter: Filter::Smooth,
+             integer_scale: false,
+@@ -891,7 +886,7 @@ mod tests {
+         settings.remember_layout(Screens::LargeTop);
+         settings.remember_layout(Screens::BottomOnly);
+         assert_eq!(settings.switched_layout(Screens::BottomOnly), Screens::LargeTop);
+-        assert_eq!(settings.switched_layout(Screens::LargeTop), Screens::BottomOnly);
++        assert_eq!(settings.switched_layout(Screens::LargeTop), Screens::TopOnly);
+     }
+ 
+     #[test]

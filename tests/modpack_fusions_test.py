@@ -1,4 +1,4 @@
-"""Checks the mod packages' characters and EX fusions without playing: what the port makes of root.jarc, system.jarc and the CPKs
+"""Checks the mod packages' characters, fusions and transformations without playing: what the port makes of root.jarc, system.jarc and the CPKs
 must be what this script works out itself, and new characters and fusions must keep their places.
 
 Usage: python tests/modpack_fusions_test.py       under a minute
@@ -145,6 +145,14 @@ class Game:
         verdict(f'{name}: nothing else in system.jarc', jarc_pack.rebuild(self.system, texts) == system)
         same_as_packed(folder, name, (files or {}) | {ROOT: (root, 'replace'), SYSTEM: (system, 'replace')})
 
+    def hero_fusion(self, number, like):
+        """what a new character without a fusion of the hero gets: the row of the character it is like, without its story conditions"""
+        row = bytearray(next(row for row in self.tables[FUSIONS] if struct.unpack_from('<2I', row, 4) == (0, like)))
+        struct.pack_into('<I', row, 8, number)
+        levels = [pair for pair in struct.iter_unpack('<2I', row[0x1C:]) if pair[0] in (1, 2)] or [(1, 1)]
+        row[0x1C:] = b''.join(struct.pack('<2I', *pair) for pair in levels).ljust(48, b'\0')
+        return row
+
 
 def fusion_row(result, first, second, skill, energy, rank, *conditions):
     values = [value for condition in conditions for value in condition]
@@ -217,8 +225,11 @@ def made_up():
     for number, (item, reason) in broken.items():
         line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line or f'{number}.zip is left out' in line), '')
         verdict(f'mod {number} with a mistake is left out', line and reason in line, line or json.dumps(item))
+    # the Save Editor's lists have them from here (user 2026-12-23: a mod's character wasn't found)
+    named = [line for line in log.splitlines() if line.startswith('name 0x')]
+    verdict('the port knows the names the mods give', named == [f'name {YAMCHA:#x} Wolf', f'name {FIRST_PLACE:#x} Krillcha', f'name {SECOND_PLACE:#x} zzz Last'], str(named))
     characters = [(mod_id(1), 'fighter', hex(FIRST_PLACE)), (mod_id(1), 'friend', hex(SECOND_PLACE))]
-    fusions = [(mod_id(1), 'both', False), (mod_id(1), 'hero', True), (mod_id(2), 'like_the_games', False)]
+    fusions = [(mod_id(1), 'both', False), (mod_id(1), 'hero', True), (mod_id(1), 'hero:fighter', True), (mod_id(2), 'like_the_games', False)]
     verdict('places go to what is new, and not to the broken ones', slots_of(folder) == (characters, fusions), str(slots_of(folder)))
 
     def first_mod(game):
@@ -246,7 +257,7 @@ def made_up():
     for change in (first_mod, second_mod):
         change(game)
     model, hero = taken_from_games(game), fusion_row(0, 0, SECOND_PLACE, 5, (0, 1, 0, 0, 0), 4, (1, 1))
-    game.tables[FUSIONS] += [fusion_row(RAPPA, KRILLIN, YAMCHA, 8, (0,) * 5, 2, (2, 3), (13, SECOND_PLACE)), hero, model]
+    game.tables[FUSIONS] += [fusion_row(RAPPA, KRILLIN, YAMCHA, 8, (0,) * 5, 2, (2, 3), (13, SECOND_PLACE)), hero, game.hero_fusion(FIRST_PLACE, KRILLIN), model]
     game.check(folder, 'two mods', icons | wolf)
     again = game.tables
 
@@ -257,7 +268,8 @@ def made_up():
     verdict('places stay when a mod is off', slots_of(folder) == (characters, fusions), str(slots_of(folder)))
     game = Game()
     second_mod(game)
-    game.tables[FUSIONS] += [fusion_row(NEVER_USED, NEVER_USED, NEVER_USED, 0, (0,) * 5, 0), fusion_row(0, 0, NEVER_USED, 0, (0,) * 5, 0, (6, NEVER_USED)),
+    game.tables[FUSIONS] += [fusion_row(NEVER_USED, NEVER_USED, NEVER_USED, 0, (0,) * 5, 0),
+                             *[fusion_row(0, 0, NEVER_USED, 0, (0,) * 5, 0, (6, NEVER_USED))] * 2,
                              taken_from_games(game), fusion_row(RAPPA, YAMCHA, KRILLIN, 8, (0,) * 5, 2, (1, 1))]
     game.check(folder, 'the first one off', wolf)
 
@@ -298,8 +310,64 @@ def limits():
     characters, fusions = slots_of(folder)
     verdict(f'{count} new characters', len({number for _, _, number in characters}) == count and hex(NEVER_USED) not in {number for _, _, number in characters})
     verdict('one more is left out', f'{title(2)} is left out' in log and 'raised character limit' in log, str(folder / 'log.txt'))
+    of_hero = [key for _, key, hero in fusions if hero]
+    fusions = [place for place in fusions if not place[2]]
+    room = 344 - sum(struct.unpack_from('<II', row, 0) == (0, 0) for row in game.tables[FUSIONS])
+    verdict('each new character has a fusion with the hero, as far as there is room', len(of_hero) == min(count, room), f'{len(of_hero)} of {count}, {room}')
     verdict(f'{10 - mine} more fusions for a character that has {mine}', len(fusions) == 10 - mine and f'{title(3)} is left out' not in log, str(fusions))
     verdict('the 11th is left out', f'{title(4)} is left out' in log and 'room for 10' in log, str(folder / 'log.txt'))
+    shutil.rmtree(folder / 'out')
+
+
+PAIRS, MOVES, EFFECTS = 'chara/param/fusion_chara_no_param.bin', 'battle/pac/ex_skill_param.bin', 'battle/pac/ailment_param.bin'
+BATTLE_SIZES = {PAIRS: 0x8C, MOVES: 0x158, EFFECTS: 0x70}
+PICCOLO, GOHAN, FUSION_MOVE = 0x241, 0x100, 0x28BEE6B1
+SUPER_SAIYAN_2, SUPER_SAIYAN_2_EFFECT = 0x3C3B6FF1, 0x13      # the first of the four the loader hands out
+BEAM, STRONGER_BEAM, KAMEHAMEHA, RUSH = 0x0BE37364, 0xD7ADBD15, 0x9D52F93F, 0x5C60C7A0
+# versions of moves by their own ids, as the game's pairs name them (user 2026-12-23: the example was refused)
+VERSIONS = [0x6D1E39E1, 0x7902869C, 0xB3C719A3]
+
+
+def battle_table(path):
+    return rows_of(jarc_pack.read_path(Cpk(PATCH).read(ROOT), path), BATTLE_SIZES[path])
+
+
+def in_battles():
+    """An in-battle fusion is one row more; a transformation changes the rows of one the game never uses."""
+    folder = data_folder('in_battles')
+    wanted = {path: battle_table(path) for path in BATTLE_SIZES}
+    form = {'key': 'form', 'type': 'transformation', 'name': 'Form', 'boost': 120, 'turns': 4, 'energy': 6, 'aura': '#FFFFFF',
+            'hair': 'vhair_039a', 'characters': [{'character': 0}]}
+    pair = {'key': 'pair', 'type': 'battle_fusion', 'result': '@new', 'first': hex(PICCOLO), 'second': hex(GOHAN),
+            'moves': [[BEAM, KAMEHAMEHA, RUSH], VERSIONS]}
+    new = {'key': 'new', 'type': 'character', 'like': '0x250', 'name': 'New'}
+    with_items(folder / 'mods/good.zip', 1, [new, pair, form])
+    with_items(folder / 'mods/five.zip', 2, [form | {'key': f'form{number}'} for number in range(4)])
+    with_items(folder / 'mods/move.zip', 3, [new, pair | {'moves': [[BEAM, KAMEHAMEHA, 1]]}])
+    with_items(folder / 'mods/hair.zip', 4, [form | {'hair': 'vhair_999a'}])
+    set_order(folder, 1, 2, 3, 4)
+    log = dump(folder)
+    for number, reason in ((2, 'room for 4'), (3, 'no move'), (4, '')):
+        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line), '')
+        verdict(f'in battles: mod {number} with a mistake is left out', line and reason in line, line or str(folder / 'log.txt'))
+    root = Cpk(folder / 'out' / PATCH.name).read(ROOT)
+    found = {path: rows_of(jarc_pack.read_path(root, path), size) for path, size in BATTLE_SIZES.items()}
+
+    moves = [BEAM, KAMEHAMEHA, RUSH] + VERSIONS * 9
+    wanted[PAIRS].append(bytearray(struct.pack('<35I', PICCOLO, GOHAN, FIRST_PLACE, FIRST_PLACE, FUSION_MOVE, *moves)))
+    verdict('in battles: the pair is one row more', found[PAIRS] == wanted[PAIRS])
+    key = f'mod:{mod_id(1)}:form'
+    for row in wanted[MOVES]:
+        if SUPER_SAIYAN_2 in struct.unpack_from('<2I', row, 0xA0):
+            struct.pack_into('<2I', row, 0xAC, crc(key), crc(key + '_description'))
+            struct.pack_into('<I', row, 0xCC, 6)
+    verdict('in battles: the move has the new texts and Ki, no other changed', found[MOVES] == wanted[MOVES])
+    effects = {struct.unpack_from('<I', row)[0]: row for row in found[EFFECTS]}
+    effect = effects.pop(SUPER_SAIYAN_2_EFFECT)
+    verdict('in battles: the effect has a label of its own', struct.unpack_from('<I', effect, 8)[0] == crc(key + '_label'), effect.hex())
+    verdict('in battles: the effect has the boost and the turns',
+            struct.unpack_from('<2I', effect, 0x34) + struct.unpack_from('<2I', effect, 0x40) == (120, 0, 2, 4), effect.hex())
+    verdict('in battles: no other effect changed', all(effects.get(struct.unpack_from('<I', row)[0], row) == row for row in wanted[EFFECTS]))
     shutil.rmtree(folder / 'out')
 
 
@@ -309,6 +377,7 @@ def main():
         shutil.rmtree(common.WORK)
     made_up()
     limits()
+    in_battles()
     print(f'{len(common.failures)} failed' if common.failures else 'all passed')
     raise SystemExit(bool(common.failures))
 

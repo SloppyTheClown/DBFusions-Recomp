@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value as Json};
 
 use super::character_names::Character;
+use super::character_preview::{Pose, Subject};
 use super::characters::{BASE, BASE_ROW, LEARNS, LEARN_PAIRS, LEARN_ROW, UNUSED_FILLER};
 use super::converter::{check_details, look_of_avatar, new_id, Details, LOOK_COLOURS};
 use super::parts::{part_id, part_name, put_word, set_fields, word, Field, LOOK_SIZE};
@@ -123,43 +124,13 @@ const BODY_NAMES: [(u8, u8, &str); 22] = [
 
 /// <data>/PICTURES_FOLDER: the photos the game takes for the loader (loader/pictures.rs, mods/character_pictures), <name>.rgba each
 pub const PICTURES_FOLDER: &str = "character_pictures";
-/// the photos of what the poses and bodies look like are all of one character w/ nothing else changed: No. 74 Bardock (look 115a),
-/// male, body class 0, poses 0 and 0, look size 2 (Tools\analysis\pose_reference_looks.py lists the others that would do)
-pub const PICTURE_LOOK: &str = "115a";
-/// the motion that the second pose changes (motion_change_param.bin, its B rows); a photo plays motion 0 otherwise
-const SECOND_POSE_MOTION: i32 = 0x27;
-
-/// the photo of a pose, in the list of the standing pose or that of the second pose
-/// "idle", not the "pose" (2026-12-20) or "stance" (2026-12-21) of the earlier photos: those were taken at the start of the stance or
-/// in its intro; these after SHOOT_HOLD (3 s), in the idle the stance ends in (user 2026-12-21). A new name makes the game take them
-/// again (mods/character_pictures)
-pub fn pose_picture(pose: u32, second: bool) -> Option<String> {
-    ((pose as usize) < POSE_NAMES.len()).then(|| format!("{}_{pose:02}", if second { "idle2" } else { "idle" }))
-}
-
-/// the photo of a build
-pub fn body_picture(build: u32) -> Option<String> {
+/// the character with another build, for its picture in the list; None: that build is no size to draw
+pub fn with_build(subject: &Subject, build: u32) -> Option<Subject> {
     let (class, size) = (build as u8, (build >> 8) as u8);
-    (size != NO_LOOK_SIZE && body_name(build).is_some()).then(|| format!("body_{class}_{size}"))
-}
-
-/// what the game is to photograph for the lists: (name, the numbers of a line of wanted.txt after it:
-/// size body_class pose second_pose motion gender, -1 keeps; mods/character_pictures/character_pictures.c)
-pub fn reference_pictures() -> Vec<(String, String)> {
-    let poses = (0..POSE_NAMES.len() as u32).flat_map(|pose| {
-        [(pose_picture(pose, false), format!("2 0 {pose} 0 -1 0")), (pose_picture(pose, true), format!("2 0 0 {pose} {SECOND_POSE_MOTION} 0"))]
-    });
-    let bodies = BODY_NAMES.iter().map(|&(class, size, _)| {
-        (body_picture(u32::from(class) | u32::from(size) << 8), format!("{size} {class} 0 0 -1 0"))
-    });
-    poses.chain(bodies).filter_map(|(name, numbers)| Some((name?, numbers))).collect()
-}
-
-/// a photo in <data>/PICTURES_FOLDER, w/o the game's magenta background at its edge: (width and height, RGBA w/o premultiplied alpha)
-pub fn read_photo(data_dir: &Path, name: &str) -> Option<([usize; 2], Vec<u8>)> {
-    use super::pictures::{without_background, PHOTO};
-    let photo = std::fs::read(data_dir.join(PICTURES_FOLDER).join(format!("{name}.rgba"))).ok()?;
-    (photo.len() == PHOTO.0 * PHOTO.1 * 4).then(|| ([PHOTO.0, PHOTO.1], without_background(&photo)))
+    let mut other = subject.clone();
+    other.body_class = class;
+    *other.look.get_mut(LOOK_SIZE_AT)? = size;
+    (size != NO_LOOK_SIZE).then_some(other)
 }
 
 /// the descriptor of a build (body class, the look's size above it), when the table has it
@@ -1118,13 +1089,22 @@ fn key_of(item: &Map<String, Json>) -> &str {
 }
 
 /// a file in a zip
-fn content(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+pub(super) fn package_file(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     let bad = |error: &dyn std::fmt::Display| format!("{name} in {} can't be read: {error}", path.display());
     let mut zip = zip::ZipArchive::new(File::open(path).map_err(|error| bad(&error))?).map_err(|error| bad(&error))?;
     let file = zip.by_name(name).map_err(|error| bad(&error))?;
     let mut bytes = Vec::new();
     file.take(super::MAX_INSTRUCTIONS).read_to_end(&mut bytes).map_err(|error| bad(&error))?;
     Ok(bytes)
+}
+
+/// the files of a part in a package: its model or texture, and where a face's eyes and brows are
+pub(super) fn package_part(path: &Path, key: &str) -> Result<[Option<String>; 3], String> {
+    let json: Json = serde_json::from_slice(&package_file(path, "mod.json")?).map_err(|error| format!("mod.json in {} can't be read: {error}", path.display()))?;
+    let mut items = json["items"].as_array().into_iter().flatten();
+    let part = items.find(|item| item["type"] == "part" && item["key"] == key);
+    let part = part.ok_or_else(|| format!("{} has no part \"{key}\"", path.display()))?;
+    Ok(["file", "em", "mm"].map(|name| part[name].as_str().map(String::from)))
 }
 
 impl Draft {
@@ -1145,7 +1125,7 @@ impl Draft {
     pub fn open(path: &Path, game: &GameData) -> Result<Draft, String> {
         let bad = |error: &dyn std::fmt::Display| format!("{} can't be read: {error}", path.display());
         super::read(path).map_err(|error| bad(&error))?;
-        let text = content(path, "mod.json")?;
+        let text = package_file(path, "mod.json")?;
         let text = text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&text);
         let json: Map<String, Json> = serde_json::from_slice(text).map_err(|error| bad(&error))?;
         let says = |name: &str| json.get(name).and_then(Json::as_str).unwrap_or_default().to_string();
@@ -1161,7 +1141,7 @@ impl Draft {
         let of_kind = |kind: &'static str| items.iter().copied().filter(move |item| item.get("type").is_some_and(|found| found == kind));
         let mut characters = Vec::new();
         for item in of_kind("character") {
-            let mut one = Edited::read(item, game, &mut |file| content(path, file))?;
+            let mut one = Edited::read(item, game, &mut |file| package_file(path, file))?;
             let result = format!("@{}", one.key);
             one.fusions = of_kind("ex_fusion").filter(|item| item.get("result").is_some_and(|who| *who == result)).map(Fusion::read).collect();
             if !one.fusions.is_empty() {
@@ -1243,7 +1223,7 @@ impl Draft {
         let wanted = self.candidates[candidate].key.clone();
         let item = self.items().find(|item| item["key"] == *wanted).cloned().ok_or("It isn't in the package any more.")?;
         let file = match (item["file"].as_str(), &self.source) {
-            (Some(file), Some(source)) => Some(content(source, file)?),
+            (Some(file), Some(source)) => Some(package_file(source, file)?),
             _ => None,
         };
         let mut one = Edited::new(game, like, self.free_key(name), name.trim().to_string())?;
@@ -1260,6 +1240,20 @@ impl Draft {
         self.candidates.remove(candidate);
         self.characters.push(one);
         Ok(())
+    }
+
+    /// what the preview has to know of a character, None when there is no such; data_dir: the loader's, for parts of other mods
+    pub fn subject(&self, character: usize, pose: Pose, data_dir: &Path) -> Option<Subject> {
+        let one = self.characters.get(character)?;
+        Some(Subject {
+            look: one.look.clone(),
+            parts: (0..SLOTS.len()).map(|slot| one.part(slot)).collect(),
+            package: self.source.clone(),
+            data_dir: data_dir.into(),
+            body_class: one.row[BODY_CLASS],
+            poses: [one.row[POSE], one.row[SECOND_POSE]],
+            pose,
+        })
     }
 
     /// the package's own parts of a kind, as a look has them

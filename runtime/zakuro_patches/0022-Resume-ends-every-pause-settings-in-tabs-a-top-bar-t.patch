@@ -1,0 +1,683 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 22 Dec 2026 21:23:56 -0500
+Subject: [PATCH] Resume ends every pause, settings in tabs, a top bar that
+ hides by itself
+
+---
+ crates/zakuro/src/lib.rs      |  50 ++++-
+ crates/zakuro/src/menus.rs    | 399 ++++++++++++++++++++++------------
+ crates/zakuro/src/settings.rs |   3 +
+ 3 files changed, 298 insertions(+), 154 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 0fe22d0..8222c5e 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -202,7 +202,9 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         layout: settings.layout,
+         orientation: settings.orientation,
+         top_shape: settings.top_shape,
+-        top_bar: settings.show_top_bar,
++        top_bar: settings.show_top_bar && !settings.auto_hide_top_bar,
++        pointer_in_window: false,
++        bar_called_until: None,
+         options,
+         active: settings.clone(),
+         settings,
+@@ -614,8 +616,11 @@ struct App {
+     /// the layout or the scale changed while the window was full screen, which kept its size,
+     /// so leaving full screen fits the window to them
+     resize_after_full_screen: bool,
+-    /// the window's size has room for the bar w/ the hotkeys
++    /// the window's size has room for the bar w/ the hotkeys, one that hides by itself goes over the picture
+     top_bar: bool,
++    pointer_in_window: bool,
++    /// till when a bar that hides by itself stays, after the pointer or a finger was at the window's top
++    bar_called_until: Option<Instant>,
+ }
+ 
+ /// how long each step of the loop took, its mean and its longest
+@@ -656,6 +661,9 @@ const CATCH_UP_LIMIT: Duration = Duration::from_millis(200);
+ const MAX_SKIPPED: u32 = 4;
+ /// how high the bar w/ the hotkeys is, in points: a line of 12 point text w/ room around it
+ const TOP_BAR: u32 = 24;
++/// how long a bar that hides by itself stays after the pointer left it, and after a touch, when a finger has yet to reach a button
++const BAR_AFTER_POINTER: std::time::Duration = std::time::Duration::from_millis(600);
++const BAR_AFTER_TOUCH: std::time::Duration = std::time::Duration::from_secs(4);
+ 
+ /// does a frame go unshown, the game running behind the schedule w/ a presenter that waits for the display,
+ /// and fewer than MAX_SKIPPED unshown b4 it
+@@ -768,9 +776,14 @@ impl ApplicationHandler for App {
+             }
+             WindowEvent::CursorMoved { position, .. } => {
+                 self.cursor = (position.x as f32, position.y as f32);
++                self.pointer_in_window = true;
+                 self.touch();
+                 self.tilt();
+             }
++            WindowEvent::CursorLeft { .. } => self.pointer_in_window = false,
++            WindowEvent::Touch(touch) if touch.location.y < f64::from(self.top_bar_pixels()) => {
++                self.bar_called_until = Some(Instant::now() + BAR_AFTER_TOUCH);
++            }
+             WindowEvent::RedrawRequested => self.step(event_loop),
+             _ => {}
+         }
+@@ -1160,10 +1173,20 @@ impl App {
+     }
+ 
+     fn pause(&mut self) {
+-        self.paused = !self.paused;
++        self.menus.pause_or_go_on(&mut self.paused);
++        self.keyboard.release();
+         log::info!("{}", if self.paused { "paused" } else { "resumed" });
+     }
+ 
++    /// is a bar that hides by itself wanted: the pointer is at the window's top, or something was there a moment ago
++    fn bar_called(&mut self) -> bool {
++        let now = Instant::now();
++        if self.pointer_in_window && self.cursor.1 < self.top_bar_pixels() as f32 {
++            self.bar_called_until = self.bar_called_until.max(Some(now + BAR_AFTER_POINTER));
++        }
++        self.bar_called_until.is_some_and(|until| now < until)
++    }
++
+     fn key(&mut self, event: KeyEvent, consumed: bool) {
+         let pressed = event.state == ElementState::Pressed;
+         let PhysicalKey::Code(code) = event.physical_key else { return };
+@@ -1202,7 +1225,7 @@ impl App {
+                     return;
+                 }
+                 KeyCode::Escape if self.game.is_some() => {
+-                    self.menus.menu_open = !self.menus.menu_open;
++                    self.menus.toggle_menu();
+                     self.keyboard.release();
+                     return;
+                 }
+@@ -1239,7 +1262,7 @@ impl App {
+                 }
+                 self.apply_settings();
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+-                self.menus.menu_open = !self.menus.menu_open;
++                self.menus.toggle_menu();
+                 self.keyboard.release();
+             } else if button == gilrs::Button::LeftThumb && self.menus.search.is_some() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
+                 // the left stick's click, while no console button is on it, for a system's own on-screen keyboard
+@@ -1400,8 +1423,9 @@ impl App {
+             backend.set_stereo(self.active.stereo());
+         }
+         let scale = if self.options.scale.is_none() { self.active.scale.max(1) } else { self.scale };
+-        let bar_changed = self.top_bar != self.settings.show_top_bar;
+-        self.top_bar = self.settings.show_top_bar;
++        let bar_room = self.settings.show_top_bar && !self.settings.auto_hide_top_bar;
++        let bar_changed = self.top_bar != bar_room;
++        self.top_bar = bar_room;
+         if bar_changed || scale != self.scale || self.active.layout != self.layout || self.active.orientation != self.orientation || self.active.top_shape != self.top_shape {
+             self.scale = scale;
+             self.layout = self.active.layout;
+@@ -1672,7 +1696,7 @@ impl App {
+                 }
+             }
+             Action::Resume => {
+-                self.menus.menu_open = false;
++                self.menus.go_on(&mut self.paused);
+                 self.keyboard.release();
+             }
+             Action::Reset => {
+@@ -1683,7 +1707,7 @@ impl App {
+             Action::Library => self.back_to_library(),
+             Action::Fullscreen => self.toggle_fullscreen(),
+             Action::Menu => {
+-                self.menus.menu_open = !self.menus.menu_open;
++                self.menus.toggle_menu();
+                 self.keyboard.release();
+             }
+             Action::Pause => self.pause(),
+@@ -2164,7 +2188,8 @@ impl App {
+             .map(ago);
+         let program_id = self.program_id();
+         let bottom = self.window.as_ref().and_then(|window| self.places(window.inner_size()).1);
+-        let bar = self.top_bar && self.game.is_some() && (!self.is_full_screen() || self.menus.menu_open);
++        let called = self.bar_called();
++        let bar = self.game.is_some() && menus::bar_shows(&self.settings, self.is_full_screen(), self.menus.menu_open, called);
+         let bar_pixels = if bar { self.top_bar_pixels() } else { 0 };
+         let (paused, single) = (self.paused, self.active.layout.is_single());
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+@@ -2197,15 +2222,16 @@ impl App {
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
+         let own = program_id.is_some_and(|id| settings.has_own(id));
++        let stopped = paused || menus.over_game();
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+             match &game {
+                 Some((name, fps, (without_update, other_version))) => {
+                     let fps = show_fps.then_some(*fps);
+                     if bar {
+-                        actions.extend(menus.top_bar(ui.ctx(), fps, fast, paused, single));
++                        actions.extend(menus.top_bar(ui.ctx(), fps, fast, stopped, single));
+                     }
+-                    actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, updater, saved.as_deref()));
++                    actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, paused, updater, saved.as_deref()));
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 5b2ee18..0ffe3e6 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -114,6 +114,7 @@ pub struct Menus {
+     pub save_editor_wanted: bool,
+     pub save_editor: save_editor_window::SaveEditor,
+     pub settings_open: bool,
++    settings_tab: SettingsTab,
+     /// the regions whose game is in roms\ and can be played
+     pub regions: Vec<&'static str>,
+     /// the game whose own settings are open, its id and its name
+@@ -163,6 +164,26 @@ pub struct Menus {
+     background: Background,
+ }
+ 
++/// the parts of the settings window
++#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
++enum SettingsTab {
++    #[default]
++    Game,
++    Emulation,
++    Graphics,
++    Controls,
++    Misc,
++}
++
++impl SettingsTab {
++    const ALL: [SettingsTab; 5] = [SettingsTab::Game, SettingsTab::Emulation, SettingsTab::Graphics, SettingsTab::Controls, SettingsTab::Misc];
++}
++
++/// does the bar with the hotkeys show, called: the pointer or a finger was at the window's top a moment ago
++pub fn bar_shows(settings: &Settings, full_screen: bool, menu_open: bool, called: bool) -> bool {
++    settings.show_top_bar && (menu_open || if settings.auto_hide_top_bar { called } else { !full_screen })
++}
++
+ /// the room the player is in, as the multiplayer window shows it
+ pub struct RoomView {
+     pub name: String,
+@@ -372,6 +393,35 @@ impl Menus {
+         self.menu_open || self.settings_open || self.game_settings.is_some()
+     }
+ 
++    /// closes what holds the game back and ends the pause too: whichever stopped the game, one Resume goes on with it
++    pub fn go_on(&mut self, paused: &mut bool) {
++        self.menu_open = false;
++        self.settings_open = false;
++        self.game_settings = None;
++        self.rebinding = None;
++        self.rebinding_pad = None;
++        *paused = false;
++    }
++
++    /// F1 and the bar's Pause: stops the game, or goes on with it when anything has it stopped
++    pub fn pause_or_go_on(&mut self, paused: &mut bool) {
++        if *paused || self.over_game() {
++            self.go_on(paused);
++        } else {
++            *paused = true;
++        }
++    }
++
++    /// Escape and the controller's Home: opens the menu, or closes what is open over the game
++    pub fn toggle_menu(&mut self) {
++        if self.over_game() {
++            // a pause from F1 stays, the note over the game tells of it
++            self.go_on(&mut false);
++        } else {
++            self.menu_open = true;
++        }
++    }
++
+     /// the library, filling the window, waiting are the games waiting for their turn to recompile
+     #[allow(dead_code)] // setup_screen.rs is shown instead, this program is for one game
+     pub fn library(&mut self, ui: &mut egui::Ui, library: &Library, settings: &Settings, jobs: &[Job], waiting: &[Wanted]) -> Vec<Action> {
+@@ -558,19 +608,19 @@ impl Menus {
+         // the most useful first: a window too narrow for all of them leaves out the last ones
+         let mut hotkeys = vec![
+             ("Esc", "Menu", "Settings, cheats, mods and more", Action::Menu),
++            ("F1", if paused { "Resume" } else { "Pause" }, "Stops the game, or goes on", Action::Pause),
+             match single {
+                 true => ("F2", "Two screens", "Back to the arrangement with both screens used last", Action::SwitchScreens),
+                 false => ("F2", "One screen", "Only one screen, F2 again brings both back", Action::SwitchScreens),
+             },
+             ("F5", "Save", "Saves the state to the slot chosen in the menu", Action::SaveState),
+             ("F8", "Load", "Loads the state from the slot chosen in the menu", Action::LoadState),
+-            ("F1", if paused { "Resume" } else { "Pause" }, "Stops the game, or goes on", Action::Pause),
+             ("F9", "Layout", "The next arrangement of the screens", Action::NextLayout),
+         ];
+         if single {
+             hotkeys.push(("F10", "Swap", "The other screen", Action::OtherScreen));
+         }
+-        hotkeys.push(("F11", "Fullscreen", "Fills the display, the bar shows there while the menu is open", Action::Fullscreen));
++        hotkeys.push(("F11", "Fullscreen", "Fills the display. The bar shows there while the menu is open, or with the mouse at the top when it hides by itself", Action::Fullscreen));
+ 
+         let width = ctx.content_rect().width();
+         egui::Area::new(egui::Id::new("top bar")).fixed_pos(egui::pos2(0.0, 0.0)).constrain(false).show(ctx, |ui| {
+@@ -631,6 +681,7 @@ impl Menus {
+         other_version: bool,
+         fast: bool,
+         own: bool,
++        paused: bool,
+         updater: &mut crate::updater::Updater,
+         saved: Option<&str>,
+     ) -> Vec<Action> {
+@@ -670,6 +721,13 @@ impl Menus {
+             });
+         }
+         if !self.menu_open {
++            if paused && !self.over_game() {
++                egui::Area::new(egui::Id::new("paused note")).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).interactable(false).show(&ctx, |ui| {
++                    egui::Frame::popup(ui.style()).show(ui, |ui| {
++                        ui.label(RichText::new("Paused, F1 goes on").size(18.0));
++                    });
++                });
++            }
+             return actions;
+         }
+         egui::Window::new("Paused")
+@@ -893,158 +951,174 @@ impl Menus {
+         let mut actions = Vec::new();
+         let before = settings.clone();
+         let mut open = self.settings_open;
+-        // taller than a screen has room for, so it scrolls, and it can be dragged to any size that fits
++        // a tab can be taller than a screen has room for, so it scrolls, and it can be dragged to any size that fits
+         let room = ctx.content_rect().height() - 16.0;
+         egui::Window::new("Settings")
+             .id(egui::Id::new("settings"))
+             .open(&mut open)
+-            .vscroll(true)
+             .default_size([460.0, room])
+             .max_height(room)
+             .show(ctx, |ui| {
+                 if own {
+                     ui.label(RichText::new("This game has settings of its own, which go over these. They are in Settings for this game, in the menu.").weak());
+                 }
+-                self.which_game(ui, settings);
+-                ui.heading("Saves");
+-                ui.horizontal(|ui| {
+-                    ui.label("Automatic copies kept");
+-                    ui.add(egui::DragValue::new(&mut settings.save_backups).range(0..=zakuro_core::save_backups::MOST_KEPT));
+-                    if ui.button("Open the folder").clicked() {
+-                        actions.push(Action::ShowBackups);
+-                    }
+-                })
+-                .response
+-                .on_hover_text("A copy is made each time the game or the Save Editor changes the save. The oldest ones go first. 0 turns it off.");
+-
+-                ui.separator();
+-                ui.heading("Updates");
+-                ui.label(format!("This is version {}.", crate::updater::VERSION.trim()));
+                 ui.horizontal(|ui| {
+-                    ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
+-                    if ui.button("Look now").clicked() {
+-                        actions.push(Action::CheckUpdates);
++                    for tab in SettingsTab::ALL {
++                        if ui.selectable_value(&mut self.settings_tab, tab, format!("{tab:?}")).clicked() {
++                            // a key pressed on another tab isn't for a button no longer seen
++                            self.rebinding = None;
++                            self.rebinding_pad = None;
++                        }
+                     }
+                 });
+-
+                 ui.separator();
+-                ui.heading("Graphics");
+-                egui::ComboBox::from_label("Presented with")
+-                    .selected_text(match settings.renderer {
+-                        Renderer::Vulkan => "Vulkan",
+-                        Renderer::OpenGl => "OpenGL",
+-                    })
+-                    .show_ui(ui, |ui| {
+-                        ui.selectable_value(&mut settings.renderer, Renderer::Vulkan, "Vulkan");
+-                        ui.selectable_value(&mut settings.renderer, Renderer::OpenGl, "OpenGL");
+-                    });
+-                rasterizer(ui, &mut settings.hardware_rasterizer);
+-                ui.add_enabled_ui(settings.hardware_rasterizer, |ui| {
+-                    resolution(ui, &mut settings.resolution);
+-                    texture_packs(ui, &mut settings.texture_packs);
+-                });
+-                let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+-                ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+-                window_scale(ui, &mut settings.scale);
+-                screens(ui, &mut settings.layout);
+-                rotation(ui, &mut settings.orientation);
+-                filter(ui, &mut settings.filter);
+-                integer_scale(ui, &mut settings.integer_scale);
+-                top_shape(ui, &mut settings.top_shape);
+-                stereo_3d(ui, &mut settings.stereo);
+-                let stereo = settings.stereo != Stereo3d::Off;
+-                ui.add_enabled_ui(stereo, |ui| depth_3d(ui, &mut settings.depth_3d));
+-                // on whatever the 3D is here, a game can have its own
+-                ui.checkbox(&mut settings.swap_eyes, "Swap eyes")
+-                    .on_hover_text("Each eye gets the other's picture, for viewing cross-eyed, glasses worn the other way round, or a monitor whose rows start with the other eye.");
+-                ui.label(
+-                    RichText::new("F2 switches between the last arrangement with both screens and the last with one, F9 goes through all of them, F10 swaps the top and the bottom screen alone.").weak(),
+-                );
+-                ui.label(RichText::new("The presenter changes the next time the program starts, the 3D after Reset.").weak());
++                // each tab scrolls by itself
++                egui::ScrollArea::vertical().id_salt(self.settings_tab as u8).auto_shrink([false, false]).show(ui, |ui| match self.settings_tab {
++                    SettingsTab::Game => {
++                        self.which_game(ui, settings);
++                        language(ui, &mut settings.language);
+ 
+-                ui.separator();
+-                ui.heading("Emulation");
+-                language(ui, &mut settings.language);
+-                egui::ComboBox::from_label("Cameras").selected_text(settings.camera.name()).show_ui(ui, |ui| {
+-                    for source in CameraSource::ALL {
+-                        ui.selectable_value(&mut settings.camera, source, source.name());
++                        ui.separator();
++                        ui.heading("Saves");
++                        ui.horizontal(|ui| {
++                            ui.label("Automatic copies kept");
++                            ui.add(egui::DragValue::new(&mut settings.save_backups).range(0..=zakuro_core::save_backups::MOST_KEPT));
++                            if ui.button("Open the folder").clicked() {
++                                actions.push(Action::ShowBackups);
++                            }
++                        })
++                        .response
++                        .on_hover_text("A copy is made each time the game or the Save Editor changes the save. The oldest ones go first. 0 turns it off.");
+                     }
+-                })
+-                .response
+-                .on_hover_text("What the console's cameras see. The computer's camera turns on only while a game takes pictures.");
+-                if settings.camera == CameraSource::Picture {
+-                    ui.horizontal(|ui| {
+-                        ui.label("Picture");
+-                        match &settings.camera_picture {
+-                            Some(path) => ui.label(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
+-                            None => ui.label(RichText::new("none").weak()),
+-                        };
+-                        if ui.button("Choose…").clicked() {
+-                            actions.push(Action::ChooseCameraPicture);
++                    SettingsTab::Emulation => {
++                        egui::ComboBox::from_label("Cameras").selected_text(settings.camera.name()).show_ui(ui, |ui| {
++                            for source in CameraSource::ALL {
++                                ui.selectable_value(&mut settings.camera, source, source.name());
++                            }
++                        })
++                        .response
++                        .on_hover_text("What the console's cameras see. The computer's camera turns on only while a game takes pictures.");
++                        if settings.camera == CameraSource::Picture {
++                            ui.horizontal(|ui| {
++                                ui.label("Picture");
++                                match &settings.camera_picture {
++                                    Some(path) => ui.label(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
++                                    None => ui.label(RichText::new("none").weak()),
++                                };
++                                if ui.button("Choose…").clicked() {
++                                    actions.push(Action::ChooseCameraPicture);
++                                }
++                            });
+                         }
+-                    });
+-                }
+-                egui::ComboBox::from_label("Microphone").selected_text(settings.microphone.name()).show_ui(ui, |ui| {
+-                    for source in MicrophoneSource::ALL {
+-                        ui.selectable_value(&mut settings.microphone, source, source.name());
++                        egui::ComboBox::from_label("Microphone").selected_text(settings.microphone.name()).show_ui(ui, |ui| {
++                            for source in MicrophoneSource::ALL {
++                                ui.selectable_value(&mut settings.microphone, source, source.name());
++                            }
++                        })
++                        .response
++                        .on_hover_text("What the console's microphone hears. The computer's microphone is open only while a game listens, which some do all the time, Super Mario 3D Land among them. Holding M blows into it either way, for games that ask you to.");
++                        code(ui, &mut settings.recompiled);
++                        ui.label(RichText::new("The code changes after Reset.").weak());
+                     }
+-                })
+-                .response
+-                .on_hover_text("What the console's microphone hears. The computer's microphone is open only while a game listens, which some do all the time, Super Mario 3D Land among them. Holding M blows into it either way, for games that ask you to.");
+-                code(ui, &mut settings.recompiled);
+-                ui.label(RichText::new("It changes after Reset.").weak());
+-
+-                ui.separator();
+-                ui.heading("Sound");
+-                ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
+-                ui.checkbox(&mut settings.mute, "Mute");
+-
+-                ui.separator();
+-                ui.heading("Interface");
+-                ui.checkbox(&mut settings.show_top_bar, "Show the bar with the hotkeys");
+-                ui.checkbox(&mut settings.show_fps, "Show the frame rate");
++                    SettingsTab::Graphics => {
++                        egui::ComboBox::from_label("Presented with")
++                            .selected_text(match settings.renderer {
++                                Renderer::Vulkan => "Vulkan",
++                                Renderer::OpenGl => "OpenGL",
++                            })
++                            .show_ui(ui, |ui| {
++                                ui.selectable_value(&mut settings.renderer, Renderer::Vulkan, "Vulkan");
++                                ui.selectable_value(&mut settings.renderer, Renderer::OpenGl, "OpenGL");
++                            });
++                        rasterizer(ui, &mut settings.hardware_rasterizer);
++                        ui.add_enabled_ui(settings.hardware_rasterizer, |ui| {
++                            resolution(ui, &mut settings.resolution);
++                            texture_packs(ui, &mut settings.texture_packs);
++                        });
++                        let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
++                        ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
++                        window_scale(ui, &mut settings.scale);
++                        screens(ui, &mut settings.layout);
++                        rotation(ui, &mut settings.orientation);
++                        filter(ui, &mut settings.filter);
++                        integer_scale(ui, &mut settings.integer_scale);
++                        top_shape(ui, &mut settings.top_shape);
++                        stereo_3d(ui, &mut settings.stereo);
++                        let stereo = settings.stereo != Stereo3d::Off;
++                        ui.add_enabled_ui(stereo, |ui| depth_3d(ui, &mut settings.depth_3d));
++                        // on whatever the 3D is here, a game can have its own
++                        ui.checkbox(&mut settings.swap_eyes, "Swap eyes")
++                            .on_hover_text("Each eye gets the other's picture, for viewing cross-eyed, glasses worn the other way round, or a monitor whose rows start with the other eye.");
++                        ui.label(
++                            RichText::new("F2 switches between the last arrangement with both screens and the last with one, F9 goes through all of them, F10 swaps the top and the bottom screen alone.").weak(),
++                        );
++                        ui.label(RichText::new("The presenter changes the next time the program starts, the 3D after Reset.").weak());
++                    }
++                    SettingsTab::Controls => {
++                        ui.heading("Keyboard");
++                        egui::Grid::new("controls").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
++                            for (i, (name, key)) in settings.keys.all_mut().into_iter().enumerate() {
++                                ui.label(name);
++                                let text = if self.rebinding == Some(i) { "press a key…".to_owned() } else { key_name(*key) };
++                                if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
++                                    self.rebinding = Some(i);
++                                    self.rebinding_pad = None;
++                                }
++                                if i % 2 == 1 {
++                                    ui.end_row();
++                                }
++                            }
++                        });
++                        if ui.button("Default controls").clicked() {
++                            settings.keys = Keys::default();
++                            self.rebinding = None;
++                        }
++                        ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors.").weak());
+ 
+-                ui.separator();
+-                ui.heading("Controls");
+-                egui::Grid::new("controls").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+-                    for (i, (name, key)) in settings.keys.all_mut().into_iter().enumerate() {
+-                        ui.label(name);
+-                        let text = if self.rebinding == Some(i) { "press a key…".to_owned() } else { key_name(*key) };
+-                        if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
+-                            self.rebinding = Some(i);
++                        ui.separator();
++                        ui.heading("Controller");
++                        egui::Grid::new("controller").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
++                            for (i, (name, button)) in settings.pad.all_mut().into_iter().enumerate() {
++                                ui.label(name);
++                                let text = if self.rebinding_pad == Some(i) { "press a button…" } else { button_name(*button) };
++                                if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
++                                    self.rebinding_pad = Some(i);
++                                    self.rebinding = None;
++                                }
++                                if i % 2 == 1 {
++                                    ui.end_row();
++                                }
++                            }
++                        });
++                        ui.label(RichText::new("The circle pad is the left stick, and Home opens the menu over the game.").weak());
++                        if ui.button("Default controller").clicked() {
++                            settings.pad = PadButtons::default();
+                             self.rebinding_pad = None;
+                         }
+-                        if i % 2 == 1 {
+-                            ui.end_row();
+-                        }
+                     }
+-                });
+-                if ui.button("Default controls").clicked() {
+-                    settings.keys = Keys::default();
+-                    self.rebinding = None;
+-                }
+-                ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors.").weak());
++                    SettingsTab::Misc => {
++                        ui.heading("Interface");
++                        ui.checkbox(&mut settings.show_top_bar, "Show the bar with the hotkeys");
++                        ui.add_enabled(settings.show_top_bar, egui::Checkbox::new(&mut settings.auto_hide_top_bar, "Hide the bar by itself"))
++                            .on_hover_text("The bar comes back while the mouse is at the top of the window, and for a moment after a touch there. In full screen too.");
++                        ui.checkbox(&mut settings.show_fps, "Show the frame rate");
+ 
+-                ui.separator();
+-                ui.heading("Controller");
+-                egui::Grid::new("controller").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+-                    for (i, (name, button)) in settings.pad.all_mut().into_iter().enumerate() {
+-                        ui.label(name);
+-                        let text = if self.rebinding_pad == Some(i) { "press a button…" } else { button_name(*button) };
+-                        if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
+-                            self.rebinding_pad = Some(i);
+-                            self.rebinding = None;
+-                        }
+-                        if i % 2 == 1 {
+-                            ui.end_row();
+-                        }
++                        ui.separator();
++                        ui.heading("Sound");
++                        ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
++                        ui.checkbox(&mut settings.mute, "Mute");
++
++                        ui.separator();
++                        ui.heading("Updates");
++                        ui.label(format!("This is version {}.", crate::updater::VERSION.trim()));
++                        ui.horizontal(|ui| {
++                            ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
++                            if ui.button("Look now").clicked() {
++                                actions.push(Action::CheckUpdates);
++                            }
++                        });
+                     }
+                 });
+-                ui.label(RichText::new("The circle pad is the left stick, and Home opens the menu over the game.").weak());
+-                if ui.button("Default controller").clicked() {
+-                    settings.pad = PadButtons::default();
+-                    self.rebinding_pad = None;
+-                }
+             });
+         self.settings_open = open;
+         if !open {
+@@ -1405,22 +1479,63 @@ mod tests {
+         assert!(decode(Path::new("/nowhere/at/all.png")).is_err());
+     }
+ 
+-    /// the settings stay inside a short screen, scrolling in it instead of running past its bottom
++    /// each tab of the settings stays inside a short screen, scrolling in it instead of running past its bottom
+     #[test]
+     fn the_settings_fit_a_short_screen() {
+-        let ctx = egui::Context::default();
+-        let mut menus = Menus { settings_open: true, ..Menus::default() };
+-        let mut settings = Settings::default();
+-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 360.0));
+-        for _ in 0..3 {
+-            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+-            ctx.run_ui(input, |ui| {
+-                menus.settings(ui.ctx(), &mut settings, false);
+-            })
+-            .drop_without_applying_deltas();
++        for tab in SettingsTab::ALL {
++            let ctx = egui::Context::default();
++            let mut menus = Menus { settings_open: true, settings_tab: tab, ..Menus::default() };
++            let mut settings = Settings::default();
++            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 360.0));
++            for _ in 0..3 {
++                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
++                ctx.run_ui(input, |ui| {
++                    menus.settings(ui.ctx(), &mut settings, false);
++                })
++                .drop_without_applying_deltas();
++            }
++            let window = ctx.memory(|memory| memory.area_rect(egui::Id::new("settings"))).unwrap();
++            assert!(screen.contains_rect(window), "{tab:?}: {window:?} in {screen:?}");
+         }
+-        let window = ctx.memory(|memory| memory.area_rect(egui::Id::new("settings"))).unwrap();
+-        assert!(screen.contains_rect(window), "{window:?} in {screen:?}");
++    }
++
++    /// paused with F1, then the menu and the settings open: Resume has to end all of it (user 2026-12-22)
++    #[test]
++    fn resume_goes_on_whatever_stopped_the_game() {
++        let mut paused = false;
++        let mut menus = Menus::default();
++        menus.pause_or_go_on(&mut paused);
++        assert!(paused);
++        menus.toggle_menu();
++        menus.settings_open = true;
++        menus.go_on(&mut paused);
++        assert!(!paused && !menus.over_game());
++
++        // F1 in the menu goes on too, and so it does after Escape left a pause
++        menus.toggle_menu();
++        assert!(menus.over_game());
++        menus.pause_or_go_on(&mut paused);
++        assert!(!paused && !menus.over_game());
++        menus.pause_or_go_on(&mut paused);
++        menus.toggle_menu();
++        menus.toggle_menu();
++        assert!(paused && !menus.over_game());
++        menus.pause_or_go_on(&mut paused);
++        assert!(!paused);
++    }
++
++    #[test]
++    fn the_bar_hides_by_itself_only_when_asked_to() {
++        let mut settings = Settings::default();
++        assert!(bar_shows(&settings, false, false, false));
++        assert!(!bar_shows(&settings, true, false, true), "full screen has it with the menu only");
++        assert!(bar_shows(&settings, true, true, false));
++        settings.auto_hide_top_bar = true;
++        assert!(!bar_shows(&settings, false, false, false));
++        assert!(bar_shows(&settings, false, false, true) && bar_shows(&settings, true, false, true));
++        assert!(bar_shows(&settings, false, true, false));
++        settings.show_top_bar = false;
++        assert!(!bar_shows(&settings, false, true, true));
+     }
+ 
+     /// runs a frame of a panel w/ one row of a game's settings, clicking where the row starts when asked to
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 5328e50..7ff510f 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -577,6 +577,8 @@ pub struct Settings {
+     pub mute: bool,
+     /// the bar over the screens w/ the hotkeys and the frame rate
+     pub show_top_bar: bool,
++    /// that bar stays away till the pointer or a finger comes to the window's top
++    pub auto_hide_top_bar: bool,
+     /// on by default since the alpha. Files written before that have show_fps = false w/o anyone having chosen it,
+     /// so it goes by another name now
+     #[serde(rename = "show_frame_rate")]
+@@ -664,6 +666,7 @@ impl Default for Settings {
+             volume: 1.0,
+             mute: false,
+             show_top_bar: true,
++            auto_hide_top_bar: false,
+             show_fps: true,
+             save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
+             region: None,

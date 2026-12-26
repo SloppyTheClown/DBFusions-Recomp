@@ -48,6 +48,9 @@ fn run(arguments: &[&str]) -> Result<(), String> {
     let library = Library::open(data)?;
     for one in &library.mods {
         println!("{} {} {}", if one.on { "on" } else { "off" }, one.file, one.title);
+        for problem in &one.problems {
+            println!("    {}: {}", if problem.is_serious { "PROBLEM" } else { "repaired" }, problem.text);
+        }
         for content in &one.contents {
             println!("    {}: {}", content.path.join("/"), content.note);
         }

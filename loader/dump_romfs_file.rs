@@ -55,6 +55,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("the update can't be used".into());
     }
     zakuro_core::mods::lay(&mut title, Some(Path::new(data)));
+    for (id, (_, name)) in zakuro_core::mods::packages::names_of_mods() {
+        println!("name {id:#x} {name}");
+    }
     dump(&title, "DOF.cpk", Path::new(out))?;
     match title.update() {
         Some(update) => dump(&update.title, "DOF_patch.cpk", Path::new(out)),

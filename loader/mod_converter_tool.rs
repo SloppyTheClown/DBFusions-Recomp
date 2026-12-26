@@ -1,7 +1,8 @@
 //! the mod loader's converter from a command line, for checks: what it finds in a download, and the package it makes
 //! cargo run --release -p zakuro-core --example mod_converter_tool -- <game.3ds> <download or folder> <package.zip> [name=value]...
 //!   names: character (its look, 025a), new (add a character with this name), like (who it starts as, an id such as 0x64A, else the
-//!   likely one), avatar (its look), tables (a mod's zip or root.jarc), variant, name, author; find=<word> lists characters
+//!   likely one), avatar (its look), tables (a mod's zip or root.jarc), variant, name, author, repair=no;
+//!   find=<word> lists characters
 //! parts take the models it guesses, part.<name>=<file of the download> chooses one
 
 use std::path::{Path, PathBuf};
@@ -23,6 +24,9 @@ fn run() -> Result<(), String> {
     let mut details = download.details.clone();
     details.name = option("name").unwrap_or(details.name);
     details.author = option("author").unwrap_or(details.author);
+    for problem in &download.problems {
+        println!("{}: {}", if problem.is_serious { "can't be repaired" } else { "wrong" }, problem.text);
+    }
     println!("{details:?}\nvariants {:?}\nlook {:?}, {} models", download.variants, download.look, download.models.len());
     let character = option("character");
     let likely = download.likely(&game, &characters);
@@ -44,7 +48,7 @@ fn run() -> Result<(), String> {
         part.file = option(&format!("part.{}", part.part)).or(part.file.take());
     }
     println!("parts {parts:?}");
-    let choices = Choices { variant: option("variant"), character, new, parts, tables: option("tables").map(PathBuf::from) };
+    let choices = Choices { variant: option("variant"), character, new, parts, tables: option("tables").map(PathBuf::from), repair: option("repair").as_deref() != Some("no") };
     let made = download.convert(&game, &details, &choices, Path::new(out))?;
     println!("{} items in {}\nnotes {:?}\nleft out {:?}", made.items, made.zip.display(), made.notes, made.left_out);
     Ok(())

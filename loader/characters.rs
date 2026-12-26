@@ -4,7 +4,7 @@
 //! format: docs/mod-packages.md; put into Zakuro by fix_zakuro.py
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use zakuro_fs::cpk_layer::{CpkFile, FileData};
@@ -59,6 +59,20 @@ const MESSAGES: [&str; 6] = [
 /// a file of the game: its path in the CPKs and its content
 pub type GameFile = (&'static str, Vec<u8>);
 
+/// by their ids: the number in the Character List and the name of characters
+pub type CharacterNames = BTreeMap<u32, (Option<u16>, String)>;
+
+static NAMES_OF_MODS: Mutex<CharacterNames> = Mutex::new(BTreeMap::new());
+
+/// the characters the mods of the running game named, which the game's own files don't have (the Save Editor lists them)
+pub fn names_of_mods() -> CharacterNames {
+    NAMES_OF_MODS.lock().unwrap_or_else(|lost| lost.into_inner()).clone()
+}
+
+pub(super) fn set_names_of_mods(names: CharacterNames) {
+    *NAMES_OF_MODS.lock().unwrap_or_else(|lost| lost.into_inner()) = names;
+}
+
 /// the text files that aren't in system.jarc; read_game: a file of the game's CPKs
 pub fn loose_texts(read_game: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<GameFile> {
     MESSAGES.into_iter().filter_map(|path| Some((path, read_game(path)?))).collect()
@@ -91,6 +105,8 @@ const HERO: u32 = 0;
 /// the arrays 592590 has for the fusions of one character (592688) and of the hero (592684), nothing in the game checks them
 const MOST_FUSIONS: usize = 10;
 const MOST_HERO_FUSIONS: usize = 344;
+/// before a character's key, for the hero's fusion the loader makes; no key of a package has a colon
+const HERO_FUSION: &str = "hero:";
 
 /// a new character, or changes to one of the game's
 pub struct Character {
@@ -218,7 +234,7 @@ pub struct FusionSlot {
 }
 
 /// the row that has this word at `at`
-fn row_with(table: &[u8], size: usize, at: usize, value: u32) -> Option<&[u8]> {
+pub(super) fn row_with(table: &[u8], size: usize, at: usize, value: u32) -> Option<&[u8]> {
     table.chunks_exact(size).find(|row| word(row, at) == value)
 }
 
@@ -326,7 +342,11 @@ impl Tables {
         if let Some(description) = &character.description {
             let text = format!("{text}_description");
             put_word(&mut row, BASE_DESCRIPTION, crc32(text.as_bytes()));
-            self.put_message(&text, description)?;
+            let fitted = fit_description(description);
+            if fitted.cut {
+                log::warn!("mods: {title}: the description of {} is longer than the Character List shows, its end is left out", character.key);
+            }
+            self.put_message(&text, &fitted.text)?;
         }
         let mut own_look = None;
         if let Some(look) = &character.look {
@@ -349,6 +369,10 @@ impl Tables {
         }
         set_fields(&mut row, &character.fields, ids)?;
         self.put_row(BASE, &row, usize::MAX)?;
+        if let Some(name) = &character.name {
+            let number = u16::from_le_bytes([row[BASE_NUMBER], row[BASE_NUMBER + 1]]);
+            self.made.names.insert(id, (Some(number).filter(|&number| number != NO_NUMBER), name.clone()));
+        }
         if let Some(moves) = &character.moves {
             self.put_row(LEARNS, &learn_row(id, moves, ids)?, usize::MAX)?;
         }
@@ -405,7 +429,7 @@ impl Tables {
         Ok(content)
     }
 
-    fn put_message(&mut self, key: &str, text: &str) -> Result<(), String> {
+    pub(super) fn put_message(&mut self, key: &str, text: &str) -> Result<(), String> {
         if text.contains('\0') {
             return Err("a text can't have a zero in it".into());
         }
@@ -541,6 +565,46 @@ impl Tables {
         self.check_fusions_of(second)
     }
 
+    /// an EX fusion of the created hero with a package's new character, unless the package has one: every character of the
+    /// game's list has it, and without it neither the game nor the Save Editor can fuse the two (user 2026-12-23, Majin Kuu)
+    /// skill, rank, energy and the levels it needs are those of the character it is like; story events and the like are left out
+    pub fn hero_fusion(&mut self, owner: &str, title: &str, character: &Character, id: u32, like: u32) -> Result<(), String> {
+        let table = self.rows(FUSIONS, FUSION_ROW)?;
+        let of_hero = |row: &&[u8]| word(row, 0) == HERO && word(row, 4) == HERO;
+        if table.chunks_exact(FUSION_ROW).any(|row| is_pair(row, HERO, id)) || self.made.fusions.values().any(|row| is_pair(row, HERO, id)) {
+            return Ok(());
+        }
+        let table = self.rows(FUSIONS, FUSION_ROW)?;
+        let model = table.chunks_exact(FUSION_ROW).find(|row| of_hero(row) && word(row, 8) == like);
+        let mut row = model.or_else(|| table.chunks_exact(FUSION_ROW).find(of_hero)).ok_or("the game has no fusion of the hero")?.to_vec();
+        put_word(&mut row, 8, id);
+        let mut levels: Vec<(u32, u32)> = row[FUSION_CONDITIONS..]
+            .chunks_exact(8)
+            .map(|pair| (word(pair, 0), word(pair, 4)))
+            .filter(|(kind, _)| [ConditionKind::FirstLevel as u32, ConditionKind::SecondLevel as u32].contains(kind))
+            .collect();
+        if levels.is_empty() {
+            levels.push((ConditionKind::FirstLevel as u32, 1));
+        }
+        row[FUSION_CONDITIONS..].fill(0);
+        for (index, (kind, level)) in levels.into_iter().enumerate() {
+            put_word(&mut row, FUSION_CONDITIONS + index * 8, kind);
+            put_word(&mut row, FUSION_CONDITIONS + index * 8 + 4, level);
+        }
+        let places = self.slots.as_ref().map_or(0, |slots| slots.fusions.len());
+        let place = self.fusion_place(owner, title, &format!("{HERO_FUSION}{}", character.key), true)?;
+        self.made.fusions.insert(place, row);
+        let fits = self.check_fusions_of(HERO);
+        if fits.is_err() {
+            self.made.fusions.remove(&place);
+            // a new place stays taken for good, so none is kept for what doesn't fit
+            if let Ok(slots) = self.slots.as_mut() {
+                slots.fusions.truncate(places.max(place));
+            }
+        }
+        fits
+    }
+
     fn fusion_place(&mut self, owner: &str, title: &str, key: &str, hero: bool) -> Result<usize, String> {
         let slots = self.slots.as_mut().map_err(|error| format!("no place for it: {error}"))?;
         // one that changed between hero and not is another fusion
@@ -630,5 +694,102 @@ impl Tables {
             return Err("the game has no texts".into());
         }
         Ok(done)
+    }
+}
+
+/// A description as the Character List can show it. The game breaks no lines itself: its own texts have theirs written in, and
+/// one without them is a single line that runs through the whole screen (Majin Kuu, user 2026-12-24).
+struct Fitted {
+    text: String,
+    /// the end didn't fit
+    cut: bool,
+}
+
+/// the longest line of the game's own English descriptions has 35 letters, few have more than 31, and all but one stay within
+/// five lines, which fill the box (counted in the running game's texts, 2026-12-24)
+const LONGEST_LINE: usize = 35;
+const WRAPPED_LINE: usize = 30;
+const MOST_LINES: usize = 5;
+
+fn fit_description(description: &str) -> Fitted {
+    // Japanese letters and the like are twice as wide
+    let wide = |letter: char| if letter >= '\u{2E80}' { 2 } else { 1 };
+    let width = |text: &str| text.chars().map(wide).sum::<usize>();
+    let text = description.replace("\r\n", "\n");
+    let text = text.trim_end();
+    if text.lines().count() <= MOST_LINES + 1 && text.lines().all(|line| width(line) <= LONGEST_LINE) {
+        return Fitted { text: text.to_owned(), cut: false };
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in text.lines().filter(|line| !line.trim().is_empty()) {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && width(&line) + 1 + width(word) > WRAPPED_LINE {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            // a word that is longer than a line, or a text without spaces
+            for letter in word.chars() {
+                if width(&line) + wide(letter) > WRAPPED_LINE {
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push(letter);
+            }
+        }
+        lines.push(line);
+    }
+    if lines.len() <= MOST_LINES {
+        return Fitted { text: lines.join("\n"), cut: false };
+    }
+    lines.truncate(MOST_LINES);
+    let shown = lines.join("\n");
+    // whole sentences, if they fill at least half of the box
+    let sentence = shown.char_indices().filter(|(_, letter)| matches!(letter, '.' | '!' | '?' | '\u{3002}'))
+        .map(|(at, letter)| at + letter.len_utf8())
+        .filter(|&end| shown[end..].chars().next().is_none_or(|next| next.is_whitespace() || shown[..end].ends_with('\u{3002}')))
+        .next_back();
+    let text = match sentence {
+        Some(end) if end * 2 >= shown.len() => shown[..end].to_owned(),
+        _ => {
+            let last = lines.last_mut().expect("there are five lines");
+            while width(last) + 3 > WRAPPED_LINE {
+                last.pop();
+            }
+            let kept = last.trim_end_matches(|letter: char| letter.is_whitespace() || letter == ',').len();
+            last.truncate(kept);
+            last.push_str("...");
+            lines.join("\n")
+        }
+    };
+    Fitted { text, cut: true }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_fits_the_box() {
+        // lines the author made stay as they are
+        let own = "Goku after he was turned back\ninto a kid by the Black Star\nDragon Balls.";
+        assert_eq!(fit_description(own).text, own);
+        // one line that is a little too long
+        let tora = fit_description("A Saiyan warrior who was part of Bardock's team.");
+        assert_eq!((tora.text.as_str(), tora.cut), ("A Saiyan warrior who was part\nof Bardock's team.", false));
+        // far too much: whole sentences where that fills the box, else as much as there is room for
+        let kuu = "Kuu is fairly intelligent and an excellent judge of character, as well as being aware of any of his potential failings. \
+                   Upon being crowned as Supreme Demon King, he immediately recruited all the capable people around him.";
+        let fitted = fit_description(kuu);
+        assert!(fitted.cut && fitted.text.ends_with("potential\nfailings."), "{}", fitted.text);
+        let endless = fit_description(&"many words without an end ".repeat(20));
+        assert!(endless.cut && endless.text.ends_with("..."), "{}", endless.text);
+        // no spaces, and letters twice as wide
+        let japanese = fit_description(&"\u{609F}\u{7A7A}".repeat(20));
+        assert_eq!(japanese.text.lines().map(|line| line.chars().count()).collect::<Vec<_>>(), [15, 15, 10]);
+        for text in [&tora, &fitted, &endless, &japanese] {
+            assert!(text.text.lines().count() <= MOST_LINES && text.text.lines().all(|line| line.chars().count() <= WRAPPED_LINE));
+        }
     }
 }

@@ -40,6 +40,10 @@ version.txt              which version this is and when it was built
 licenses\                the licences of the work of others in it
 logs\                    zakuro.log is the log of the last run, zakuro.previous.log the one before
 roms\                    the game: "place your roms here.txt" in it lists the files
+3ds\                     only if you play on a 3DS with custom firmware too, EXPERIMENTAL: DBFusions_Updater.cia is a program
+                         for the 3DS. It backs up the save there and installs the game build (.cia) of this folder. That build
+                         contains the game, so it isn't included; the project's console\README.md says how to make it.
+                         It could damage the game or the save on the 3DS. See Nintendo 3DS in the menu (Escape)
 tools\DBFusions Mod Loader.exe       your mods, without starting the game
 tools\Add_To_Steam.bat               adds the game to Steam, which makes the controller work, like
                                      the button "Add to Steam" in the first window
@@ -52,11 +56,17 @@ Saves: Documents\DbFusions.
 The save is in Documents\DbFusions\user\savedata\, in 00040000001AA900 for the American game, 00040000001AAA00 for the European
 and 0004000000196D00 for the Japanese one, which also names the folders of the mods and cheats: four .jprm files the unmodded game can read, plus ex.jprm if
 the save has characters from mods. Copy all of them to another PC (same mods there), only the four to a 3DS (not tried yet).
+Backups of a 3DS's own save, made with DBFusions Updater, are in save_backups\3ds.
 Don't edit or copy user\savedata_work, the game makes it again at each start.
 Portable: make a folder named documents beside DragonBallFusions.exe. From then on the game, the mod loader and
 Add_To_Steam.bat keep everything in it (saves, mods, cheats, settings) and nothing in Documents or AppData. To take your
 save along, copy the contents of Documents\DbFusions into it first. Run Add_To_Steam.bat again after making it.
 Keys: X = A, Z = B, S = X, A = Y, Q/W = L/R, Enter = Start, Backspace = Select, arrows = D-pad, I/J/K/L = circle pad.
+The bar at the top has the other keys, they can be clicked too: Escape menu, F2 one screen or both, F5 save state, F8 load it, F1 pause,
+F9 next layout, F10 swap the screens (one screen only), F11 fullscreen. Tab, held down: high speed.
+With one screen, the Y key or the right stick's click makes the radar a large map and back.
+All these keys can be changed: Escape, Settings, Controls. The game starts with the layout you used last.
+On a controller the left stick moves and the right one turns the camera, on foot and in flight.
 Controller: the triggers (LT/RT) do the same as the bumpers (LB/RB), the 3DS's L and R.
 
 Searching the character list: click the search box at the top of the bottom screen, press Ctrl+F, or press the left
@@ -75,6 +85,8 @@ the same window, beside the game.
                          and off, remove them, and put them in order: where two change the same thing, the lower one wins.
   Convert a mod          makes a package out of a mod you downloaded (zip, rar, 7z or a folder). You can also drop the download on
                          the program. If the mod gives a character a new look, you choose which character.
+  Characters             makes and changes characters. The Preview shows the one you are working on in both of its poses, without the
+                         game running. Drag it to turn it, double click for the front.
   Features and profiles  turns the skipping, the search and other additions of this build on and off. A profile is a second set of
                          mods with a save of its own, and can be saved as one file.
 Changes count from the next start of the game, "Restart the game" does that, so save first. Lines with "mods:" in zakuro.log
@@ -88,7 +100,8 @@ slots.json, that one goes into the save folder itself.
 
 Updates: the game asks GitHub once at a start whether there is a newer version, and shows a notice if there is. Nothing is
 downloaded until you choose it, and your ROMs, saves and mods stay. Settings > Updates turns the check off.
-The frames per second are at the top left; Settings turns them off.
+Menus are redrawn with smooth edges; Settings > Graphics > Smooth menu pictures shows them as the console did.
+The frames per second are at the right of the bar at the top; Settings turns them, or the bar, off.
 
 Cheats: all off until you turn them on, under Cheats in the in-game menu (Escape, or the controller's guide button).
 Each one is a small Lua script. Edit next to a cheat opens its script, New cheat starts one of your own, Reload reads them
