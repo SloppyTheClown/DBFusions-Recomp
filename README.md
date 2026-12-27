@@ -31,7 +31,8 @@ You need Windows 10 or 11 (64 bit) and the game, decrypted:
   of three sword scenes are only in the Japanese one, so they need its files in `roms\`. The European game is censored like the American.
 * **Saves** are in `Documents\DbFusions`. Each time the save changes, and before the Save Editor changes something, a copy is made; the newest
   10 are kept (Settings > Saves). [More about saves](docs/saves.md)
-* **One Screen:** F2 puts the whole game on one screen: menus, battles and shops are on the top screen, the map is a radar in its corner.
+* **One Screen:** the whole game on one screen: menus, battles and shops are on the top screen, the map is a radar in its corner. The first start has it,
+  F2 changes between one screen and both, and the next start has what you used last.
 * **Sharp menus:** letters, icons and other menu pictures are redrawn at four times their size with smooth edges, at a resolution of 2x or more
   (Settings > Graphics > Menu pictures).
 * **Sharp letters:** the game's text is drawn from a scalable font, [Murecho](https://github.com/positype/Murecho-Project), in the same places and just as wide, in all languages

@@ -273,6 +273,11 @@ static int tables_loaded(Context *ctx) {
 #define BATTLE 0x007417DCu
 static int in_battle(Context *ctx) { return mem_read32(ctx, BATTLE) != 0; }
 
+/* A portrait's model has motions. While Character Creation opened with a 3D model of its own, moving ours for the photo (0x512978) read
+ * bad addresses, and the game could stand still for good: the American one without the update, most starts with One Screen, which seems to
+ * change only the timing (2026-12-26; why the motion is bad is not known). So no portrait while a page opens, and one that is under way is given up */
+int fusions_menu_page_opens(void); /* mods/one_screen */
+
 /* The photographer that is there while a battle loads, before BATTLE is set, finishes photos that is_photo doesn't know, and the
  * fourth one crashed the game (e1 with FUSIONS_PICTURES_HOLD=0). So one that gave no photo gets no more of ours. 0: none */
 static uint32_t gave_no_photo;
@@ -296,7 +301,7 @@ static void start(Context *ctx, uint32_t capture) {
     job.portrait = !wanted;
     if (!wanted) {
         /* finished: the port hasn't been told yet, it still asks for the last one */
-        if (!portrait.look || portrait.finished) return;
+        if (!portrait.look || portrait.finished || fusions_menu_page_opens()) return;
         job.look = portrait.look;
         job.changes = (struct changes){ KEEP, portrait.build, 0, 0, 0, portrait.sex };
         snprintf(job.name, sizeof job.name, "portrait %08X", job.look);
@@ -351,7 +356,7 @@ static int work(Context *ctx) {
     }
     /* a portrait of the game doesn't wait for a stance of ours to play on. Nothing is queued yet before the photo is taken */
     if ((state == STATE_LOAD || state == STATE_SHOOT)
-        && (in_battle(ctx) || job.held && mem_read32(ctx, job.capture + CAPTURE_WANTED))) {
+        && (in_battle(ctx) || job.portrait && fusions_menu_page_opens() || job.held && mem_read32(ctx, job.capture + CAPTURE_WANTED))) {
         interrupted();
         return 0;
     }

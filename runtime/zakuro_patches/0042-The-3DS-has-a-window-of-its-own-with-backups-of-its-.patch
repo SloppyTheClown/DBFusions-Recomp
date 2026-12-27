@@ -4,14 +4,14 @@ Date: Sat, 26 Dec 2026 14:38:22 -0500
 Subject: [PATCH] The 3DS has a window of its own, with backups of its save
 
 ---
- crates/zakuro/src/lib.rs      | 90 +++++++++++++++++++++++++++--------
- crates/zakuro/src/menus.rs    |  4 +-
- crates/zakuro/src/present.rs  |  3 +-
- crates/zakuro/src/settings.rs |  3 ++
- 4 files changed, 78 insertions(+), 22 deletions(-)
+ crates/zakuro/src/lib.rs      | 111 ++++++++++++++++++++++++++--------
+ crates/zakuro/src/menus.rs    |   4 +-
+ crates/zakuro/src/present.rs  |   3 +-
+ crates/zakuro/src/settings.rs |  38 +++++++++++-
+ 4 files changed, 124 insertions(+), 32 deletions(-)
 
 diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
-index e76d2ff..b7d836c 100644
+index e76d2ff..125946f 100644
 --- a/crates/zakuro/src/lib.rs
 +++ b/crates/zakuro/src/lib.rs
 @@ -4,7 +4,7 @@
@@ -50,6 +50,15 @@ index e76d2ff..b7d836c 100644
      data_dir: Option<PathBuf>,
      game: Option<Running>,
      library: Library,
+@@ -750,7 +754,7 @@ impl ApplicationHandler for App {
+             return;
+         }
+ 
+-        let size = self.window_size();
++        let size = self.window_size(event_loop.primary_monitor());
+         let mut attributes = Window::default_attributes().with_title(release::NAME).with_inner_size(size).with_window_icon(window_icon::window_icon());
+         if let Some((x, y)) = self.options.at {
+             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
 @@ -796,6 +800,9 @@ impl ApplicationHandler for App {
          if self.save_editor.as_ref().is_some_and(|editor| editor.id() == id) {
              return self.save_editor_event(event_loop, &event);
@@ -153,7 +162,56 @@ index e76d2ff..b7d836c 100644
                  self.act(Action::SaveEditor(request), event_loop);
              }
          }
-@@ -1798,8 +1856,8 @@ impl App {
+@@ -1504,7 +1562,7 @@ impl App {
+             // the layout may have changed meanwhile, full screen kept the window's size thru it
+             // a window maximized b4 comes back maximized, resizing it would take it out of that
+             if full && self.resize_after_full_screen && !self.maximized_before_full_screen {
+-                let _ = window.request_inner_size(self.window_size());
++                let _ = window.request_inner_size(self.window_size(window.current_monitor()));
+             }
+         }
+     }
+@@ -1618,27 +1676,34 @@ impl App {
+             match &self.window {
+                 Some(window) if window.fullscreen().is_some() => self.resize_after_full_screen = true,
+                 Some(window) if !window.is_maximized() => {
+-                    let _ = window.request_inner_size(self.window_size());
++                    let _ = window.request_inner_size(self.window_size(window.current_monitor()));
+                 }
+                 _ => {}
+             }
+         }
+     }
+ 
+-    /// the window size that fits the screens at the chosen scale
+-    fn window_size(&self) -> winit::dpi::Size {
++    /// the window size that fits the screens at the chosen scale, or at a smaller one when the monitor has no room for that
++    fn window_size(&self, monitor: Option<winit::monitor::MonitorHandle>) -> winit::dpi::Size {
+         let (width, height) = self.layout.screens().size(self.top_shape.width());
+         let (width, height) = match self.orientation.screen_orientation().is_portrait() {
+             true => (height, width),
+             false => (width, height)
+         };
++        let scale = match monitor {
++            Some(monitor) if self.options.scale.is_none() => {
++                let points = monitor.size().to_logical::<u32>(monitor.scale_factor());
++                settings::scale_that_fits(self.scale, (width, height), (points.width, points.height))
++            }
++            _ => self.scale,
++        };
+         // scaled by whole numbers, a desktop scaled by 125% say would leave a border,
+         // so the window gets whole multiples of the screens' pixels
+         if let (true, Some(window)) = (self.active.integer_scale, &self.window) {
+-            let times = (self.scale as f64 * window.scale_factor()).round().max(1.0) as u32;
++            let times = (scale as f64 * window.scale_factor()).round().max(1.0) as u32;
+             return winit::dpi::PhysicalSize::new(width * times, height * times + if self.top_bar { self.top_bar_pixels() } else { 0 }).into();
+         }
+-        winit::dpi::LogicalSize::new(width * self.scale, height * self.scale + if self.top_bar { TOP_BAR } else { 0 }).into()
++        winit::dpi::LogicalSize::new(width * scale, height * scale + if self.top_bar { TOP_BAR } else { 0 }).into()
+     }
+ 
+     /// what to recompile w/, the computer's C compiler, or the Zig Zakuro downloaded,
+@@ -1798,8 +1863,8 @@ impl App {
              Action::InstallUpdate => self.install_update(event_loop),
              Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
              Action::Console => self.console.open(),
@@ -164,7 +222,7 @@ index e76d2ff..b7d836c 100644
                      show_folder(&folder);
                  }
              }
-@@ -2477,7 +2535,7 @@ impl App {
+@@ -2477,7 +2542,7 @@ impl App {
          let case = self.radar_case.as_ref();
          let (back_button, map_closes) = (self.back_button.as_ref(), self.map_closes);
          menus.hotkeys = settings.hotkeys.clone();
@@ -173,7 +231,7 @@ index e76d2ff..b7d836c 100644
          let own = program_id.is_some_and(|id| settings.has_own(id));
          let stopped = paused || menus.over_game();
          let mut actions = Vec::new();
-@@ -2526,13 +2584,7 @@ impl App {
+@@ -2526,13 +2591,7 @@ impl App {
                  actions.extend(menus.keyboard(ui.ctx(), request));
              }
              actions.extend(updater.window(ui.ctx()));
@@ -219,7 +277,7 @@ index 18938ba..8fdcb80 100644
      }
  }
 diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
-index 76bb93b..f37c68c 100644
+index 76bb93b..ba575e7 100644
 --- a/crates/zakuro/src/settings.rs
 +++ b/crates/zakuro/src/settings.rs
 @@ -694,6 +694,8 @@ pub struct Settings {
@@ -231,7 +289,20 @@ index 76bb93b..f37c68c 100644
      /// a picture behind the library
      pub background: Option<PathBuf>,
      /// how much of it shows, 0 to 1
-@@ -793,6 +795,7 @@ impl Default for Settings {
+@@ -772,8 +774,10 @@ impl Default for Settings {
+             menu_pictures: MenuPictures::default(),
+             frame_interpolation: false,
+             recompiled: true,
+-            scale: 2,
+-            layout: Screens::Stacked,
++            // 1200x720 w/ one screen, both don't fit most monitors at 3 and get 2, see scale_that_fits
++            scale: 3,
++            // One Screen at the first start, later the arrangement used last
++            layout: Screens::TopOnly,
+             last_dual: Screens::Stacked,
+             orientation: Orientation::North,
+             filter: Filter::Smooth,
+@@ -793,6 +797,7 @@ impl Default for Settings {
              set_up: std::collections::BTreeSet::new(),
              check_for_updates: true,
              console_address: String::new(),
@@ -239,3 +310,47 @@ index 76bb93b..f37c68c 100644
              background: None,
              background_opacity: 0.35,
              hotkeys: Hotkeys::default(),
+@@ -849,6 +854,14 @@ pub fn game_key(program_id: u64) -> String {
+     format!("{program_id:016X}")
+ }
+ 
++/// the window scale, or the largest below it the monitor has room for w/ the window's title, the bar w/ the hotkeys and the taskbar.
++/// screens and monitor are (width, height) in points
++pub fn scale_that_fits(scale: u32, screens: (u32, u32), monitor: (u32, u32)) -> u32 {
++    const AROUND: u32 = 100;
++    let fits = |&scale: &u32| screens.0 * scale <= monitor.0 && screens.1 * scale + AROUND <= monitor.1;
++    (1..=scale).rev().find(fits).unwrap_or(1)
++}
++
+ /// the resolution that goes by the monitor
+ pub const FITTING: u32 = 0;
+ /// the console's screens are this many lines high
+@@ -997,8 +1010,27 @@ mod tests {
+         assert!(settings.mute);
+         assert_eq!(settings.keys.a, KeyCode::KeyK);
+         assert_eq!(settings.keys.b, Keys::default().b);
+-        assert_eq!(settings.scale, 2);
++        assert_eq!(settings.scale, 3);
++        assert_eq!(settings.layout, Screens::TopOnly);
++    }
++
++    #[test]
++    fn the_first_start_has_one_screen_and_f2_brings_both() {
++        let mut settings = Settings::default();
++        assert_eq!(settings.layout, Screens::TopOnly);
++        settings.layout = settings.switched_layout(settings.layout);
+         assert_eq!(settings.layout, Screens::Stacked);
++        let kept: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
++        assert_eq!(kept.layout, Screens::Stacked, "the next start has the arrangement used last");
++    }
++
++    #[test]
++    fn the_window_fits_the_monitor() {
++        let (one, both, beside) = ((400, 240), (400, 480), (720, 240));
++        for (screens, monitor, scale) in [(one, (1920, 1080), 3), (both, (1920, 1080), 2), (both, (2560, 1440), 2), (beside, (1920, 1080), 2), (one, (1366, 768), 2), (one, (300, 200), 1)] {
++            assert_eq!(scale_that_fits(3, screens, monitor), scale, "{screens:?} on {monitor:?}");
++        }
++        assert_eq!(scale_that_fits(1, one, (1920, 1080)), 1);
+     }
+ 
+     #[test]

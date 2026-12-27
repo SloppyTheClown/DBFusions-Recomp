@@ -1065,6 +1065,33 @@ static int logo_is_smaller(Context *ctx, uint32_t root) {
     return logo && read_float(ctx, logo + PANE_SCALE_X) < 1;
 }
 
+/* Is a menu's page just opening, or the character's creation there at all? Pages load models of their own then, and character_pictures.c
+ * must not have one that moves at the same time. With any arrangement of the screens. */
+enum { PAGE_OPENS = 90 };               /* pictures, 1.5 s */
+static struct {
+    struct { uint32_t menu, page; } seen[4]; /* several menus can be there at once, each is updated every frame */
+    int next, opened, creation;         /* the last two: screen.pictures when it was seen */
+} pages = { .opened = -PAGE_OPENS, .creation = -PAGE_OPENS };
+int fusions_menu_page_opens(void) {
+    return screen.pictures - pages.opened < PAGE_OPENS || screen.pictures - pages.creation < PAGE_OPENS;
+}
+static void note_page(Context *ctx, uint32_t menu, uint32_t depth) {
+    enum { SEEN = sizeof pages.seen / sizeof *pages.seen };
+    uint32_t page = page_at(ctx, menu, depth - 1);
+    if (page_at(ctx, menu, 0) == CREATION_MENU) pages.creation = screen.pictures;
+    int at = 0;
+    while (at < SEEN && pages.seen[at].menu != menu) at++;
+    if (at == SEEN) {
+        at = pages.next;
+        pages.next = (at + 1) % SEEN;
+        pages.seen[at].menu = menu;
+        pages.seen[at].page = 0;
+    }
+    if (pages.seen[at].page == page) return;
+    pages.seen[at].page = page;
+    pages.opened = screen.pictures;
+}
+
 /* skip_notifications.c calls this before each update of the menu (0x370E50 can only be replaced once) */
 void fusions_one_screen_menu(Context *ctx, uint32_t menu) {
     screen.last_menu = menu;
@@ -1072,6 +1099,7 @@ void fusions_one_screen_menu(Context *ctx, uint32_t menu) {
     if (!enabled() || mem_read32(ctx, menu) != MENU_CLASS) return;
     uint32_t depth = mem_read32(ctx, menu + MENU_DEPTH);
     if (!depth || depth > MENU_MOST_PAGES) return;
+    note_page(ctx, menu, depth);
     if (screen.no_scene > 10 && page_at(ctx, menu, 0) == MESSAGE_PAGE) {
         for (int i = 0; i < MENU_LAYOUT_COUNT; i++) {
             uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i);

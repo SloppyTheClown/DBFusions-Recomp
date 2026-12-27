@@ -35,6 +35,8 @@ The mod writes them into the model and the character before the photo's motions 
 its pose and body lists until 2026-12-22; it draws those itself now (`loader/character_preview.rs`), nothing asks for it at the moment.
 
 It takes no photos in a battle: the portraits on the battle's timeline are photos too, and ours kept them dark.
+It takes no portraits in Character Creation and in the first 1.5 seconds of any menu page, and gives up one that is under way: a page that
+loads a 3D model of its own at the same moment could make the game stand still.
 
 `FUSIONS_PICTURES` is the folder with the list (`wanted.txt`) and the photos, `FUSIONS_PICTURES_LOG=1` tells what it does,
 `FUSIONS_OVERRIDE=original` turns it off. Nothing is written to the save.

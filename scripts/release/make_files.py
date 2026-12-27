@@ -65,7 +65,7 @@ Keys: X = A, Z = B, S = X, A = Y, Q/W = L/R, Enter = Start, Backspace = Select, 
 The bar at the top has the other keys, they can be clicked too: Escape menu, F2 one screen or both, F5 save state, F8 load it, F1 pause,
 F9 next layout, F10 swap the screens (one screen only), F11 fullscreen. Tab, held down: high speed.
 With one screen, the Y key or the right stick's click makes the radar a large map and back.
-All these keys can be changed: Escape, Settings, Controls. The game starts with the layout you used last.
+All these keys can be changed: Escape, Settings, Controls. The first start has one screen, later the layout you used last.
 On a controller the left stick moves and the right one turns the camera, on foot and in flight.
 Controller: the triggers (LT/RT) do the same as the bumpers (LB/RB), the 3DS's L and R.
 
