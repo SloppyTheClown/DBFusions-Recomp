@@ -20,3 +20,15 @@ jp-1.0.0	42F640	431264	112	the caller of 40B510 / 40E1F4 with a fighter: the sam
 jp-1.0.0	4DEBA4	4DBF04	4	slot 1 of the table of the step that gives a fighter its new look (6DDB7C), between 4DF060 and the plain slots that every step has
 1.0.0	4FE63C	469460	4	the step of the scene with the logos, which this version doesn't have: the movie's (4F9DA8) instead, title_first.c does nothing there
 jp-1.0.0	4FE63C	4F6D98	4	the step of the scene with the logos, which this version doesn't have: the movie's (4F9DA8) instead, title_first.c does nothing there
+1.0.0	3ABE14	324010	4	trade page 3ABCE0 (there about 323EE0): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+1.0.0	3ABEF0	3240EC	4	trade page 3ABCE0 (there about 323EE0): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+1.0.0	3ABFD8	3241D4	4	trade page 3ABCE0 (there about 323EE0): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+jp-1.0.0	3ABE14	3B249C	4	trade page 3ABCE0 (there about 3B236C): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+jp-1.0.0	3ABEF0	3B2578	4	trade page 3ABCE0 (there about 3B236C): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+jp-1.0.0	3ABFD8	3B2660	4	trade page 3ABCE0 (there about 3B236C): its calls of 588CC4 and 588A28, the same distances apart; ends where 3AC050 begins
+1.0.0	507244	474184	4	the StreetPass sender 5071E4 after its call of 12DD18, the only call followed by cmp r0,#0; moveq r0,#7 outside of 56F708
+1.0.0	56F6C4	4D835C	4	deletes the read StreetPass messages, where 506C10 jumps to; without the update all at once instead of one by one
+eu-1.0.0	507244	500CAC	4	the StreetPass sender 5071E4 after its call of 12DD18, the only call followed by cmp r0,#0; moveq r0,#7 outside of 56F708
+eu-1.0.0	56F6C4	5687FC	4	deletes the read StreetPass messages, where 506C10 jumps to; without the update all at once instead of one by one
+jp-1.0.0	507244	501A88	4	the StreetPass sender 5071E4 after its call of 12DD18, the only call followed by cmp r0,#0; moveq r0,#7 outside of 56F708
+jp-1.0.0	56F6C4	567310	4	deletes the read StreetPass messages, where 506C10 jumps to; without the update all at once instead of one by one

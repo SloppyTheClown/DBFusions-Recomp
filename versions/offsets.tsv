@@ -16,3 +16,17 @@ jp-1.0.0	SCENE_TITLE	23	21	the factory 4F7090
 eu-1.0.0	SCENE_BLACK	21	20	the factory 4F7090
 eu-1.0.0	SCENE_MOVIE	22	21	the factory 4F7090
 eu-1.0.0	SCENE_TITLE	23	22	the factory 4F7090
+1.0.0	TEAM_SIZE	22C	228	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	THEIR_TEAMS	2234	2320	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	OWN_SIDE	27C0	28A8	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	TEAM_HERO	8	4	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	TEAM_HERO_ALONE	B8	B4	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	TEAM_OUTFIT	168	164	the builder 36028C, the receiver 472414, the sender 4717F4
+1.0.0	TEAM_MEMBERS	1BC	1B8	the builder 36028C, the receiver 472414, the sender 4717F4
+jp-1.0.0	TEAM_SIZE	22C	228	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	THEIR_TEAMS	2234	2320	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	OWN_SIDE	27C0	28A8	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	TEAM_HERO	8	4	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	TEAM_HERO_ALONE	B8	B4	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	TEAM_OUTFIT	168	164	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0
+jp-1.0.0	TEAM_MEMBERS	1BC	1B8	the receiver 4FFD00 and the sender at 4FF108, like 1.0.0

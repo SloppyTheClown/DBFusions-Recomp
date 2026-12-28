@@ -119,6 +119,9 @@ impl Menus {
                 }
                 ui.separator();
             }
+            if scripts.in_room {
+                ui.colored_label(Color32::LIGHT_YELLOW, "Cheats are off while you play with others. They come back when you leave the room.");
+            }
             for file in &scripts.files {
                 if let Some(error) = &file.error {
                     ui.colored_label(Color32::LIGHT_RED, format!("{} isn't loaded: {error}", file.name));
@@ -368,7 +371,7 @@ mod tests {
         player.click("Back to the original");
         player.click("Click again");
         assert_eq!(on_disk(&folder, "1_miscellaneous.lua"), None);
-        assert_eq!(player.scripts.cheats.len(), 252);
+        assert_eq!(player.scripts.cheats.len(), 248);
 
         // a new one needs a name, and not one that's taken
         player.click("New cheat");
@@ -382,7 +385,7 @@ mod tests {
         assert_eq!(on_disk(&folder, "Held.lua").as_deref(), Some(TEMPLATE));
         // folded, so the folders after it are in sight
         player.click("Miscellaneous Codes");
-        assert!(player.reads("My cheats") && player.scripts.cheats.len() == 253);
+        assert!(player.reads("My cheats") && player.scripts.cheats.len() == 249);
 
         // one written in another program w/ a mistake in it
         std::fs::write(folder.join("broken.lua"), "cheat{").unwrap();
@@ -407,12 +410,12 @@ mod tests {
         assert!(player.reads("Cancel"));
         player.replace("cheat{name=", MINE);
         player.click("Save");
-        assert!(!player.reads("isn't loaded") && player.scripts.cheats.len() == 254);
+        assert!(!player.reads("isn't loaded") && player.scripts.cheats.len() == 250);
         row(&mut player);
         player.click("Delete");
         player.click("Click again");
         assert_eq!(on_disk(&folder, "broken.lua"), None);
-        assert_eq!(player.scripts.cheats.len(), 253);
+        assert_eq!(player.scripts.cheats.len(), 249);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -107,7 +107,7 @@ pub(super) fn set_forms(forms: &[String]) {
 
 /// for the game's code
 #[cfg(windows)]
-pub(super) fn set_variable(name: &str, value: &str) {
+pub(crate) fn set_variable(name: &str, value: &str) {
     unsafe extern "C" {
         // the C runtime keeps its own copy of the environment, which std::env::set_var doesn't reach
         fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
@@ -118,7 +118,7 @@ pub(super) fn set_variable(name: &str, value: &str) {
 }
 
 #[cfg(not(windows))]
-pub(super) fn set_variable(name: &str, value: &str) {
+pub(crate) fn set_variable(name: &str, value: &str) {
     // SAFETY: the game, which reads the variable, isn't running now
     unsafe { std::env::set_var(name, value) }
 }

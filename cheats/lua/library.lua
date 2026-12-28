@@ -237,6 +237,70 @@ end
 function hero.set_race(race) mem.write8(parameters() + CHARACTER_DATA.hero + 6, race) end
 function hero.set_gender(gender) mem.write8(parameters() + CHARACTER_DATA.hero + 8, gender) end
 
+---------------------------------------------------------------------------------------------------- what a room shares
+shared = {}
+
+local function set_of(list)
+  local set = {}
+  for _, id in ipairs(list) do set[id] = true end
+  return set
+end
+
+-- which teams have something that isn't the same for everyone in the room (runtime/scripts.rs asks): bit 0 is team A.
+-- characters, parts: ids; moves: rows of ex_skill_equip_param, as saves have them; pairs: two ids after each other, who can
+-- fuse in a battle for only some of the players: together they'd become different fighters
+function shared.teams(characters_, moves_, parts_, pairs_)
+  local TEAMS, PER_TEAM, COUNTS, MEMBERS = 8, 5, 0xA4, 0xAC
+  local HEROES, HERO_SIZE, HERO_FLAGS, HERO_MOVES, SECOND_MOVES = 3, 0x228, 0x20, 0xA4, 0x104
+  local PARTS = 6
+  local not_shared, moves, parts = set_of(characters_), set_of(moves_), set_of(parts_)
+  local heroes, base = hero.record(), data_of("teams")
+
+  local function has_moves(address)
+    for slot = 0, 2 do
+      if moves[mem.read16(address + slot * 2)] then return true end
+    end
+    return false
+  end
+  local known = {}
+  local function refused(id)
+    -- 58FFF4 ignores these bits too, it turns ids into numbers
+    id = id & 0xF0FFFFFF
+    if known[id] ~= nil then return known[id] end
+    local answer = not_shared[id] or false
+    if not answer and id < HEROES then
+      -- only what the game uses now: a main character in an EX fusion has another row of moves, and a look of its own
+      local record = heroes + id * HERO_SIZE
+      local flags = mem.read8(record + HERO_FLAGS)
+      local look = flags & 4 ~= 0 and hero.PRESENT or flags & 2 ~= 0 and hero.SECOND or hero.ORIGINAL
+      answer = has_moves(record + (flags & 2 ~= 0 and SECOND_MOVES or HERO_MOVES))
+      for part = 0, PARTS - 1 do
+        if parts[mem.read32(record + look + part * 4)] then answer = true end
+      end
+    elseif not answer then
+      local index = characters.index(id)
+      answer = index ~= nil and has_moves(characters.entry(index) + 4)
+    end
+    known[id] = answer
+    return answer
+  end
+
+  local result = 0
+  for team = 0, TEAMS - 1 do
+    local there, bad = {}, false
+    for slot = 0, math.min(mem.read8(base + COUNTS + team), PER_TEAM) - 1 do
+      local id = mem.read32(base + MEMBERS + (team * PER_TEAM + slot) * 4)
+      if id ~= NONE32 then
+        there[id] = true
+        bad = refused(id) or bad
+      end
+    end
+    for at = 1, #pairs_, 2 do bad = bad or there[pairs_[at]] and there[pairs_[at + 1]] end
+    if bad then result = result | 1 << team end
+  end
+  return result
+end
+
 ---------------------------------------------------------------------------------------------------- models
 looks = {}
 
@@ -431,11 +495,56 @@ local function show_title(start)
   joins.hidden, joins.hidden_parts = nil, nil
 end
 
+-- What the game's QR codes gave. Bandai Namco's codes are hard to come by now, so every game has it from the start (user
+-- 2026-12-27; these were cheats before, with the same ids, moves and level)
+qr = {
+  LEVEL = 30,
+  characters = {
+    { id = 0x4450, moves = { 0x00C0, 0x0251 } },          -- Tanks
+    { id = 0x4460, moves = { 0x028E, 0x0BA8, 0x01D1 } },  -- Great Satanman
+    { id = 0x4470, moves = { 0x093C, 0x0A13 } },          -- Gorus
+  },
+  clothing = { 0x37, 0x52, 0x53, 0x5B },                  -- Hit, Beerus, Whis and Cabba outfits
+  GOHANKS = 4,                                            -- the bit of EVENT.gohanks
+}
+
+local HERO_NAME = 0xC  -- in the main character's record: 0 until a game is started
+
+local function game_started() return mem.read16(hero.record() + HERO_NAME) ~= 0 end
+
+-- the clothes, and Gohanks' event in Baba's Palace. scripts.rs calls it now and then: a new game begins without them
+function qr.step()
+  if not game_started() then return false end
+  local flags = save.events() + EVENT.gohanks
+  local now = mem.read8(flags)
+  if now & qr.GOHANKS == 0 then
+    mem.write8(flags, now | qr.GOHANKS)
+    save.own_clothing(table.unpack(qr.clothing))
+    print("qr: Gohanks' event and the clothes are there")
+  end
+  return false
+end
+
+-- one that joined has its moves and at least its level. entry: its place in the save
+local function qr_values(character, entry)
+  for slot, move in ipairs(character.moves) do
+    local now = mem.read16(entry + 2 + slot * 2)
+    if now == 0 or now == NONE16 then characters.set_move(entry, slot, move) end
+  end
+  if mem.read32(entry) < LEVEL.THIRTY then characters.set_experience(entry, LEVEL.THIRTY) end
+end
+
 -- The game without its update has no reward page: there they join quietly, once a main character has its name.
 -- Never done, as a new game may be started later and has none of them
 function joins.without_page(ids)
-  local NAME = 0xC
-  if mem.read16(hero.record() + NAME) == 0 then game.wait("no game is started or loaded") end
+  if not game_started() then game.wait("no game is started or loaded") end
+  for _, character in ipairs(qr.characters) do
+    local index = characters.index(character.id)
+    if index and characters.recruit(index) then
+      qr_values(character, characters.entry(index))
+      print(("joins: character %X arrives"):format(character.id))
+    end
+  end
   for _, id in ipairs(ids) do
     local index = characters.index(id)
     if index and not characters.met(characters.entry(index)) then
@@ -446,13 +555,22 @@ function joins.without_page(ids)
   return false
 end
 
--- ids: list of character ids. Gives the ones never met, 10 at a time. true when none is left to give
+-- ids: list of character ids. Gives the ones never met, 10 at a time, and those of the QR codes. true when none is left to give
 function joins.step(ids)
   if LOGO.text_name == 0 then return joins.without_page(ids) end
   local start = title_start_page()
   if not start then game.wait("the title screen isn't shown") end
   show_title(start)
-  local giving = {}
+  local giving, levels = {}, {}
+  for _, character in ipairs(qr.characters) do
+    local index = characters.index(character.id)
+    if index and joins.given[character.id] then
+      qr_values(character, characters.entry(index))  -- the page has just added it
+    elseif index and not characters.recruited(characters.entry(index)) then
+      giving[#giving + 1] = character.id
+      levels[character.id] = qr.LEVEL
+    end
+  end
   for _, id in ipairs(ids) do
     local index = characters.index(id)
     if index and not joins.given[id] and not characters.met(characters.entry(index)) and #giving < TITLE.MOST_REWARDS then
@@ -464,7 +582,7 @@ function joins.step(ids)
   for slot, id in ipairs(giving) do
     joins.given[id] = true
     mem.write32(start + TITLE.reward_ids + (slot - 1) * 4, id)
-    mem.write8(start + TITLE.reward_levels + slot - 1, 0)
+    mem.write8(start + TITLE.reward_levels + slot - 1, levels[id] or 0)
   end
   mem.write32(start + TITLE.reward_count, #giving)
   game.call(FUNCTION.open_page, start, TITLE.reward_hash, start + TITLE.reward_block, 1)

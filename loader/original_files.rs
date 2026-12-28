@@ -2,7 +2,7 @@
 //! one (roms\ of the release, user 2026-12-21). mods/uncensored/uncensored.c asks for them under original/, and is where
 //! the list comes from. The mod package that mods/uncensored/package.py makes holds the same files and goes before these
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use zakuro_fs::cpk_layer::CpkFile;
@@ -86,9 +86,7 @@ fn find(rom: &Path, packaged: &[CpkFile]) -> (Vec<CpkFile>, Originals) {
     if packaged.iter().any(is_packaged) {
         return (Vec::new(), Originals::Package);
     }
-    let folder_of_rom = rom.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder_of_rom).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-    paths.sort();
+    let paths = super::given_files::beside(rom);
     let with_ending = |ending: &'static str| {
         paths.iter().filter(move |path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(ending)))
     };

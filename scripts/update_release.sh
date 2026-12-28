@@ -34,6 +34,7 @@ grep -q FUSIONS_OVERRIDE_LOG "$built" || { echo "our functions are not in $built
 # the layout (user 2026-12-21): the game at the top, its .3ds and update in roms\, the rest in tools\ (make_files.py)
 mkdir -p "$release/roms" "$release/tools" "$release/logs"
 cp "$built" "$release/DragonBallFusions.exe" || { echo "could not replace DragonBallFusions.exe: close the game first"; exit 1; }
+cp "$port/recomplauncher.json" "$release/"   # how RecompLauncher starts it (docs/releasing.md)
 cp "$loader" "$release/tools/DBFusions Mod Loader.exe" || { echo "could not replace the mod loader: close it first"; exit 1; }
 for version in 2.2.0 $OTHER_VERSIONS; do
   grep -q "^$version	" "$RECOMP_WORK/port/versions.tsv" || echo "not in this program: $version, that game will run slower and without mods"

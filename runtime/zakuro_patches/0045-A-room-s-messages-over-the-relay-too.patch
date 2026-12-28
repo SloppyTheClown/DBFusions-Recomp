@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 27 Dec 2026 04:16:15 -0500
+Subject: [PATCH] A room's messages over the relay too
+
+---
+ crates/zakuro-core/examples/boot.rs |   9 ++-
+ crates/zakuro-core/src/lib.rs       |   2 +
+ crates/zakuro-core/src/room.rs      | 113 ++++++++++++++++------------
+ 3 files changed, 73 insertions(+), 51 deletions(-)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 2dba0a4..2977fb6 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -98,7 +98,14 @@ fn main() {
+     let address = std::env::var("ZAKURO_ROOM").ok().or_else(|| _server.as_ref().map(|server| format!("127.0.0.1:{}", server.port())));
+     let _connection = address.map(|address| {
+         let nickname = std::env::var("ZAKURO_NICK").unwrap_or_else(|_| format!("boot{}", std::process::id()));
+-        let connection = zakuro_core::room::Connection::join(&address, &nickname, "").unwrap_or_else(|error| {
++        // a relay's address (ws:// or wss://) finds whoever waits there too, those of the same ZAKURO_ROOM_GAME
++        let joined = if zakuro_core::online::is_relay(&address) {
++            let game = std::env::var("ZAKURO_ROOM_GAME").unwrap_or_else(|_| "boot".into());
++            zakuro_core::online::find(&address, &game, None, &nickname).map(|found| found.connection)
++        } else {
++            zakuro_core::room::Connection::join(&address, &nickname, "")
++        };
++        let connection = joined.unwrap_or_else(|error| {
+             eprintln!("could not join the room at {address}: {error}");
+             std::process::exit(1);
+         });
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index b43bde6..0c1dae7 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -18,7 +18,9 @@ pub mod memory;
+ pub mod microphone;
+ pub mod mods;
+ pub mod replay;
++pub mod online;
+ pub mod room;
++pub mod wire;
+ pub mod recompiled;
+ pub mod services;
+ pub mod state;
+diff --git a/crates/zakuro-core/src/room.rs b/crates/zakuro-core/src/room.rs
+index 69dfad7..dfb331b 100644
+--- a/crates/zakuro-core/src/room.rs
++++ b/crates/zakuro-core/src/room.rs
+@@ -11,48 +11,16 @@ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+ use serde::de::DeserializeOwned;
+-use serde::{Deserialize, Serialize};
++use serde::Serialize;
++
++use crate::wire::{FromRoom, ToRoom, LARGEST, ROOM_VERSION as VERSION};
++pub use crate::wire::{Mac, Member, BROADCAST};
+ 
+-pub type Mac = [u8; 6];
+-/// every member of the room
+-pub const BROADCAST: Mac = [0xFF; 6];
+ /// the port a room listens on unless told otherwise
+ pub const DEFAULT_PORT: u16 = 24873;
+-/// rooms and members on another version don't meet
+-const VERSION: u32 = 2;
+-/// biggest message, a beacon or packet w/ room to spare
+-const LARGEST: usize = 64 * 1024;
+ /// how long joining waits for the room to answer
+ const PATIENCE: Duration = Duration::from_secs(5);
+ 
+-/// someone in a room and the game they play
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub struct Member {
+-    pub nickname: String,
+-    pub mac: Mac,
+-    pub game: String,
+-}
+-
+-#[derive(Serialize, Deserialize)]
+-enum ToRoom {
+-    Hello { version: u32, nickname: String, password: String },
+-    /// the game the member plays now, none when nothing
+-    Playing(String),
+-    Packet { to: Mac, body: Vec<u8> },
+-    /// what the member's mods changed in the game, for the others to compare (packages/shared_content.rs), empty for nothing said
+-    Content(Vec<u8>),
+-}
+-
+-#[derive(Serialize, Deserialize)]
+-enum FromRoom {
+-    Welcome { mac: Mac, name: String },
+-    Refused(String),
+-    Members(Vec<Member>),
+-    Packet { from: Mac, body: Vec<u8> },
+-    /// the last one of a member counts
+-    Content { from: Mac, content: Vec<u8> },
+-}
+-
+ fn write<T: Serialize>(stream: &mut impl Write, message: &T) -> std::io::Result<()> {
+     let body = postcard::to_allocvec(message).map_err(std::io::Error::other)?;
+     let mut framed = Vec::with_capacity(4 + body.len());
+@@ -61,7 +29,7 @@ fn write<T: Serialize>(stream: &mut impl Write, message: &T) -> std::io::Result<
+     stream.write_all(&framed)
+ }
+ 
+-fn read<T: DeserializeOwned>(stream: &mut impl Read) -> std::io::Result<T> {
++fn read_body(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
+     let mut length = [0u8; 4];
+     stream.read_exact(&mut length)?;
+     let length = u32::from_le_bytes(length) as usize;
+@@ -70,7 +38,47 @@ fn read<T: DeserializeOwned>(stream: &mut impl Read) -> std::io::Result<T> {
+     }
+     let mut body = vec![0; length];
+     stream.read_exact(&mut body)?;
+-    postcard::from_bytes(&body).map_err(std::io::Error::other)
++    Ok(body)
++}
++
++fn read<T: DeserializeOwned>(stream: &mut impl Read) -> std::io::Result<T> {
++    postcard::from_bytes(&read_body(stream)?).map_err(std::io::Error::other)
++}
++
++fn take<T: DeserializeOwned>(carrier: &dyn Carrier) -> std::io::Result<T> {
++    postcard::from_bytes(&carrier.receive()?).map_err(std::io::Error::other)
++}
++
++/// what brings messages to a room and back. One thread sends while another receives
++pub trait Carrier: Send + Sync {
++    fn send(&self, message: &[u8]) -> std::io::Result<()>;
++    fn receive(&self) -> std::io::Result<Vec<u8>>;
++    /// how long receive waits, none for ever
++    fn patience(&self, time: Option<Duration>) -> std::io::Result<()>;
++    /// ends a receive that waits too
++    fn close(&self);
++}
++
++/// a room in the network: each message w/ its length b4 it
++impl Carrier for TcpStream {
++    fn send(&self, message: &[u8]) -> std::io::Result<()> {
++        let mut framed = Vec::with_capacity(4 + message.len());
++        framed.extend_from_slice(&(message.len() as u32).to_le_bytes());
++        framed.extend_from_slice(message);
++        (&*self).write_all(&framed)
++    }
++
++    fn receive(&self) -> std::io::Result<Vec<u8>> {
++        read_body(&mut &*self)
++    }
++
++    fn patience(&self, time: Option<Duration>) -> std::io::Result<()> {
++        self.set_read_timeout(time)
++    }
++
++    fn close(&self) {
++        let _ = self.shutdown(Shutdown::Both);
++    }
+ }
+ 
+ /// a room this program holds open for others
+@@ -310,7 +318,7 @@ impl Shared {
+ 
+ /// this program in a room
+ pub struct Connection {
+-    stream: TcpStream,
++    carrier: Arc<dyn Carrier>,
+     outbox: Sender<ToRoom>,
+     shared: Arc<Shared>,
+ }
+@@ -323,41 +331,46 @@ impl Connection {
+             .map_err(|error| format!("{address} is not an address, {error}"))?
+             .next()
+             .ok_or_else(|| format!("{address} is not an address"))?;
+-        let mut stream = TcpStream::connect_timeout(&target, PATIENCE).map_err(|error| format!("could not reach {address}, {error}"))?;
++        let stream = TcpStream::connect_timeout(&target, PATIENCE).map_err(|error| format!("could not reach {address}, {error}"))?;
+         let _ = stream.set_nodelay(true);
++        Connection::begin(Arc::new(stream), nickname, password)
++    }
++
++    /// says hello to the room carrier leads to
++    pub fn begin(carrier: Arc<dyn Carrier>, nickname: &str, password: &str) -> Result<Connection, String> {
+         let hello = ToRoom::Hello { version: VERSION, nickname: nickname.to_owned(), password: password.to_owned() };
+-        write(&mut stream, &hello).map_err(|error| format!("could not greet the room, {error}"))?;
+-        stream.set_read_timeout(Some(PATIENCE)).map_err(|error| error.to_string())?;
+-        let (mac, room) = match read::<FromRoom>(&mut stream) {
++        carrier.send(&crate::wire::encode(&hello)).map_err(|error| format!("could not greet the room, {error}"))?;
++        carrier.patience(Some(PATIENCE)).map_err(|error| error.to_string())?;
++        let (mac, room) = match take::<FromRoom>(&*carrier) {
+             Ok(FromRoom::Welcome { mac, name }) => (mac, name),
+             Ok(FromRoom::Refused(reason)) => return Err(format!("the room turned you away, {reason}")),
+             Ok(_) => return Err("the room answered something else".into()),
+             Err(error) => return Err(format!("the room did not answer, {error}")),
+         };
+-        stream.set_read_timeout(None).map_err(|error| error.to_string())?;
++        carrier.patience(None).map_err(|error| error.to_string())?;
+         let shared = Shared::new(mac, room);
+ 
+         // this side's sends go thru their own thread, the console never waits on the network
+         let (outbox, outgoing) = channel::<ToRoom>();
+-        let mut writer = stream.try_clone().map_err(|error| error.to_string())?;
++        let writer = carrier.clone();
+         let sending = shared.clone();
+         std::thread::Builder::new()
+             .name("room sending".into())
+             .spawn(move || {
+                 for message in outgoing {
+-                    if write(&mut writer, &message).is_err() {
++                    if writer.send(&crate::wire::encode(&message)).is_err() {
+                         sending.open.store(false, Ordering::Relaxed);
+                         break;
+                     }
+                 }
+             })
+             .map_err(|error| error.to_string())?;
+-        let mut reader = stream.try_clone().map_err(|error| error.to_string())?;
++        let reader = carrier.clone();
+         let receiving = shared.clone();
+         std::thread::Builder::new()
+             .name("room receiving".into())
+             .spawn(move || {
+-                while let Ok(message) = read::<FromRoom>(&mut reader) {
++                while let Ok(message) = take::<FromRoom>(&*reader) {
+                     match message {
+                         FromRoom::Members(members) => {
+                             if let Ok(mut known) = receiving.members.lock() {
+@@ -382,7 +395,7 @@ impl Connection {
+             })
+             .map_err(|error| error.to_string())?;
+         log::info!("joined the room {} as {nickname}", shared.room);
+-        Ok(Connection { stream, outbox, shared })
++        Ok(Connection { carrier, outbox, shared })
+     }
+ 
+     /// the room's name
+@@ -421,7 +434,7 @@ impl Connection {
+ impl Drop for Connection {
+     fn drop(&mut self) {
+         self.shared.open.store(false, Ordering::Relaxed);
+-        let _ = self.stream.shutdown(Shutdown::Both);
++        self.carrier.close();
+     }
+ }
+ 

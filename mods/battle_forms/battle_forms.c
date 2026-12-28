@@ -42,6 +42,12 @@ enum { LOOKS_HAIR_COLOUR = 0x35C, LOOKS_HAIR_COLOUR_2 = 0x368, LOOKS_EYES = 0x3F
 
 enum { GIVE_EQUIPPED = 0x0040C83C, GIVE_LISTED = 0x00476198 }; /* (character, move, 1), (fighter, move, 0): as 0x4810B8 for Fusion */
 
+#ifdef FUSIONS_CONSOLE
+static int fusions_form_shared(Context *ctx, int level) { (void)ctx, (void)level; return 1; }
+#else
+int fusions_form_shared(Context *ctx, int level); /* mods/shared_content: has everyone in the room this one? */
+#endif
+
 /* ---- the forms ---- */
 enum { KEEP = -1 }; /* a colour that stays the character's own */
 enum hair { HAIR_OWN, HAIR_SUPER, HAIR_PART };
@@ -173,6 +179,7 @@ static int has_frame(Context *ctx) {
 }
 /* does the fighter have this form, and is there room for its move? */
 static int has_form(Context *ctx, uint32_t actor, const struct form *form) {
+    if (!fusions_form_shared(ctx, form->level)) return 0;
     uint32_t id = mem_read32(ctx, actor + ACTOR_ID), character = mem_read32(ctx, actor + ACTOR_CHARACTER);
     if (!character) return 0;
     uint32_t record = mem_read32(ctx, character + CHARACTER_RECORD), level = record ? mem_read32(ctx, record + RECORD_LEVEL) : 0;

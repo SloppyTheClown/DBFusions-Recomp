@@ -18,8 +18,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODS = HERE.parent / 'mods'
-OWN_SOURCES = ['runtime.c', 'frame.c', 'screen.c', 'files.c', 'settings.c', 'test_save.c', 'menus.c', 'join.c', 'stubs.c', 'lua_host.c', 'lua_memory.c', 'lua_system.c']
+OWN_SOURCES = ['runtime.c', 'frame.c', 'screen.c', 'files.c', 'settings.c', 'test_save.c', 'menus.c', 'join.c', 'stubs.c', 'lua_host.c', 'lua_memory.c', 'lua_system.c',
+               'online.c', 'wireless.c']
 SCRIPTS, LEVELS = HERE.parent / 'cheats/lua', HERE.parent / 'runtime/save_editor_levels.txt'
+VERSION = HERE.parent / 'VERSION'
+RELAY = 'sloppy.foosty.net:80'      # online.c; the plain way in, the PC port uses wss:// of the same server
 RETAIL_SHA1 = '1c271436361d36ba89822229459c36c796bb0204'
 BASE = 0x100000
 # exheader of 2.2.0: code 0x4DF3C0 bytes in 0x4E0 pages. Luma puts its own patch at the start of the gap when it redirects
@@ -30,10 +33,15 @@ BOOT = TEXT_END + FOR_LUMA
 # .data 0x6F4000 + 0x4D7B8, then 0x16D640 bytes of zeroed memory end at 0x8AEDF8, its page at 0x8AF000: ours from there on.
 # The game's heap is at 0x8000000, nothing is mapped between.
 DATA_END, PAYLOAD = 0x7417B8, 0x8AF000
-MOST_PAYLOAD = 0x180000     # with 2 to 5 MB less the emulator still ran up to the open field, with 7 MB it did not (2026-12-25)
+# Ours and the sockets' memory together. A multiplayer battle (5 against 5) is the tightest place: with 0x14D000 taken 0xF198 bytes are left there,
+# with 0x17D000 a piece of 0x40080 bytes is missing and the game stays at "Defeat all enemies!" for ever (Azahar, 2026-12-27).
+MOST_TAKEN = 0x155000
 PAGE = 0x1000
 # The start makes one pool of nearly all memory (0x1045D8 and the table at 0x5E28D8). Ours is taken off it, so that what the game has
 # besides stays as it was: with 0x2C000 bytes less there the pictures got no memory (Azahar, 2026-12-25).
+SOCKET_MEMORY = 0x40000     # for online.c, which asks the system for it
+# The game's start claims all memory the system has left at once, but for a heap of 0xA5000: "sub r4, r1, #0xA5000". The sockets' is left too.
+CLAIM_AT, CLAIM, CLAIM_LESS = 0x104154, 0xE2414AA5, 0xE2414AE5
 POOL_SIZE_AT, POOL_SIZE = (0x104738, 0x5E28DC), 0x35CE000
 START, START_CALLS = 0x100000, 0x100024     # the game's first instruction is "bl 0x100024"
 
@@ -132,6 +140,8 @@ def main():
     parser.add_argument('version')
     parser.add_argument('--forms', default='')
     parser.add_argument('--join', default='')
+    parser.add_argument('--relay', default=RELAY)
+    parser.add_argument('--trace', action='store_true', help='for tests: online play tells an emulator\'s log what it answers')
     parser.add_argument('mods', nargs='+')
     asked = parser.parse_args()
     code, out = bytearray(asked.code.read_bytes()), asked.out
@@ -158,6 +168,7 @@ def main():
     (out / 'built_in.c').write_text(
         '/* made by build_code.py */\n#include <stdint.h>\n'
         f'const char console_version[] = "{asked.version}";\nconst char console_forms[] = "{asked.forms}";\n'
+        f'const char online_version[] = "{VERSION.read_text().strip()}", online_relay[] = "{asked.relay}";\n'
         f'const uint32_t console_joining[] = {{{"".join(f"0x{i:X}, " for i in joining)}0}};\n')
     (out / 'scripts.c').write_text(scripts_source(), 'utf-8')
     (out / 'console.ld').write_text(f'''ENTRY(console_boot)
@@ -185,7 +196,7 @@ SECTIONS {{
         lua.append(str(out / f'{source.stem}.o'))
         run(gcc, *machine, '-c', '-include', str(HERE / 'lua_system.h'), str(source), '-o', lua[-1])
     run(gcc, *machine, '-ffreestanding', '-fno-tree-loop-distribute-patterns', '-Wall', '-Werror',
-        '-Wno-parentheses', '-Wno-format', '-Wno-unused-function', '-nostdlib', '-DFUSIONS_CONSOLE=1', '-I', str(HERE / 'include'), '-I', str(HERE), '-I', str(out),
+        '-Wno-parentheses', '-Wno-format', '-Wno-unused-function', '-nostdlib', '-DFUSIONS_CONSOLE=1', *(['-DONLINE_TRACE'] if asked.trace else []), '-I', str(HERE / 'include'), '-I', str(HERE), '-I', str(out),
         '-T', str(out / 'console.ld'), '-Wl,--gc-sections', '-Wl,--no-warn-rwx-segments', f'-Wl,-Map={out / "mods.map"}',
         str(HERE / 'boot.S'), str(HERE / 'runtime.S'), str(out / 'hooks.S'), str(out / 'built_in.c'), str(out / 'scripts.c'), *map(str, sources), *lua,
         '-lm', '-lc', '-lgcc', '-o', elf)
@@ -197,16 +208,19 @@ SECTIONS {{
         parts[section] = part.read_bytes()
     boot, payload, size = parts['boot'], parts['payload'], symbols['payload_end'] - PAYLOAD
     print(f'start {len(boot)} of {TEXT_PAGES_END - BOOT} bytes; {len(hooks)} hooks, code {symbols["code_end"] - PAYLOAD}, in all {size} bytes')
-    if len(boot) > TEXT_PAGES_END - BOOT or not 0 < size <= MOST_PAYLOAD or len(payload) > size:
+    if len(boot) > TEXT_PAGES_END - BOOT or not 0 < size <= MOST_TAKEN - SOCKET_MEMORY or len(payload) > size:
         fail('the mods do not fit')
     code[BOOT - BASE:BOOT - BASE + len(boot)] = boot
     struct.pack_into('<I', code, START - BASE, branch(START, symbols['console_boot'], link=True))
     for at, name in sorted(hooks.items()):
         struct.pack_into('<I', code, at - BASE, branch(at, symbols[f'stub_{name}']))
+    if struct.unpack_from('<I', code, CLAIM_AT - BASE)[0] != CLAIM:
+        fail('the game does not claim its memory as expected')
+    struct.pack_into('<I', code, CLAIM_AT - BASE, CLAIM_LESS)
     for at in POOL_SIZE_AT:
         if struct.unpack_from('<I', code, at - BASE)[0] != POOL_SIZE:
             fail('the size of the game\'s memory pool is not where it should be')
-        struct.pack_into('<I', code, at - BASE, POOL_SIZE - size)
+        struct.pack_into('<I', code, at - BASE, POOL_SIZE - size - SOCKET_MEMORY)
     code += bytes(PAYLOAD - BASE - len(code)) + payload + bytes(size - len(payload))
     (out / 'code.bin').write_bytes(code)
     print('sha1', hashlib.sha1(code).hexdigest())

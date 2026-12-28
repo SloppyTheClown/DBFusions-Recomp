@@ -35,6 +35,7 @@ extern struct settings {
     uint32_t starts, saved[2];                  /* test_save.c's log: a number for what the save and the test save had in them last */
     uint32_t cheats[CHEATS_ON];                 /* CRC-32 of the names of those that are on, 0: nothing there */
     uint32_t colours[COLOURS_KEPT];
+    uint32_t online;                            /* wireless.c: Local Multiplayer goes over the internet */
 } settings;
 extern const struct feature { const char *name, *label; } features[FEATURE_COUNT];
 extern int settings_failed;             /* the SD card didn't take them */

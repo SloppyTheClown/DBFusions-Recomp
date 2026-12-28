@@ -189,10 +189,8 @@ pub fn read_game(rom: &Path) -> Result<(GameFiles, Vec<Character>, GameData), St
 
 /// the update .cia of the game in the rom's folder, the newest one
 fn update_beside(rom: &Path, program_id: u64) -> Option<PathBuf> {
-    let folder = rom.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut newest: Option<(u16, PathBuf)> = None;
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        let path = entry.path();
+    for path in super::given_files::beside(rom) {
         if !has_extension(&path, "cia") {
             continue;
         }

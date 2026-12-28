@@ -1,0 +1,605 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 27 Dec 2026 05:08:39 -0500
+Subject: [PATCH] Finding players by itself, StreetPass and the radar's
+ networks; one unreadable setting costs only itself
+
+---
+ crates/zakuro-core/examples/boot.rs     | 18 ++++-
+ crates/zakuro-core/src/cheats.rs        |  4 +-
+ crates/zakuro-core/src/lib.rs           |  3 +
+ crates/zakuro-core/src/services/misc.rs |  8 +++
+ crates/zakuro-core/src/services/uds.rs  | 63 ++++++++++++++--
+ crates/zakuro/src/lib.rs                | 96 ++++++++++++++++++++++++-
+ crates/zakuro/src/menus.rs              | 42 ++++++++++-
+ crates/zakuro/src/settings.rs           | 65 ++++++++++++++++-
+ 8 files changed, 285 insertions(+), 14 deletions(-)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 2977fb6..7cd8bc8 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -67,6 +67,13 @@ fn main() {
+         })
+     });
+     let config = Config { clock: replay.as_ref().map(|replay| replay.clock()).or(config.clock), ..config };
++    // ZAKURO_STREET_PASS=ws://.. passes messages on over that relay like the program does, in ZAKURO_DATA
++    let _street_pass = std::env::var("ZAKURO_STREET_PASS").ok().zip(config.data_dir.as_ref()).map(|(relay, data)| {
++        zakuro_core::street_pass::StreetPass::start(data, &relay).unwrap_or_else(|error| {
++            eprintln!("no StreetPass: {error}");
++            std::process::exit(1);
++        })
++    });
+     let mut system = match loader::load(&path, config) {
+         Ok(system) => system,
+         Err(e) => {
+@@ -96,7 +103,8 @@ fn main() {
+         })
+     });
+     let address = std::env::var("ZAKURO_ROOM").ok().or_else(|| _server.as_ref().map(|server| format!("127.0.0.1:{}", server.port())));
+-    let _connection = address.map(|address| {
++    let room_at: Option<u64> = std::env::var("ZAKURO_ROOM_AT").ok().and_then(|frame| frame.parse().ok());
++    let connection = address.map(|address| {
+         let nickname = std::env::var("ZAKURO_NICK").unwrap_or_else(|_| format!("boot{}", std::process::id()));
+         // a relay's address (ws:// or wss://) finds whoever waits there too, those of the same ZAKURO_ROOM_GAME
+         let joined = if zakuro_core::online::is_relay(&address) {
+@@ -109,7 +117,10 @@ fn main() {
+             eprintln!("could not join the room at {address}: {error}");
+             std::process::exit(1);
+         });
+-        system.room = Some(connection.link());
++        // ZAKURO_ROOM_AT=frame plays alone until then, cheats that prepare the teams don't run in a room
++        if room_at.is_none() {
++            system.room = Some(connection.link());
++        }
+         println!("in the room at {address} as {nickname}");
+         connection
+     });
+@@ -318,6 +329,9 @@ fn main() {
+         mic_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
+         let frame_start = std::time::Instant::now();
+         let faults = system.memory.fault_summary().len();
++        if room_at == Some(system.frames) {
++            system.room = connection.as_ref().map(|connection| connection.link());
++        }
+         outcome = system.run_frame();
+         executed = frame + 1;
+         betweens += system.shows_between() as u64;
+diff --git a/crates/zakuro-core/src/cheats.rs b/crates/zakuro-core/src/cheats.rs
+index 656a7e7..e998765 100644
+--- a/crates/zakuro-core/src/cheats.rs
++++ b/crates/zakuro-core/src/cheats.rs
+@@ -210,6 +210,8 @@ pub fn run(system: &mut System) {
+     }
+     let mut ranges = CodeRanges::of(system);
+     let pad = system.services.hid.previous.bits();
++    // no codes of the player's against others, scripts.rs does the same for its cheats
++    let in_room = system.room.as_ref().is_some_and(|room| room.open());
+     for index in 0..system.cheats.len() {
+         let cheat = &mut system.cheats[index];
+         if !cheat.enabled && !cheat.overwrote.is_empty() {
+@@ -218,7 +220,7 @@ pub fn run(system: &mut System) {
+             restore(system, &mut ranges, overwrote);
+         }
+         let cheat = &mut system.cheats[index];
+-        if cheat.enabled {
++        if cheat.enabled && (cheat.builtin || !in_room) {
+             let code = std::mem::take(&mut cheat.code);
+             ranges.overwrote = cheat.builtin.then(|| std::mem::take(&mut cheat.overwrote));
+             execute(system, &code, pad, &mut ranges);
+diff --git a/crates/zakuro-core/src/lib.rs b/crates/zakuro-core/src/lib.rs
+index 0c1dae7..384fe51 100644
+--- a/crates/zakuro-core/src/lib.rs
++++ b/crates/zakuro-core/src/lib.rs
+@@ -19,6 +19,9 @@ pub mod microphone;
+ pub mod mods;
+ pub mod replay;
+ pub mod online;
++pub mod radar_networks;
++pub mod street_pass;
++pub mod matchmaking;
+ pub mod room;
+ pub mod wire;
+ pub mod recompiled;
+diff --git a/crates/zakuro-core/src/services/misc.rs b/crates/zakuro-core/src/services/misc.rs
+index 3ee7ced..4cf68a6 100644
+--- a/crates/zakuro-core/src/services/misc.rs
++++ b/crates/zakuro-core/src/services/misc.rs
+@@ -198,6 +198,14 @@ pub fn handle(
+                 buffer.reply(&mut system.memory, command, &[0]);
+                 true
+             }
++            // ScanAPs(bytes there is room for), how many networks, and a record of each. Made up ones, see radar_networks.rs
++            0x001D => {
++                let room = buffer.get(&mut system.memory, 1) as u16 as usize;
++                let time = system.boot_clock + crate::kernel::thread::ticks_to_nanos(system.cpu.cycles) / 1_000_000;
++                let (count, records) = crate::radar_networks::scan(time, room);
++                super::uds::reply_static(system, buffer, command, &[count], &records, room);
++                true
++            }
+             // CloseAsync and friends still have to signal their event
+             0x0005 | 0x0008 => {
+                 buffer.reply(&mut system.memory, command, &[]);
+diff --git a/crates/zakuro-core/src/services/uds.rs b/crates/zakuro-core/src/services/uds.rs
+index 34dab5d..f6a3569 100644
+--- a/crates/zakuro-core/src/services/uds.rs
++++ b/crates/zakuro-core/src/services/uds.rs
+@@ -60,6 +60,9 @@ fn result(description: u32, summary: Summary, level: Level) -> u32 {
+     ResultCode::new(level, summary, Module::Uds, description).0
+ }
+ 
++/// the addr of a host that isn't in a room yet
++const ALONE: Mac = [0x02, 0, 0, 0, 0, 0];
++
+ /// what one console sends another thru the room
+ #[derive(Debug, Serialize, Deserialize)]
+ pub(crate) enum Wireless {
+@@ -200,6 +203,8 @@ struct Joining {
+ #[derive(Debug, Default, Serialize, Deserialize)]
+ pub struct UdsState {
+     initialized: bool,
++    /// wireless is on w/o a room too: the program looks for one as soon as the title uses it (set_ready)
++    ready: bool,
+     status_event: Option<ObjectId>,
+     /// the console's own node, as its title describes it
+     node: Vec<u8>,
+@@ -227,8 +232,8 @@ impl UdsState {
+ }
+ 
+ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bool {
+-    // w/o a room wireless is off, like the offline answer has it, unless a title already started on it in one
+-    if !system.services.uds.initialized && system.room.as_ref().is_none_or(|room| !room.open()) {
++    // w/o a room wireless is off, like the offline answer has it, unless a title already started on it in one or a room will come
++    if !system.services.uds.initialized && !system.services.uds.ready && system.room.as_ref().is_none_or(|room| !room.open()) {
+         return false;
+     }
+     let command = header.command_id();
+@@ -487,7 +492,7 @@ fn reply_result(system: &mut System, buffer: &CommandBuffer, command: u16, code:
+ }
+ 
+ /// replies w/ words and bytes in the title's first static buffer, as many as length, zeroes past them, returns where the bytes went
+-fn reply_static(system: &mut System, buffer: &CommandBuffer, command: u16, words: &[u32], bytes: &[u8], length: usize) -> u32 {
++pub(super) fn reply_static(system: &mut System, buffer: &CommandBuffer, command: u16, words: &[u32], bytes: &[u8], length: usize) -> u32 {
+     let tls = system.kernel.current().map_or(0, |thread| thread.tls);
+     let (destination, capacity) = buffer.static_buffer(&mut system.memory, tls, 0);
+     let length = length.min(capacity as usize);
+@@ -558,8 +563,11 @@ fn initialize(system: &mut System, node: Vec<u8>) -> ObjectId {
+ 
+ /// puts a network up, the console is its host and first node
+ fn host(system: &mut System, mut network: Vec<u8>, passphrase: Vec<u8>) -> u32 {
+-    let Some(mac) = system.room.as_ref().filter(|room| room.open()).map(|room| room.mac()) else {
+-        return result(NOT_AUTHORIZED, Summary::InvalidState, Level::Status);
++    let mac = match system.room.as_ref().filter(|room| room.open()) {
++        Some(room) => room.mac(),
++        // nobody hears it yet, tick puts the room's in
++        None if system.services.uds.ready => ALONE,
++        None => return result(NOT_AUTHORIZED, Summary::InvalidState, Level::Status),
+     };
+     let max = network[0x1D].clamp(2, MAX_NODES as u8);
+     network[0..6].copy_from_slice(&mac);
+@@ -831,6 +839,16 @@ fn mac_text(mac: &Mac) -> String {
+     mac.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
+ }
+ 
++/// the program finds a room by itself when the title wants one, so w/o a room the title is alone instead of its wireless off
++pub fn set_ready(system: &mut System, ready: bool) {
++    system.services.uds.ready = ready;
++}
++
++/// is the game using local wireless: it looks for other players, or plays with them
++pub fn in_use(system: &System) -> bool {
++    system.services.uds.initialized
++}
++
+ /// what came thru the room, the beacon due, and a join that took too long
+ pub fn tick(system: &mut System) {
+     let Some(room) = system.room.clone() else { return };
+@@ -852,6 +870,12 @@ pub fn tick(system: &mut System) {
+     }
+     let now = system.cpu.cycles;
+     let uds = &mut system.services.uds;
++    if uds.status.status == HOST && uds.host == Some(ALONE) {
++        // the network was up b4 the room, nobody else is in it
++        uds.network[0..6].copy_from_slice(&room.mac());
++        uds.host = Some(room.mac());
++        uds.peers[0].mac = room.mac();
++    }
+     if let Some(at) = uds.next_beacon.filter(|&at| at <= now) {
+         let period = nanos_to_ticks(BEACON_NANOS);
+         uds.next_beacon = Some(at + period * ((now - at) / period + 1));
+@@ -1153,6 +1177,35 @@ mod tests {
+         assert_eq!(client.services.uds.status.status, NOT_CONNECTED);
+     }
+ 
++    /// when a room will come: a network put up b4 it is heard in it
++    #[test]
++    fn a_network_can_be_there_before_the_room() {
++        let (mut host, buffer) = system_with_thread();
++        let mut words = vec![0x001B_0302, 0x1000];
++        words.extend([0u32; 10]);
++        words.extend([0x400, 0, 0]);
++        set_ready(&mut host, true);
++        assert_eq!(request(&mut host, &buffer, &words), 0);
++        assert!(in_use(&host));
++        assert_eq!(super::host(&mut host, vec![0; NETWORK_SIZE], Vec::new()), 0);
++        tick(&mut host);
++        let (link, other) = Link::pair();
++        let mac = link.mac();
++        host.room = Some(link);
++        tick(&mut host);
++        assert_eq!((host.services.uds.host, &host.services.uds.network[0..6]), (Some(mac), &mac[..]));
++        // a thread carries it over
++        let mut heard = Vec::new();
++        for _ in 0..400 {
++            heard.extend(other.receive());
++            if !heard.is_empty() {
++                break;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        }
++        assert!(heard.iter().any(|(from, body)| *from == mac && matches!(postcard::from_bytes(body), Ok(Wireless::Beacon { .. }))));
++    }
++
+     /// w/o a room wireless is off like it was
+     #[test]
+     fn no_room_is_wireless_off() {
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 60877cc..ec459cf 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -311,6 +311,11 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         microphone: None,
+         blowing: std::sync::Arc::default(),
+         room_server: None,
++        search: None,
++        lobby: None,
++        found_room: None,
++        next_search: None,
++        street_pass: None,
+         room: None,
+         dlp_guest: None,
+         dlp_own: None,
+@@ -567,6 +572,18 @@ impl Running {
+     }
+ }
+ 
++/// a room that was found, not one that was joined by its address
++struct FoundRoom {
++    /// the game asked for it, so it goes when the game doesn't need it any more
++    by_game: bool,
++    unused_since: Option<std::time::Instant>,
++}
++
++/// after a search that found no server, or a room that closed
++const SEARCH_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
++/// the game ends its wireless and starts it again between two menus
++const UNUSED: std::time::Duration = std::time::Duration::from_secs(15);
++
+ struct App {
+     options: cli::Options,
+     /// the settings as the user left them, those get saved
+@@ -676,6 +693,13 @@ struct App {
+     blowing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+     /// the room this program holds open, and the one it's in
+     room_server: Option<zakuro_core::room::Server>,
++    search: Option<zakuro_core::matchmaking::Search>,
++    /// tells of the room on Steam while nobody else is in it
++    lobby: Option<zakuro_core::matchmaking::Lobby>,
++    /// the room is one that was found: whether the game asked for it, and since when it hasn't used it
++    found_room: Option<FoundRoom>,
++    next_search: Option<std::time::Instant>,
++    street_pass: Option<zakuro_core::street_pass::StreetPass>,
+     room: Option<zakuro_core::room::Connection>,
+     /// Download Play as a guest, while in a room w/ no game running
+     dlp_guest: Option<zakuro_core::download_play::Guest>,
+@@ -1225,6 +1249,14 @@ impl App {
+             }
+             None => None,
+         };
++        // the folder must be known before the game's code asks for it
++        self.street_pass = None;
++        let relay = zakuro_core::online::relay(&self.settings.relay_address).filter(|_| self.settings.street_pass);
++        match relay.zip(self.data_dir.as_ref()).map(|(relay, data)| zakuro_core::street_pass::StreetPass::start(data, relay)) {
++            Some(Ok(street_pass)) => self.street_pass = Some(street_pass),
++            Some(Err(error)) => log::warn!("no StreetPass: {error}"),
++            None => zakuro_core::street_pass::StreetPass::none(),
++        }
+         let system = loader::load(path, config).map_err(|error| format!("could not open {}, {error}", path.display()))?;
+         // the settings ask for the 3D on the GPU but Vulkan didn't start, only the log said so while the game ran slow
+         let in_software = system.config.hardware_renderer && !system.gpu.draws_on_gpu();
+@@ -1917,6 +1949,8 @@ impl App {
+                 self.join_room(&address);
+             }
+             Action::LeaveRoom => self.leave_room(),
++            Action::FindPlayer => self.find_player(false),
++            Action::StopFinding => self.search = None,
+             Action::DlpJoin(index) => self.join_download_play(index),
+             Action::DlpLeave => {
+                 if let Some(guest) = &mut self.dlp_guest {
+@@ -2097,6 +2131,7 @@ impl App {
+             self.leave_room();
+             self.menus.message = Some("The room closed, or the connection to it was lost.".into());
+         }
++        self.matchmaking();
+         self.download_play();
+ 
+         // a game waiting on its keyboard waits for the user, not running
+@@ -2323,9 +2358,66 @@ impl App {
+         }
+     }
+ 
++    /// looks for another player over the internet; by_game: because the game wants one
++    fn find_player(&mut self, by_game: bool) {
++        let Some(relay) = zakuro_core::online::relay(&self.settings.relay_address) else { return };
++        let steam = zakuro_core::matchmaking::steam_file().filter(|_| self.settings.steam_matching);
++        match zakuro_core::matchmaking::Search::start(relay, &self.nickname(), steam) {
++            Ok(search) => {
++                self.search = Some(search);
++                self.found_room = Some(FoundRoom { by_game, unused_since: None });
++            }
++            Err(error) => self.menus.message = Some(format!("Can't look for a player, {error}.")),
++        }
++    }
++
++    /// starts a search when the game's own multiplayer is opened, takes what one found, and leaves such a room when the game is done with it
++    fn matchmaking(&mut self) {
++        let now = std::time::Instant::now();
++        let finds = self.settings.find_players && zakuro_core::online::relay(&self.settings.relay_address).is_some();
++        let in_use = self.game.as_mut().is_some_and(|game| {
++            zakuro_core::services::uds::set_ready(&mut game.system, finds);
++            zakuro_core::services::uds::in_use(&game.system)
++        });
++        if let Some(answer) = self.search.as_ref().and_then(|search| search.poll()) {
++            self.search = None;
++            let by_game = self.found_room.as_ref().is_some_and(|room| room.by_game);
++            match answer {
++                Ok(matched) => {
++                    self.room = Some(matched.connection);
++                    self.lobby = matched.lobby;
++                    self.link_room();
++                }
++                // the game goes on looking by itself, so it's only said in the log
++                Err(error) if by_game => log::info!("matchmaking: {error}"),
++                Err(error) => self.menus.message = Some(format!("Could not look for a player, {error}.")),
++            }
++            self.next_search = Some(now + SEARCH_AGAIN);
++        }
++        if self.lobby.is_some() && self.room.as_ref().is_none_or(|room| room.members().len() > 1) {
++            self.lobby = None;
++        }
++        if self.room.is_none() && self.search.is_none() {
++            if in_use && finds && self.next_search.is_none_or(|next| now >= next) {
++                self.next_search = Some(now + SEARCH_AGAIN);
++                self.find_player(true);
++            }
++            return;
++        }
++        let Some(found) = self.found_room.as_mut().filter(|found| found.by_game) else { return };
++        if in_use {
++            found.unused_since = None;
++        } else if now >= *found.unused_since.get_or_insert(now) + UNUSED {
++            self.search = None;
++            self.leave_room();
++        }
++    }
++
+     /// leaves the room, and closes it when it's this program's
+     fn leave_room(&mut self) {
+         self.dlp_guest = None;
++        self.lobby = None;
++        self.found_room = None;
+         self.room = None;
+         self.room_server = None;
+         if let Some(game) = &mut self.game {
+@@ -2496,10 +2588,12 @@ impl App {
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, (without_update(&game.system), game.system.other_version)));
+         let fast = self.fast_forwarding;
+         let keyboard = self.game.as_ref().and_then(|game| game.system.keyboard_request().cloned());
++        let searching = self.search.is_some();
+         let room = self.room.as_ref().filter(|_| self.menus.multiplayer_open).map(|connection| {
+             let members = connection.members();
+             menus::RoomView {
+                 name: connection.room().to_owned(),
++                waits: members.len() < 2 && self.found_room.is_some(),
+                 download_play: self.dlp_guest.as_ref().map(|guest| download_play_view(guest, &members, &self.library)),
+                 members: members.into_iter().map(|member| (member.nickname, member.game)).collect(),
+                 port: self.room_server.as_ref().map(|server| server.port()),
+@@ -2587,7 +2681,7 @@ impl App {
+             actions.extend(menus.settings(ui.ctx(), settings, own));
+             actions.extend(menus.game_settings(ui.ctx(), settings));
+             if menus.multiplayer_open {
+-                actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref()));
++                actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref(), searching));
+             }
+             if let Some((enhancements, scripts)) = &cheats {
+                 actions.extend(menus.cheats(ui.ctx(), enhancements, scripts));
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index cc498ff..da39090 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -80,6 +80,8 @@ pub enum Action {
+     HostRoom,
+     JoinRoom,
+     LeaveRoom,
++    FindPlayer,
++    StopFinding,
+     /// take part in the Download Play offer at this place in the list, or leave the one taken part in
+     DlpJoin(usize),
+     DlpLeave,
+@@ -205,6 +207,8 @@ pub struct RoomView {
+     pub name: String,
+     /// each member's nickname and the game they play
+     pub members: Vec<(String, String)>,
++    /// nobody else is there yet, in a room others are sent to
++    pub waits: bool,
+     /// the port of the room this program holds open, when it's its own
+     pub port: Option<u16>,
+     /// Download Play, while no game runs
+@@ -861,13 +865,13 @@ impl Menus {
+     }
+ 
+     /// the multiplayer window, when open, the room the player's in, or joining one and opening one
+-    pub fn multiplayer(&mut self, ctx: &egui::Context, settings: &mut Settings, room: Option<&RoomView>) -> Vec<Action> {
++    pub fn multiplayer(&mut self, ctx: &egui::Context, settings: &mut Settings, room: Option<&RoomView>, searching: bool) -> Vec<Action> {
+         let mut actions = Vec::new();
+         let before = settings.clone();
+         let mut open = self.multiplayer_open;
+         egui::Window::new("Multiplayer").open(&mut open).default_width(380.0).show(ctx, |ui| {
+             ui.label(
+-                RichText::new("Local wireless play with others goes through a room, which one of you opens and the others join over the network.")
++                RichText::new("Local wireless play goes through a room: over the internet one is found for you, in a network at home one of you opens it.")
+                     .weak(),
+             );
+             ui.add_space(4.0);
+@@ -879,7 +883,13 @@ impl Menus {
+             ui.separator();
+             match room {
+                 Some(room) => {
+-                    ui.label(RichText::new(format!("In the room {}", room.name)).strong());
++                    if room.waits {
++                        ui.label(RichText::new("Waiting for another player").strong());
++                        ui.label("They come by themselves. Choose the same kind of play in the game as they do: a battle or a trade.");
++                    } else {
++                        ui.label(RichText::new(format!("In the room {}", room.name)).strong());
++                    }
++                    ui.label(RichText::new("Cheats are off in a room.").weak());
+                     if let Some(port) = room.port {
+                         ui.label(format!("Open on port {port}. Others join with this computer's address and that port. Over the internet the router has to let that port through."));
+                     }
+@@ -938,6 +948,32 @@ impl Menus {
+                     }
+                 }
+                 None => {
++                    ui.label(RichText::new("Over the internet").strong());
++                    let relay = zakuro_core::online::relay(&settings.relay_address).is_some();
++                    if searching {
++                        ui.horizontal(|ui| {
++                            ui.spinner();
++                            ui.label("Looking for a player");
++                            if ui.button("Stop").clicked() {
++                                actions.push(Action::StopFinding);
++                            }
++                        });
++                    } else if ui.add_enabled(relay, egui::Button::new("Find a player")).on_disabled_hover_text("There is no server yet, name one below").clicked() {
++                        actions.push(Action::FindPlayer);
++                    }
++                    ui.checkbox(&mut settings.find_players, "Find one when the game looks for others")
++                        .on_hover_text("Opening the game's Multiplayer Room is enough, and leaving it ends the search.");
++                    ui.checkbox(&mut settings.street_pass, "StreetPass with players everywhere").on_hover_text(
++                        "Your StreetPass message, with your hero's name, looks and team, goes to others through the server, and theirs come to you. Counts from the next start of the game.",
++                    );
++                    if zakuro_core::matchmaking::steam_file().is_some() {
++                        ui.checkbox(&mut settings.steam_matching, "Look on Steam too").on_hover_text("Steam shows your friends that you play Spacewar meanwhile.");
++                    }
++                    ui.horizontal(|ui| {
++                        ui.label("Server");
++                        ui.add(egui::TextEdit::singleline(&mut settings.relay_address).hint_text(if zakuro_core::online::relay("").is_some() { "the usual one" } else { "wss://example.com" }));
++                    });
++                    ui.separator();
+                     ui.label(RichText::new("Join a room").strong());
+                     ui.horizontal(|ui| {
+                         ui.label("Address");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index ba575e7..1179508 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -722,6 +722,14 @@ pub struct Settings {
+     pub room_address: String,
+     pub room_name: String,
+     pub room_port: u16,
++    /// the server for play over the internet, empty for the usual one
++    pub relay_address: String,
++    /// look for another player by itself when the game wants one
++    pub find_players: bool,
++    /// passes go to others and come from them over that server
++    pub street_pass: bool,
++    /// Steam's lobbies too, where its file is there
++    pub steam_matching: bool,
+ }
+ 
+ impl Settings {
+@@ -813,6 +821,10 @@ impl Default for Settings {
+             room_address: String::new(),
+             room_name: String::new(),
+             room_port: zakuro_core::room::DEFAULT_PORT,
++            relay_address: String::new(),
++            find_players: true,
++            street_pass: true,
++            steam_matching: true,
+         }
+     }
+ }
+@@ -887,6 +899,36 @@ fn read(text: &str) -> Result<Settings, toml::de::Error> {
+     Ok(settings)
+ }
+ 
++/// the settings in a file that `read` can't take as a whole: what this program knows of it, each value for itself, and the names of the rest.
++/// Other programs write the file too (RecompLauncher), so one key it can't read must not cost the player all the others
++fn read_in_parts(text: &str) -> Result<(Settings, Vec<String>), toml::de::Error> {
++    let table: toml::Table = toml::from_str(text)?;
++    let fits = |table: &toml::Table| toml::Value::Table(table.clone()).try_into::<Settings>().is_ok();
++    let (mut good, mut lost) = (toml::Table::new(), Vec::new());
++    for (name, value) in table {
++        let alone = toml::Table::from_iter([(name.clone(), value.clone())]);
++        if fits(&alone) {
++            good.extend(alone);
++            continue;
++        }
++        let toml::Value::Table(parts) = value else {
++            lost.push(name);
++            continue;
++        };
++        let mut kept = toml::Table::new();
++        for (part, value) in parts {
++            let with = toml::Table::from_iter([(part.clone(), value)]);
++            if fits(&toml::Table::from_iter([(name.clone(), toml::Value::Table(with.clone()))])) {
++                kept.extend(with);
++            } else {
++                lost.push(format!("{name}.{part}"));
++            }
++        }
++        good.insert(name, toml::Value::Table(kept));
++    }
++    Ok((toml::Value::Table(good).try_into()?, lost))
++}
++
+ impl Settings {
+     /// the settings a game plays w/, or the general ones w/o a game
+     pub fn for_game(&self, program_id: Option<u64>) -> Settings {
+@@ -924,8 +966,16 @@ impl Settings {
+                 // kept aside, the next save would write over it
+                 let aside = path.with_extension("toml.bad");
+                 let _ = std::fs::copy(&path, &aside);
+-                log::warn!("could not read {}, {error}, using the defaults, it is kept as {}", path.display(), aside.display());
+-                Settings::default()
++                match read_in_parts(&text) {
++                    Ok((settings, lost)) => {
++                        log::warn!("{}: {} can't be read and has its default, the file is kept as {}", path.display(), lost.join(", "), aside.display());
++                        settings
++                    }
++                    Err(_) => {
++                        log::warn!("could not read {}, {error}, using the defaults, it is kept as {}", path.display(), aside.display());
++                        Settings::default()
++                    }
++                }
+             }),
+             Err(_) => Settings::default(),
+         }
+@@ -1004,6 +1054,17 @@ mod tests {
+         assert_eq!(settings.filter, Filter::default());
+     }
+ 
++    #[test]
++    fn a_key_nobody_knows_costs_only_itself() {
++        let text = "volume = \"loud\"\nmute = true\n[keys]\na = \"Mouse1\"\nb = \"KeyV\"\n[hotkeys]\nmap = \"KeyU\"\n";
++        assert!(read(text).is_err());
++        let (settings, lost) = read_in_parts(text).unwrap();
++        assert_eq!(lost, ["keys.a", "volume"]);
++        assert!(settings.mute);
++        assert_eq!((settings.keys.a, settings.keys.b, settings.hotkeys.map), (Keys::default().a, KeyCode::KeyV, KeyCode::KeyU));
++        assert!(read_in_parts("not a file").is_err());
++    }
++
+     #[test]
+     fn missing_fields_take_their_defaults() {
+         let settings: Settings = toml::from_str("mute = true\nsend_to_console = true\n[keys]\na = \"KeyK\"\n").unwrap();

@@ -1,0 +1,283 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Dragon Ball Fusions Recompiled",
+  "repo": "SloppyTheClown/DBFusions-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Dragon Ball Fusions, decrypted (.3ds, .cci or .cxi)",
+      "help": "The American, European or Japanese game.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cxi"] }],
+      "check": { "ids": ["00040000001AA900", "00040000001AAA00", "0004000000196D00"] },
+      "dumps": [
+        { "name": "USA", "size": 1073741824, "crc32": "F8262239" },
+        { "name": "Europe", "size": 1073741824, "crc32": "E45B5FBC" },
+        { "name": "Japan", "size": 1073741824, "crc32": "ACC68803" }
+      ]
+    },
+    {
+      "id": "update",
+      "label": "Its update v2.2.0, decrypted (.cia)",
+      "help": "Of the same region as the game. A save made with the update can't be used without it.",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["cia"] }],
+      "check": { "ids": ["0004000E001AA900", "0004000E001AAA00", "0004000E00196D00"] }
+    },
+    {
+      "id": "japan",
+      "label": "The Japanese game, decrypted (.3ds, .cci or .cxi)",
+      "help": "Only for the complete uncensoring of the American or European game: some signs and sword sounds are only in this one.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cxi"] }]
+    },
+    {
+      "id": "japan-update",
+      "label": "The Japanese game's update v2.2.0, decrypted (.cia)",
+      "help": "Goes with the Japanese game, for the complete uncensoring.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["cia"] }]
+    }
+  ],
+  "start": {
+    "program": ["DragonBallFusions.exe"],
+    "args": [
+      "--game={input:game}",
+      "--update={input:update}",
+      "--japan={input:japan}",
+      "--japan-update={input:japan-update}"
+    ],
+    "opens": "game"
+  },
+  "saves": ["{data}/user/savedata", "{data}/user/extdata", "{data}/slots.json", "{data}/custom_colours.txt", "{data}/custom_colour_sets.txt", "{data}/streetpass"],
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [{ "path": "{data}/settings.toml" }],
+      "ensure": { "menu_pictures": "\"clean\"" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window",
+      "help": "F11 changes it while you play.",
+      "group": "Picture",
+      "in": "args",
+      "choices": [
+        { "label": "Window", "args": [] },
+        { "label": "Full screen", "args": ["--fullscreen"] }
+      ]
+    },
+    {
+      "id": "screens",
+      "label": "Screens",
+      "help": "One screen has the menus and battles on the top screen. F2 changes between one screen and both.",
+      "group": "Picture",
+      "choices": [
+        { "label": "One screen", "set": { "layout": "\"top_only\"" } },
+        { "label": "Top over bottom", "set": { "layout": "\"stacked\"" } },
+        { "label": "Side by side", "set": { "layout": "\"side_by_side\"" } },
+        { "label": "Big top, small bottom", "set": { "layout": "\"large_top\"" } }
+      ],
+      "defaults": { "layout": "\"top_only\"" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "How many times the 3DS's resolution the game is drawn at.",
+      "group": "Picture",
+      "choices": [
+        { "label": "Fits the monitor", "set": { "resolution": "0" } },
+        { "label": "1x (3DS)", "set": { "resolution": "1" } },
+        { "label": "2x", "set": { "resolution": "2" } },
+        { "label": "3x", "set": { "resolution": "3" } },
+        { "label": "4x", "set": { "resolution": "4" } },
+        { "label": "6x", "set": { "resolution": "6" } },
+        { "label": "8x", "set": { "resolution": "8" } }
+      ],
+      "defaults": { "resolution": "0" }
+    },
+    {
+      "id": "menu_pictures",
+      "label": "Menu Pictures",
+      "help": "How icons and other menu pictures are made sharper. Needs a resolution of 2x or more.",
+      "group": "Picture",
+      "choices": [
+        { "label": "Clean shapes", "set": { "menu_pictures": "\"clean\"" } },
+        { "label": "Redrawn (Anime4K)", "set": { "menu_pictures": "\"redrawn\"" } },
+        { "label": "Sharp edges", "set": { "menu_pictures": "\"edges\"" } },
+        { "label": "Soft", "set": { "menu_pictures": "\"soft\"" } },
+        { "label": "The game's own", "set": { "menu_pictures": "\"original\"" } }
+      ],
+      "defaults": { "menu_pictures": "\"clean\"" }
+    },
+    {
+      "id": "sharp_letters",
+      "label": "Sharp Letters",
+      "help": "Draws the game's text from a scalable font.",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "sharp_letters": "true" } },
+        { "label": "Off", "set": { "sharp_letters": "false" } }
+      ],
+      "defaults": { "sharp_letters": "true" }
+    },
+    {
+      "id": "sharp_portraits",
+      "label": "Sharp Portraits",
+      "help": "Takes the small character pictures again at your resolution, bit by bit while menus are open.",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "sharp_portraits": "true" } },
+        { "label": "Off", "set": { "sharp_portraits": "false" } }
+      ],
+      "defaults": { "sharp_portraits": "true" }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Show the Frame Rate",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "show_frame_rate": "true" } },
+        { "label": "Off", "set": { "show_frame_rate": "false" } }
+      ],
+      "defaults": { "show_frame_rate": "true" }
+    },
+    {
+      "id": "frame_interpolation",
+      "label": "60 Frames a Second",
+      "help": "Draws a picture between each two of the game, which runs at 30.",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "frame_interpolation": "true" } },
+        { "label": "Off", "set": { "frame_interpolation": "false" } }
+      ],
+      "defaults": { "frame_interpolation": "false" }
+    },
+    {
+      "id": "top_shape",
+      "label": "Top Screen Shape",
+      "help": "Wider shapes show more of the world.",
+      "group": "Picture",
+      "choices": [
+        { "label": "3DS", "set": { "top_shape": "\"console\"" } },
+        { "label": "16:9", "set": { "top_shape": "\"wide16x9\"" } },
+        { "label": "21:9", "set": { "top_shape": "\"wide21x9\"" } }
+      ],
+      "defaults": { "top_shape": "\"console\"" }
+    },
+    {
+      "id": "texture_packs",
+      "label": "Texture Packs",
+      "help": "Uses the pictures of mods that have sharper ones.",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "texture_packs": "true" } },
+        { "label": "Off", "set": { "texture_packs": "false" } }
+      ],
+      "defaults": { "texture_packs": "true" }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Sound",
+      "slider": { "key": "volume", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "defaults": { "volume": "1.0" }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "help": "The European game has all five, the American one English, French and Spanish, the Japanese one only Japanese.",
+      "group": "Game",
+      "choices": [
+        { "label": "English", "set": { "language": "\"english\"" } },
+        { "label": "French", "set": { "language": "\"french\"" } },
+        { "label": "German", "set": { "language": "\"german\"" } },
+        { "label": "Italian", "set": { "language": "\"italian\"" } },
+        { "label": "Spanish", "set": { "language": "\"spanish\"" } },
+        { "label": "Japanese", "set": { "language": "\"japanese\"" } }
+      ],
+      "defaults": { "language": "\"english\"" }
+    },
+    {
+      "id": "find_players",
+      "label": "Find Players by Itself",
+      "help": "Looks for another player over the internet when you open the game's Multiplayer Room.",
+      "group": "Online",
+      "choices": [
+        { "label": "On", "set": { "find_players": "true" } },
+        { "label": "Off", "set": { "find_players": "false" } }
+      ],
+      "defaults": { "find_players": "true" }
+    },
+    {
+      "id": "street_pass",
+      "label": "StreetPass over the Internet",
+      "help": "Your StreetPass message, with your hero's name, looks and team, goes to other players, and theirs come to you.",
+      "group": "Online",
+      "choices": [
+        { "label": "On", "set": { "street_pass": "true" } },
+        { "label": "Off", "set": { "street_pass": "false" } }
+      ],
+      "defaults": { "street_pass": "true" }
+    },
+    {
+      "id": "renderer",
+      "label": "Graphics",
+      "help": "Try the other one when the picture is wrong or the game does not start.",
+      "group": "Advanced",
+      "choices": [
+        { "label": "Vulkan", "set": { "renderer": "\"vulkan\"" } },
+        { "label": "OpenGL", "set": { "renderer": "\"open_gl\"" } }
+      ],
+      "defaults": { "renderer": "\"vulkan\"" }
+    },
+    {
+      "id": "filter",
+      "label": "Screen Filter",
+      "help": "How the picture is made bigger when it does not fit the window.",
+      "group": "Advanced",
+      "choices": [
+        { "label": "Smooth", "set": { "filter": "\"smooth\"" } },
+        { "label": "Sharp", "set": { "filter": "\"sharp\"" } },
+        { "label": "Pixels", "set": { "filter": "\"pixels\"" } }
+      ],
+      "defaults": { "filter": "\"smooth\"" }
+    },
+    {
+      "id": "stereo",
+      "label": "3D",
+      "group": "Advanced",
+      "choices": [
+        { "label": "Off", "set": { "stereo": "\"off\"" } },
+        { "label": "Red and cyan glasses", "set": { "stereo": "\"anaglyph\"" } },
+        { "label": "Side by side", "set": { "stereo": "\"side_by_side\"" } },
+        { "label": "Half side by side", "set": { "stereo": "\"half_side_by_side\"" } },
+        { "label": "Line by line", "set": { "stereo": "\"interlaced\"" } }
+      ],
+      "defaults": { "stereo": "\"off\"" }
+    }
+  ],
+  "groups": [{ "id": "Advanced", "advanced": true }],
+  "looks": { "graphics_key": "renderer", "in": "main" },
+  "folders": {
+    "mods": [{ "path": "{data}/mods" }],
+    "logs": [{ "path": "{data}/logs" }],
+    "backups": [{ "path": "{data}/save_backups" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "Mods are installed in the game: Escape, then Mods.", "open": "mods" },
+    { "id": "backups", "label": "Open Save Backups", "help": "The copies the game makes each time it saves.", "open": "backups" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "minimum": { "os": "Windows 10 or 11 (64 bit)" },
+    "notes": "Windows editions marked \"N\" need Microsoft's Media Feature Pack. Without Vulkan 1.3 the game draws with OpenGL or the processor, which is slower."
+  }
+}

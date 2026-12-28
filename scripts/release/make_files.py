@@ -20,7 +20,7 @@ OLD_GAME_FILES = ["DragonBallFusions.exe", "DragonBallFusions_Original.exe"]
 VERSION = (pathlib.Path(__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
 README = r"""Dragon Ball Fusions Recompiled, @VERSION@
 
-This is an ALPHA: you are helping to test it. It has mostly run on one PC so far and nobody has played it from start to end.
+Still being tested: it has mostly run on one PC so far and nobody has played it from start to end.
 Keep copies of a save you care about. Report problems at github.com/SloppyTheClown/DBFusions-Recomp/issues: press Escape in
 the game and choose "Copy info for a report", then paste that into the report. Never attach ROMs or game files.
 

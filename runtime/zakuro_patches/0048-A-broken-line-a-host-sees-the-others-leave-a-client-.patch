@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 27 Dec 2026 22:14:49 -0500
+Subject: [PATCH] A broken line: a host sees the others leave, a client loses
+ its host
+
+---
+ crates/zakuro-core/src/room.rs         |  5 ++
+ crates/zakuro-core/src/services/uds.rs | 82 +++++++++++++++++++++++++-
+ 2 files changed, 84 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-core/src/room.rs b/crates/zakuro-core/src/room.rs
+index dfb331b..aa1185e 100644
+--- a/crates/zakuro-core/src/room.rs
++++ b/crates/zakuro-core/src/room.rs
+@@ -455,6 +455,11 @@ impl Link {
+         self.shared.open.load(Ordering::Relaxed)
+     }
+ 
++    /// the addrs of those in the room, this console's too; none b4 the room said it
++    pub fn here(&self) -> Vec<Mac> {
++        self.shared.members.lock().map(|members| members.iter().map(|member| member.mac).collect()).unwrap_or_default()
++    }
++
+     /// sends body to the member at the addr, or everyone
+     pub fn send(&self, to: Mac, body: Vec<u8>) {
+         let _ = self.outbox.send(ToRoom::Packet { to, body });
+diff --git a/crates/zakuro-core/src/services/uds.rs b/crates/zakuro-core/src/services/uds.rs
+index f6a3569..8ea8362 100644
+--- a/crates/zakuro-core/src/services/uds.rs
++++ b/crates/zakuro-core/src/services/uds.rs
+@@ -681,6 +681,43 @@ fn drop_peer(system: &mut System, mac: Mac) {
+     signal_status(system);
+ }
+ 
++/// the room is gone. A real host never loses its own network, it only sees the others leave: told it isn't connected any more, a title
++/// may wait forever. The network goes on in the next room
++fn alone(system: &mut System) {
++    let uds = &mut system.services.uds;
++    if uds.host == Some(ALONE) {
++        return;
++    }
++    log::info!("uds: the room is gone, the host is alone in its network");
++    uds.host = Some(ALONE);
++    let others: Vec<Mac> = uds.peers.iter().filter(|peer| peer.node_id != HOST_NODE).map(|peer| peer.mac).collect();
++    for mac in others {
++        drop_peer(system, mac);
++    }
++}
++
++/// players who left the room w/o a goodbye are out of the network too, here are those still in it
++fn gone(system: &mut System, here: &[Mac]) {
++    let uds = &system.services.uds;
++    if here.is_empty() {
++        return;
++    }
++    match (uds.status.status, uds.host) {
++        (HOST, _) => {
++            let left: Vec<Mac> = uds.peers.iter().filter(|peer| peer.node_id != HOST_NODE && !here.contains(&peer.mac)).map(|peer| peer.mac).collect();
++            for mac in left {
++                log::info!("uds: {} is gone from the room", mac_text(&mac));
++                drop_peer(system, mac);
++            }
++        }
++        (CLIENT | SPECTATOR | CONNECTING, Some(host)) if !here.contains(&host) => {
++            log::info!("uds: the host is gone from the room");
++            end(system, NOT_CONNECTED, LOST);
++        }
++        _ => {}
++    }
++}
++
+ /// tells the clients who is in the network the console hosts
+ fn tell_peers(system: &mut System) {
+     let peers = system.services.uds.peers.clone();
+@@ -863,11 +900,18 @@ pub fn tick(system: &mut System) {
+     if !system.services.uds.initialized {
+         return;
+     }
+-    if !room.open() && system.services.uds.status.status != NOT_CONNECTED {
+-        log::info!("uds: the room is gone, and the network with it");
+-        end(system, NOT_CONNECTED, LOST);
++    if !room.open() {
++        match system.services.uds.status.status {
++            NOT_CONNECTED => {}
++            HOST => alone(system),
++            _ => {
++                log::info!("uds: the room is gone, and the network with it");
++                end(system, NOT_CONNECTED, LOST);
++            }
++        }
+         return;
+     }
++    gone(system, &room.here());
+     let now = system.cpu.cycles;
+     let uds = &mut system.services.uds;
+     if uds.status.status == HOST && uds.host == Some(ALONE) {
+@@ -1206,6 +1250,38 @@ mod tests {
+         assert!(heard.iter().any(|(from, body)| *from == mac && matches!(postcard::from_bytes(body), Ok(Wireless::Beacon { .. }))));
+     }
+ 
++    /// a broken line: a host sees the others leave and keeps its network, a client loses it
++    #[test]
++    fn who_left_the_room_left_the_network() {
++        let (own, other) = ([2, 0x5A, 0x4B, 0, 0, 1], [2, 0x5A, 0x4B, 0, 0, 2]);
++        let meet = |status: u32| {
++            let (mut system, _) = system_with_thread();
++            let uds = &mut system.services.uds;
++            uds.network = vec![0; NETWORK_SIZE];
++            uds.peers = vec![Peer { node_id: HOST_NODE, mac: own, node: vec![0; 40] }, Peer { node_id: 2, mac: other, node: vec![0; 40] }];
++            uds.host = Some(own);
++            uds.status = Status { status, max: 2, ..Status::default() };
++            let peers = uds.peers.clone();
++            uds.status.take_peers(&peers);
++            system
++        };
++        let seen = |system: &System| (system.services.uds.status.status, system.services.uds.status.total);
++        let mut host = meet(HOST);
++        gone(&mut host, &[]);
++        gone(&mut host, &[own, other]);
++        assert_eq!(seen(&host), (HOST, 2));
++        gone(&mut host, &[own]);
++        assert_eq!(seen(&host), (HOST, 1));
++        let mut cut = meet(HOST);
++        alone(&mut cut);
++        assert_eq!((seen(&cut), cut.services.uds.host), ((HOST, 1), Some(ALONE)));
++        let mut client = meet(CLIENT);
++        gone(&mut client, &[own, other]);
++        assert_eq!(seen(&client), (CLIENT, 2));
++        gone(&mut client, &[other]);
++        assert_eq!((seen(&client).0, client.services.uds.status.reason), (NOT_CONNECTED, LOST));
++    }
++
+     /// w/o a room wireless is off like it was
+     #[test]
+     fn no_room_is_wireless_off() {

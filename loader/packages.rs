@@ -58,6 +58,10 @@ pub mod recipes;
 pub mod converter;
 #[path = "mod_session.rs"]
 pub mod session;
+#[path = "given_files.rs"]
+pub mod given_files;
+#[path = "shared_content.rs"]
+pub mod shared_content;
 #[path = "textures.rs"]
 mod textures;
 
@@ -522,6 +526,8 @@ impl LastStart {
 /// read_game: a file of the game's CPKs before the packages
 pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<CpkFile> {
     NEW_CHARACTERS.store(false, Ordering::Relaxed);
+    shared_content::set_forms(Vec::new());
+    shared_content::set_names(Default::default());
     if program_id != game() {
         return Vec::new();
     }
@@ -602,8 +608,10 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     let mut files = Files::default();
     let mut last_start = LastStart { format: 1, ..LastStart::default() };
     let mut in_tables = Vec::new();
+    let mut who_is_who = shared_content::Names::new();
     for package in packages {
         let state = package.state(choices(&package.id));
+        let new_parts: HashSet<String> = package.parts_at(Place::New, choices(&package.id)).into_iter().map(str::to_owned).collect();
         let mut own = package.files;
         if !package.changes.is_empty() {
             let made = match &mut tables {
@@ -616,6 +624,16 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
                     in_tables.push((package.id.clone(), state));
                     if package.changes.characters.iter().any(|character| character.replace.is_none()) {
                         NEW_CHARACTERS.store(true, Ordering::Relaxed);
+                    }
+                    if let Some(Ok(slots)) = tables.as_ref().map(|tables| &tables.slots) {
+                        let [one, two, three] = package.version;
+                        let is_new = |key: &str| package.changes.characters.iter().any(|character| character.replace.is_none() && character.key == key);
+                        let name = |key: &str| format!("{} {one}.{two}.{three} {key}", package.id);
+                        let parts = slots.parts.iter().filter(|slot| slot.owner == package.id && new_parts.contains(&slot.key));
+                        // the tables and heroes hold the shown part's id
+                        who_is_who.extend(parts.filter_map(|slot| Some((parts::part_id(&slot.part)? + parts::SHOWN, name(&slot.key)))));
+                        let new = slots.characters.iter().filter(|slot| slot.owner == package.id && is_new(&slot.key));
+                        who_is_who.extend(new.filter_map(|slot| Some((slot.number()?, name(&slot.key)))));
                     }
                 }
                 Err(error) => {
@@ -634,7 +652,10 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     features::set_join(tables.as_ref().map_or(&[][..], |tables| &tables.joins));
     characters::set_names_of_mods(tables.as_ref().map_or_else(Default::default, |tables| tables.made.names.clone()));
     // who gets which transformation, for mods/battle_forms
-    features::set_forms(tables.as_ref().map_or(&[][..], |tables| &tables.made.forms));
+    let forms = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.forms.clone());
+    features::set_forms(&forms);
+    shared_content::set_forms(forms);
+    shared_content::set_names(who_is_who);
     match tables.map_or(Ok(Vec::new()), |tables| tables.finish()) {
         // whatever a package had for them is in there
         Ok(archives) => {
@@ -645,6 +666,8 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
         Err(error) => {
             NEW_CHARACTERS.store(false, Ordering::Relaxed);
             features::set_forms(&[]);
+            shared_content::set_forms(Vec::new());
+            shared_content::set_names(Default::default());
             log::error!("mods: no parts, looks, rows, characters, fusions and transformations, they can't be put together: {error}");
             for (package, state) in in_tables {
                 last_start.add(&package, &state, &format!("the changes of all mods together can't be made: {error}"));

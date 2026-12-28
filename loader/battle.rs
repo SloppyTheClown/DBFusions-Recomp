@@ -12,8 +12,8 @@ use super::parts::{crc32, put_word, resolve, whole, word, Ids, Tables, Value, SH
 /// the pairs that can fuse in a battle: the two, the result, the result of the stronger move, the move, then the result's
 /// three moves for each ten levels, each the own id of a version of a move (EQUIPS +4); a general move id works too, but the
 /// game (0x40C8B4) then takes the move's first version, rank C and the weakest. The game looks through all rows, for either order of the two (0x4810B8)
-const PAIRS: &str = "chara/param/fusion_chara_no_param.bin";
-const PAIR_ROW: usize = 0x8C;
+pub const PAIRS: &str = "chara/param/fusion_chara_no_param.bin";
+pub const PAIR_ROW: usize = 0x8C;
 const PAIR_RESULT: usize = 8;
 const PAIR_STRONGER_RESULT: usize = 0xC;
 const PAIR_MOVE: usize = 0x10;
@@ -24,27 +24,27 @@ const BAND_MOVES: usize = 3;
 const FUSION_MOVE: u32 = 0x28BE_E6B1;
 
 /// the moves: the id, texts, energy and so on; an id can have several rows
-const MOVES: &str = "battle/pac/ex_skill_param.bin";
-const MOVE_ROW: usize = 0x158;
-const MOVE_IDS: [usize; 2] = [0xA0, 0xA4];
-const MOVE_NAME: usize = 0xAC;
-const MOVE_DESCRIPTION: usize = 0xB0;
+pub const MOVES: &str = "battle/pac/ex_skill_param.bin";
+pub const MOVE_ROW: usize = 0x158;
+pub const MOVE_IDS: [usize; 2] = [0xA0, 0xA4];
+pub const MOVE_NAME: usize = 0xAC;
+pub const MOVE_DESCRIPTION: usize = 0xB0;
 const MOVE_ENERGY: usize = 0xCC;
 
 /// what is shown of a move outside of its use
-const EQUIPS: &str = "battle/pac/ex_skill_equip_param.bin";
-const EQUIP_ROW: usize = 0x3C;
+pub const EQUIPS: &str = "battle/pac/ex_skill_equip_param.bin";
+pub const EQUIP_ROW: usize = 0x3C;
 /// the own id of each version of a move, all the game's pairs name these
 const EQUIP_VERSION: usize = 4;
-const EQUIP_MOVE: usize = 8;
-const EQUIP_NAME: usize = 0xC;
+pub const EQUIP_MOVE: usize = 8;
+pub const EQUIP_NAME: usize = 0xC;
 
 /// the effects of moves; the row's first word is its number
-const EFFECTS: &str = "battle/pac/ailment_param.bin";
-const EFFECT_ROW: usize = 0x70;
-const SUPER_SAIYAN_EFFECT: u32 = 0x12;
+pub const EFFECTS: &str = "battle/pac/ailment_param.bin";
+pub const EFFECT_ROW: usize = 0x70;
+pub const SUPER_SAIYAN_EFFECT: u32 = 0x12;
 /// a message: the short name over the fighter's head and in the list of effects, like "SS2"
-const EFFECT_LABEL: usize = 8;
+pub const EFFECT_LABEL: usize = 8;
 /// percent on top of melee, Ki blasts and guard, and of speed
 const EFFECT_BOOST: usize = 0x34;
 const EFFECT_SPEED: usize = 0x38;
@@ -54,7 +54,7 @@ const EFFECT_END_VALUE: usize = 0x44;
 const AFTER_TURNS: u32 = 2;
 /// Super Saiyan 2, 3, 4 and God: complete, but nobody learns them. Their levels are 1 to 4, their effects follow 0x12.
 /// Super Saiyan God Super Saiyan isn't there, the game always refuses it (0x4C9C74)
-const UNUSED_FORMS: [u32; 4] = [0x3C3B_6FF1, 0x8487_0894, 0x1950_302D, 0x2F4A_E9F7];
+pub const UNUSED_FORMS: [u32; 4] = [0x3C3B_6FF1, 0x8487_0894, 0x1950_302D, 0x2F4A_E9F7];
 
 /// more than the game's own Super Saiyan God has would only overflow the damage
 const MOST_BOOST: u32 = 1600;

@@ -18,7 +18,7 @@ import port_paths
 
 # the versions of the game the program has the code of, OTHER_VERSIONS in scripts/test_env.sh
 VERSIONS = {'2.2.0', '1.0.0', 'eu-1.0.0', 'eu-2.2.0', 'jp-1.0.0', 'jp-2.2.0'}
-FILES = ('DragonBallFusions.exe', 'readme.txt', 'version.txt', 'roms/place your roms here.txt', 'tools/DBFusions Mod Loader.exe',
+FILES = ('DragonBallFusions.exe', 'readme.txt', 'version.txt', 'recomplauncher.json', 'roms/place your roms here.txt', 'tools/DBFusions Mod Loader.exe',
          'tools/Add_To_Steam.bat', 'tools/Add_To_Steam.sh', 'tools/icon.png',
          '3ds/DBFusions_Updater.cia')
 TOP = 'DragonBallFusions'       # the folder in the zip; the updater takes a zip with or without it
@@ -34,7 +34,7 @@ def stop(message):
 release = port_paths.RELEASE
 files = [*FILES, 'licenses/LICENSE.txt', 'licenses/THIRD_PARTY.md',
          *(f'licenses/{path.name}' for path in sorted((port_paths.PORT / 'licenses').iterdir()) if path.is_file())]
-source = {'licenses/LICENSE.txt': port_paths.PORT / 'LICENSE', 'licenses/THIRD_PARTY.md': port_paths.PORT / 'THIRD_PARTY.md'}
+source = {'recomplauncher.json': port_paths.PORT / 'recomplauncher.json', 'licenses/LICENSE.txt': port_paths.PORT / 'LICENSE', 'licenses/THIRD_PARTY.md': port_paths.PORT / 'THIRD_PARTY.md'}
 # whatever says who built it: the user's folder, and the user name as part of a path
 private = re.compile(rb'[\\/]users[\\/]|' + re.escape(os.environ.get('USERNAME', 'no user name')).encode(), re.IGNORECASE)
 contents = {}

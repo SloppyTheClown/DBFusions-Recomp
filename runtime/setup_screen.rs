@@ -11,6 +11,7 @@ use zakuro_fs::{Cia, FsError, NcchHeader, Ncsd, RomImage, Title, TitleKind, Upda
 
 use crate::menus::Action;
 use crate::release;
+use zakuro_core::mods::packages::given_files;
 use zakuro_core::version::{self, Game, JAPANESE};
 
 /// the endings of the files that go in roms\: the game's, and the update's
@@ -176,10 +177,7 @@ fn check_update(path: &Path) -> Result<(&'static Game, u16), String> {
 
 /// the files with an update's ending in a folder, by name
 fn updates_in(folder: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut files: Vec<PathBuf> = entries.map(|entry| entry.path()).filter(|path| ending(path) == UPDATE_ENDING).collect();
-    files.sort();
-    files
+    given_files::of(folder).into_iter().filter(|path| ending(path) == UPDATE_ENDING).collect()
 }
 
 fn folder_of(rom: &Path) -> &Path {
@@ -236,8 +234,7 @@ type CheckedUpdate = (String, Result<(&'static Game, u16), String>);
 /// every file in the folder that could be meant for the game, whether it can be used and what it is, and what is missing.
 /// rom is the game that would be played, None when there is none or the player has to choose
 fn checklist(folder: &Path, rom: Option<&Path>) -> Vec<Checked> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-    paths.sort();
+    let paths = given_files::of(folder);
     let archives: Vec<String> = paths.iter().filter(|path| ARCHIVES.contains(&ending(path).as_str())).map(|path| file_name(path)).collect();
     let games: Vec<CheckedGame> =
         paths.iter().filter(|path| GAME_ENDINGS.contains(&ending(path).as_str())).map(|path| (file_name(path), check(path))).collect();
@@ -425,6 +422,10 @@ impl SetupScreen {
             return;
         }
         self.note = None;
+        if given_files::named().is_some() {
+            self.note = Some("The game's files are chosen in your launcher.".into());
+            return;
+        }
         let Some(folder) = release::roms_dir() else {
             self.note = Some("There's no roms folder and it couldn't be made.".into());
             return;
@@ -467,6 +468,9 @@ impl SetupScreen {
 
     /// the button that adds the game to Steam, the question before it and what came of it
     fn steam_ui(&mut self, ui: &mut egui::Ui) {
+        if release::launcher() {
+            return; // Steam wouldn't start it with the launcher's folder, where the saves are
+        }
         if on_linux() {
             // started by Steam it's there already
             if std::env::var_os("SteamGameId").is_none() {
@@ -583,7 +587,11 @@ fn instructions(ui: &mut egui::Ui, files: &[Checked]) {
             ui.label(RichText::new("Optional").strong());
             file_list(ui, files.iter().filter(|file| file.optional));
             ui.add_space(10.0);
-            ui.label("Press Add files, drop them on this window, or put them in the roms folder yourself. The names don't matter.");
+            ui.label(if given_files::named().is_some() {
+                "These files were chosen in your launcher. Close the game and choose others there."
+            } else {
+                "Press Add files, drop them on this window, or put them in the roms folder yourself. The names don't matter."
+            });
         });
     });
 }
@@ -618,8 +626,11 @@ fn buttons(ui: &mut egui::Ui, problem: &Problem, own: Option<&str>, regions: &[&
         wide(ui, &format!("Play the {region} game{instead}"), Action::PlayRegion(region));
     }
     if problem.about_files() {
-        wide(ui, "Add files…", Action::AddFiles);
-        wide(ui, "Open the roms folder", Action::ShowRoms);
+        // files that were named are chosen where they were named
+        if given_files::named().is_none() {
+            wide(ui, "Add files…", Action::AddFiles);
+            wide(ui, "Open the roms folder", Action::ShowRoms);
+        }
         wide(ui, if *problem == Problem::Ready { "Check again" } else { "Try again" }, Action::CheckFiles);
     } else {
         wide(ui, "Start the game again", Action::Start);

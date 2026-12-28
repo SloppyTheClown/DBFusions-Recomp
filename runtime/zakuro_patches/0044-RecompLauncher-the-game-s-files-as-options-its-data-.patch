@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 27 Dec 2026 02:36:12 -0500
+Subject: [PATCH] RecompLauncher: the game's files as options, its data folder,
+ no updates of our own
+
+The release has a recomplauncher.json. Under the launcher everything the game keeps goes in RECOMPLAUNCHER_DATA, and the game starts
+without the setup window. Nothing changes without its variables and options.
+---
+ crates/zakuro/src/cli.rs     | 25 +++++++++++++++++++++++++
+ crates/zakuro/src/lib.rs     |  9 +++++++--
+ crates/zakuro/src/menus.rs   | 16 ++++++++++------
+ crates/zakuro/src/release.rs | 36 ++++++++++++++++++++++++++++++++----
+ 4 files changed, 74 insertions(+), 12 deletions(-)
+
+diff --git a/crates/zakuro/src/cli.rs b/crates/zakuro/src/cli.rs
+index 7ff9cff..c8fdb17 100644
+--- a/crates/zakuro/src/cli.rs
++++ b/crates/zakuro/src/cli.rs
+@@ -38,6 +38,8 @@ pub struct Options {
+     pub state_save: Option<String>,
+     /// start the game from this state, booting as usual when it won't load
+     pub state_load: Option<String>,
++    /// the game was named w/ --game, so its update and the Japanese files are only those named too
++    pub named: bool,
+ }
+ 
+ const USAGE: &str = "\
+@@ -57,6 +59,12 @@ options:
+                                    where that does not start)
+   --scale <n>                      window scale factor (default: 2)
+   (Esc opens the menu over a game, F1 pauses, F11 goes fullscreen)
++  --game=<file>                    the game to play, for launchers: nothing has to
++                                   be in the roms folder. The files that go with
++                                   it are named too, all are optional:
++  --update=<file.cia>                its update v2.2.0
++  --japan=<file>                     the Japanese game, for the uncensored content
++  --japan-update=<file.cia>          the Japanese game's update
+   --headless <frames>              run without a window and print a report
+   --new3ds                         emulate a New 3DS
+   --profile                        collect a sampling profile and print it
+@@ -108,7 +116,10 @@ pub fn parse() -> Result<Options, String> {
+         fast_forward: None,
+         state_save: None,
+         state_load: None,
++        named: false,
+     };
++    let mut game = None;
++    let mut beside = Vec::new();
+ 
+     let mut args = std::env::args().skip(1);
+     while let Some(arg) = args.next() {
+@@ -170,6 +181,10 @@ pub fn parse() -> Result<Options, String> {
+             "--profile" => options.profile = true,
+             "--test-pattern" => options.test_pattern = true,
+             // macOS hands an app it hasn't run b4 a process number
++            other if other.starts_with("--game=") => game = Some(other["--game=".len()..].to_owned()),
++            other if ["--update=", "--japan=", "--japan-update="].iter().any(|option| other.starts_with(option)) => {
++                beside.extend(other.split_once('=').map(|(_, file)| std::path::PathBuf::from(file)));
++            }
+             other if cfg!(target_os = "macos") && other.starts_with("-psn_") => {}
+             other if other.starts_with('-') => {
+                 return Err(format!("unknown option '{other}'"));
+@@ -178,6 +193,16 @@ pub fn parse() -> Result<Options, String> {
+         }
+     }
+ 
++    match game {
++        Some(game) => {
++            beside.insert(0, game.clone().into());
++            zakuro_core::mods::packages::given_files::set(&beside);
++            options.named = true;
++            rom = Some(game);
++        }
++        None if !beside.is_empty() => return Err("--update, --japan and --japan-update need --game".to_owned()),
++        None => {}
++    }
+     options.rom = rom;
+     if options.headless.is_some() && options.rom.is_none() && !options.test_pattern {
+         print!("{USAGE}");
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 125946f..60877cc 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -783,7 +783,7 @@ impl ApplicationHandler for App {
+                 self.gui = Some(Gui::new(&window));
+                 self.window = Some(window);
+                 self.backend = Some(backend);
+-                if self.options.fullscreen {
++                if self.options.fullscreen || release::big_picture() {
+                     self.toggle_fullscreen();
+                 }
+                 // the game the command line names starts on the device the presenter may lend the renderer, once there's one
+@@ -1067,7 +1067,7 @@ impl App {
+     /// has the player never started a game in this folder? Then the setup window comes first, whatever is in roms\: files put
+     /// there beforehand say nothing about which game is wanted. A game named on the command line is what is wanted
+     fn is_first_start(&self) -> bool {
+-        let named = self.options.rom.as_deref().is_some_and(|rom| !release::is_in_roms(Path::new(rom)));
++        let named = self.options.named || self.options.rom.as_deref().is_some_and(|rom| !release::is_in_roms(Path::new(rom)));
+         let by_hand = self.options.headless.is_none() && self.options.state_load.is_none();
+         self.linked.is_some() && by_hand && !named && set_up_name().is_some_and(|folder| !self.settings.set_up.contains(&folder))
+     }
+@@ -1089,6 +1089,9 @@ impl App {
+     /// there was a choice) gives way to the player's choice, one that isn't there any more to what is
+     fn rom(&self) -> Option<PathBuf> {
+         let named = self.options.rom.clone().map(PathBuf::from);
++        if self.options.named {
++            return named;
++        }
+         let counts = |rom: &PathBuf| rom.is_file() && (self.options.headless.is_some() || !release::is_in_roms(rom));
+         named.clone().filter(counts).or_else(|| release::rom(self.settings.region.as_deref())).or(named)
+     }
+@@ -1112,6 +1115,8 @@ impl App {
+             let update = setup_screen::update_beside(&rom, game);
+             if self.options.headless.is_none() {
+                 match update {
++                    // the game was named w/o an update, which answers the question
++                    Err(None) if self.options.named => {}
+                     Err(trouble) if !self.settings.without_update.contains(game.region) => return Err(Problem::NoUpdate(trouble)),
+                     // the update is there now, should it go missing the question is asked again
+                     Ok(_) if self.settings.without_update.remove(game.region) => self.settings.save(),
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index eb561a7..cc498ff 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1200,12 +1200,16 @@ impl Menus {
+                         ui.separator();
+                         ui.heading("Updates");
+                         ui.label(format!("This is version {}.", crate::updater::VERSION.trim()));
+-                        ui.horizontal(|ui| {
+-                            ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
+-                            if ui.button("Look now").clicked() {
+-                                actions.push(Action::CheckUpdates);
+-                            }
+-                        });
++                        if crate::release::launcher() {
++                            ui.label("RecompLauncher keeps it up to date.");
++                        } else {
++                            ui.horizontal(|ui| {
++                                ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
++                                if ui.button("Look now").clicked() {
++                                    actions.push(Action::CheckUpdates);
++                                }
++                            });
++                        }
+                     }
+                 });
+             });
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+index 4445ce7..bbb6f65 100644
+--- a/crates/zakuro/src/release.rs
++++ b/crates/zakuro/src/release.rs
+@@ -46,15 +46,40 @@ pub fn has_games() -> bool {
+     root().is_some_and(|root| !roms(&root.join("roms")).is_empty())
+ }
+ 
+-/// the release's documents\ when there is one: everything the game keeps goes in there
++/// was the game started by RecompLauncher? It sets this for every game, installs the updates itself and gives a folder for all
++/// the game keeps (github.com/elripalda/RecompLauncher, docs/DEVELOPERS.md)
++pub fn launcher() -> bool {
++    std::env::var_os("RECOMPLAUNCHER").is_some_and(|value| value == "1")
++}
++
++/// is it in RecompLauncher's view for a controller and a television?
++pub fn big_picture() -> bool {
++    launcher() && std::env::var_os("RECOMPLAUNCHER_MODE").is_some_and(|mode| mode == "bigpicture")
++}
++
++/// the folder a launcher wants everything in, made when it isn't there
++fn launcher_dir() -> Option<PathBuf> {
++    let folder = PathBuf::from(std::env::var_os("RECOMPLAUNCHER_DATA").filter(|folder| !folder.is_empty())?);
++    match std::fs::create_dir_all(&folder) {
++        Ok(()) => Some(folder),
++        Err(error) => {
++            log::error!("could not make {}: {error}", folder.display());
++            None
++        }
++    }
++}
++
++/// a launcher's folder, or the release's documents\ when there is one: everything the game keeps goes in there
+ pub fn portable_dir() -> Option<PathBuf> {
++    if let Some(folder) = launcher_dir() {
++        return Some(folder);
++    }
+     root().map(|root| root.join("documents")).filter(|dir| dir.is_dir())
+ }
+ 
+ /// the data folder of a release that is started w/o --data: documents\ when it is portable, else Documents\DbFusions
+ pub fn data_dir() -> Option<PathBuf> {
+-    root()?;
+-    portable_dir().or_else(documents_data_dir)
++    portable_dir().or_else(|| root().and_then(|_| documents_data_dir()))
+ }
+ 
+ /// the folder --data names, but documents\ when there is one and --data is just the usual folder: a Steam shortcut
+@@ -84,8 +109,11 @@ pub fn make_folders(data: &Path) {
+     }
+ }
+ 
+-/// where a release writes zakuro.log, the folder beside the game
++/// where a release writes zakuro.log, the folder beside the game, or logs\ in a launcher's folder
+ pub fn logs_dir() -> Option<PathBuf> {
++    if let Some(folder) = launcher_dir() {
++        return Some(folder.join("logs"));
++    }
+     root().map(|root| root.join("logs"))
+ }
+ 

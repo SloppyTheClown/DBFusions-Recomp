@@ -4,6 +4,7 @@
  * Lua starts when it is first needed, one file each update. A script that reads where nothing is ends for this update, like in the port;
  * without that check the console would show its crash screen. */
 #include "console.h"
+#include "online.h"
 #include <string.h>
 #include <stdio.h>
 #include "lua/lua.h"
@@ -307,6 +308,7 @@ static int run(int values, int answers) {
     if (lua_pcall(lua, values, answers, 0) == LUA_OK) return 1;
     const char *text = lua_tostring(lua, -1);
     snprintf(problem, sizeof problem, "%s", text ? text : "a script stopped");
+    online_trace(problem, 0, 0);
     lua_pop(lua, 1);
     return 0;
 }
@@ -357,7 +359,7 @@ void lua_frame(void) {
         return;
     }
     if (state == LOADING) load_next();
-    if (state != READY) return;
+    if (state != READY || online_in_room(0)) return;    /* cheats rest while others play along, as in the port */
     for (int i = 0; i < cheat_count; i++) {
         if (!cheats[i].on || cheats[i].broken || updates % cheats[i].every) continue;
         uint32_t begin = console_ticks();

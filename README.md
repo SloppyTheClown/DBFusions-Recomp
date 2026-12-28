@@ -4,12 +4,13 @@
 and compiled for the PC, and functions from the [matching decompilation](https://github.com/SloppyTheClown/DBFusions-Decomp) replace the
 translated ones where they exist. It comes with a mod loader, a Save Editor, cheats and controller support.
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 ![Features: new body types, custom colors, cutscene skipping, mod loader, pose previews, Save Editor, uncensored content](docs/features.jpg)
 
-New in 0.2.0-alpha: [picture](docs/features-0.2.0.jpg), [list](docs/release-notes/0.2.0-alpha.md).
+New in [0.3.0](docs/release-notes/0.3.0.md) and in [0.2.0](docs/release-notes/0.2.0-alpha.md) ([picture](docs/features-0.2.0.jpg)).
 
-> **Alpha.** You are helping to test it. It has mostly run on one PC so far (Windows 10, NVIDIA) and nobody has played it from start to
-> end. Keep copies of a save you care about, and please [report](../../issues) what goes wrong.
+> **Still being tested.** It has mostly run on one PC so far (Windows 10, NVIDIA) and nobody has played it from start to end. Keep copies of a save you care about, and please [report](../../issues) what goes wrong.
 
 ## Playing
 You need Windows 10 or 11 (64 bit) and the game, decrypted:
@@ -40,6 +41,8 @@ You need Windows 10 or 11 (64 bit) and the game, decrypted:
   (Settings > Graphics).
 * **Updates:** the game looks here for a newer version at its start and offers to install it. Settings > Updates turns that off.
 * **Steam:** **Add to Steam** in the first window, or `tools\Add_To_Steam.bat`, puts the game into your Steam library.
+* **RecompLauncher:** the program works with [RecompLauncher](https://recomplauncher.com) too: it asks for your files, shows the main settings, and
+  installs updates (the game's own check is off there). Saves, mods and settings are then in `recompdata` in the game's folder, not in Documents.
 * **Linux and Steam Deck:** the game is a Windows program that Steam runs with Proton. `bash tools/Add_To_Steam.sh` adds it to Steam (on
   the Deck in Desktop Mode).
 
@@ -78,6 +81,7 @@ your dump.
 | `console/` | the mods in the original game's update, for a real 3DS with custom firmware ([how](console/README.md)) |
 | `console_updater/` | a program for the 3DS that takes that update from the port over the local network, backs up the save, installs it and starts the game. Experimental, it could damage the game or save on the 3DS ([how](console_updater/README.md)) |
 | `scripts/` | build scripts, settings (`test_env.sh`) and the files of a playable folder |
+| `relay/` | the server for play over the internet, with how to set it up |
 | `tests/` | checks; each file says what it needs |
 
 ## Mods
@@ -94,6 +98,8 @@ your dump.
 | `custom_colours` | any colour for skin, hair, eyes and clothes, in the game's own colour screens | always |
 | `body_types` | Character Creation's Height step lists every body the game's characters have | always |
 | `battle_forms` | transformations added by mod packages: gives the move, changes hair, eyes and aura | always |
+| `shared_content` | battles and trades with others use only the characters, moves and transformations everyone in the room has | always |
+| `street_pass` | StreetPass messages go to other players over the internet by themselves, and the Ziku-kan Radar finds made-up networks | always |
 | `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room, the victory pose in the save editor | always |
 | `title_version` | the title screen's version text names the port and its version | always |
 | `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |

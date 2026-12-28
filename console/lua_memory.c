@@ -3,7 +3,9 @@
 #include "console.h"
 #include <string.h>
 
-enum { ARENA = 0xC0000, UNIT = 16, HEAD = 8, SMALL_LISTS = 32, LISTS = SMALL_LISTS + 16 };
+/* The scripts and the Save Editor keep 229 KB at most (2026-12-27); when the block is full Lua clears up by itself. Every byte here is one less
+ * for the game, and a multiplayer battle needs nearly all it has: see MOST_TAKEN in build_code.py. */
+enum { ARENA = 0x60000, UNIT = 16, HEAD = 8, SMALL_LISTS = 32, LISTS = SMALL_LISTS + 16 };
 typedef struct Block { uint32_t before, size; /* with the head; bit 0: in use */ struct Block *next, *previous; /* free ones only */ } Block;
 _Static_assert(sizeof(Block) == UNIT, "a free block needs its links");
 

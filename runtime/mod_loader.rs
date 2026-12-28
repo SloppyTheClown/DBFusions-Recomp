@@ -85,7 +85,7 @@ impl Places {
         let (Some(game), Some(rom)) = (&self.game, &self.rom) else {
             return Err(format!("{GAME_PROGRAM} and the game's .3ds must be beside this program or in its game folder"));
         };
-        if steam::start(game, data_dir) {
+        if !crate::release::launcher() && steam::start(game, data_dir) {
             return Ok("Steam is starting the game.".to_string());
         }
         let folder = game.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));

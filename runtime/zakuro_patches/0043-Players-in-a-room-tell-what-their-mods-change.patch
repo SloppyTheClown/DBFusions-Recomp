@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Sun, 27 Dec 2026 02:18:52 -0500
+Subject: [PATCH] Players in a room tell what their mods change
+
+What a mod adds or changes in the game's tables isn't there for a player without it. The members of a room pass on their lists
+(packages/shared_content.rs), so that each game can refuse what somebody doesn't have. Rooms of the version before don't meet these.
+---
+ crates/zakuro-core/src/mods.rs |   1 +
+ crates/zakuro-core/src/room.rs | 145 +++++++++++++++++++++++++++++----
+ 2 files changed, 128 insertions(+), 18 deletions(-)
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 77e830f..1d63a75 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -165,6 +165,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+         }
+         found
+     };
++    packages::shared_content::begin(&files, &read_game);
+     packages::portraits::begin(data_dir, &files, &read_many);
+     packages::fonts::begin(&files, &read_many);
+     packages::artwork::begin(&files, &read_many);
+diff --git a/crates/zakuro-core/src/room.rs b/crates/zakuro-core/src/room.rs
+index 7127bcc..69dfad7 100644
+--- a/crates/zakuro-core/src/room.rs
++++ b/crates/zakuro-core/src/room.rs
+@@ -5,7 +5,7 @@
+ use std::collections::VecDeque;
+ use std::io::{Read, Write};
+ use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::mpsc::{channel, Sender};
+ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+@@ -19,7 +19,7 @@ pub const BROADCAST: Mac = [0xFF; 6];
+ /// the port a room listens on unless told otherwise
+ pub const DEFAULT_PORT: u16 = 24873;
+ /// rooms and members on another version don't meet
+-const VERSION: u32 = 1;
++const VERSION: u32 = 2;
+ /// biggest message, a beacon or packet w/ room to spare
+ const LARGEST: usize = 64 * 1024;
+ /// how long joining waits for the room to answer
+@@ -39,6 +39,8 @@ enum ToRoom {
+     /// the game the member plays now, none when nothing
+     Playing(String),
+     Packet { to: Mac, body: Vec<u8> },
++    /// what the member's mods changed in the game, for the others to compare (packages/shared_content.rs), empty for nothing said
++    Content(Vec<u8>),
+ }
+ 
+ #[derive(Serialize, Deserialize)]
+@@ -47,6 +49,8 @@ enum FromRoom {
+     Refused(String),
+     Members(Vec<Member>),
+     Packet { from: Mac, body: Vec<u8> },
++    /// the last one of a member counts
++    Content { from: Mac, content: Vec<u8> },
+ }
+ 
+ fn write<T: Serialize>(stream: &mut impl Write, message: &T) -> std::io::Result<()> {
+@@ -82,11 +86,33 @@ struct Seats {
+     most: usize,
+     /// the members and the stream each is written thru
+     taken: Vec<(Member, Arc<Mutex<TcpStream>>)>,
++    /// what each said of its mods, by MAC, only those who did
++    contents: Vec<(Mac, Vec<u8>)>,
+     /// last part of the next MAC handed out
+     next: u32,
+ }
+ 
+ impl Seats {
++    /// keeps what a member says of its mods and tells the others
++    fn say_content(&mut self, from: Mac, content: Vec<u8>) {
++        let known = self.contents.iter().position(|(mac, _)| *mac == from);
++        if content.is_empty() && known.is_none() {
++            return;
++        }
++        if let Some(index) = known {
++            self.contents.remove(index);
++        }
++        let message = FromRoom::Content { from, content: content.clone() };
++        for (_, stream) in self.taken.iter().filter(|(member, _)| member.mac != from) {
++            if let Ok(mut stream) = stream.lock() {
++                let _ = write(&mut *stream, &message);
++            }
++        }
++        if !content.is_empty() {
++            self.contents.push((from, content));
++        }
++    }
++
+     fn members(&self) -> Vec<Member> {
+         self.taken.iter().map(|(member, _)| member.clone()).collect()
+     }
+@@ -115,6 +141,7 @@ impl Server {
+             password: password.to_owned(),
+             most: most.max(2),
+             taken: Vec::new(),
++            contents: Vec::new(),
+             next: 1,
+         }));
+         let (stopping, room) = (stop.clone(), seats.clone());
+@@ -196,6 +223,11 @@ fn seat(mut stream: TcpStream, address: String, seats: &Mutex<Seats>, stop: &Ato
+         if write(&mut stream, &welcome).is_err() {
+             return;
+         }
++        for (from, content) in &room.contents {
++            if write(&mut stream, &FromRoom::Content { from: *from, content: content.clone() }).is_err() {
++                return;
++            }
++        }
+         room.taken.push((Member { nickname: nickname.clone(), mac, game: String::new() }, writer));
+         room.announce();
+         mac
+@@ -219,13 +251,17 @@ fn seat(mut stream: TcpStream, address: String, seats: &Mutex<Seats>, stop: &Ato
+                 if let Some((member, _)) = room.taken.iter_mut().find(|(member, _)| member.mac == mac) {
+                     member.game = game;
+                 }
++                // the mods were those of the game before
++                room.say_content(mac, Vec::new());
+                 room.announce();
+             }
++            ToRoom::Content(content) => room.say_content(mac, content),
+             ToRoom::Hello { .. } => {}
+         }
+     }
+     if let Ok(mut room) = seats.lock() {
+         room.taken.retain(|(member, _)| member.mac != mac);
++        room.say_content(mac, Vec::new());
+         room.announce();
+     }
+     log::info!("{nickname} left the room");
+@@ -239,6 +275,37 @@ struct Shared {
+     members: Mutex<Vec<Member>>,
+     /// what came for the console and from whom, oldest first
+     inbox: Mutex<VecDeque<(Mac, Vec<u8>)>>,
++    /// what the others said of their mods
++    contents: Mutex<Vec<(Mac, Vec<u8>)>>,
++    /// goes up when contents changes
++    contents_changed: AtomicU64,
++    /// the running game's content was told
++    content_told: AtomicBool,
++}
++
++impl Shared {
++    fn new(mac: Mac, room: String) -> Arc<Shared> {
++        Arc::new(Shared {
++            mac,
++            room,
++            open: AtomicBool::new(true),
++            members: Mutex::new(Vec::new()),
++            inbox: Mutex::new(VecDeque::new()),
++            contents: Mutex::new(Vec::new()),
++            contents_changed: AtomicU64::new(0),
++            content_told: AtomicBool::new(false),
++        })
++    }
++
++    fn keep_content(&self, from: Mac, content: Vec<u8>) {
++        if let Ok(mut contents) = self.contents.lock() {
++            contents.retain(|(mac, _)| *mac != from);
++            if !content.is_empty() {
++                contents.push((from, content));
++            }
++            self.contents_changed.fetch_add(1, Ordering::Release);
++        }
++    }
+ }
+ 
+ /// this program in a room
+@@ -268,13 +335,7 @@ impl Connection {
+             Err(error) => return Err(format!("the room did not answer, {error}")),
+         };
+         stream.set_read_timeout(None).map_err(|error| error.to_string())?;
+-        let shared = Arc::new(Shared {
+-            mac,
+-            room,
+-            open: AtomicBool::new(true),
+-            members: Mutex::new(Vec::new()),
+-            inbox: Mutex::new(VecDeque::new()),
+-        });
++        let shared = Shared::new(mac, room);
+ 
+         // this side's sends go thru their own thread, the console never waits on the network
+         let (outbox, outgoing) = channel::<ToRoom>();
+@@ -312,6 +373,7 @@ impl Connection {
+                                 inbox.push_back((from, body));
+                             }
+                         }
++                        FromRoom::Content { from, content } => receiving.keep_content(from, content),
+                         FromRoom::Welcome { .. } | FromRoom::Refused(_) => {}
+                     }
+                 }
+@@ -343,6 +405,8 @@ impl Connection {
+     /// tells the room what game this member plays, none for none
+     pub fn playing(&self, game: &str) {
+         let _ = self.outbox.send(ToRoom::Playing(game.to_owned()));
++        // another game has other mods
++        self.shared.content_told.store(false, Ordering::Relaxed);
+     }
+ 
+     /// the console's way into the room, leaves what came b4 it
+@@ -383,6 +447,23 @@ impl Link {
+         let _ = self.outbox.send(ToRoom::Packet { to, body });
+     }
+ 
++    /// tells the others once a game what its mods changed
++    pub fn tell_content(&self, content: impl FnOnce() -> Vec<u8>) {
++        if !self.shared.content_told.swap(true, Ordering::Relaxed) {
++            let _ = self.outbox.send(ToRoom::Content(content()));
++        }
++    }
++
++    /// another number after each change of contents
++    pub fn contents_changed(&self) -> u64 {
++        self.shared.contents_changed.load(Ordering::Acquire)
++    }
++
++    /// what the others said of their mods, those who play the game
++    pub fn contents(&self) -> Vec<Vec<u8>> {
++        self.shared.contents.lock().map(|contents| contents.iter().map(|(_, content)| content.clone()).collect()).unwrap_or_default()
++    }
++
+     /// what came since the last call and from whom
+     pub fn receive(&self) -> Vec<(Mac, Vec<u8>)> {
+         self.shared.inbox.lock().map(|mut inbox| inbox.drain(..).collect()).unwrap_or_default()
+@@ -390,15 +471,7 @@ impl Link {
+ 
+     /// a link w/ no room behind it, hands sends to the other end of the pair, for two consoles in one program
+     pub fn pair() -> (Link, Link) {
+-        let make = |mac: Mac| {
+-            Arc::new(Shared {
+-                mac,
+-                room: "pair".into(),
+-                open: AtomicBool::new(true),
+-                members: Mutex::new(Vec::new()),
+-                inbox: Mutex::new(VecDeque::new()),
+-            })
+-        };
++        let make = |mac: Mac| Shared::new(mac, "pair".into());
+         let (first, second) = (make([0x02, 0x5A, 0x4B, 0, 0, 1]), make([0x02, 0x5A, 0x4B, 0, 0, 2]));
+         let carry = |from: Arc<Shared>, to: Arc<Shared>| {
+             let (outbox, outgoing) = channel::<ToRoom>();
+@@ -466,4 +539,40 @@ mod tests {
+         }
+         assert_eq!(server.members().len(), 1);
+     }
++
++    /// everyone gets what the others said of their mods, late ones too, and it goes w/ the member or its game
++    #[test]
++    fn a_room_tells_what_the_mods_of_others_change() {
++        let server = Server::start(0, "test", "", 4).unwrap();
++        let address = format!("127.0.0.1:{}", server.port());
++        let wait = |link: &Link, wanted: &[&[u8]]| {
++            for _ in 0..400 {
++                if link.contents() == wanted {
++                    return;
++                }
++                std::thread::sleep(Duration::from_millis(5));
++            }
++            panic!("{:?} instead of {wanted:?}", link.contents());
++        };
++        let first = Connection::join(&address, "first", "").unwrap();
++        let to_first = first.link();
++        first.playing("Fusions");
++        to_first.tell_content(|| b"one".to_vec());
++        to_first.tell_content(|| panic!("told twice"));
++        let second = Connection::join(&address, "second", "").unwrap();
++        let to_second = second.link();
++        wait(&to_second, &[b"one"]);
++        to_second.tell_content(|| b"two".to_vec());
++        wait(&to_first, &[b"two"]);
++        let before = to_second.contents_changed();
++        // another game, w/ other mods
++        first.playing("Fusions");
++        to_first.tell_content(|| b"three".to_vec());
++        wait(&to_second, &[b"three"]);
++        assert_ne!(to_second.contents_changed(), before);
++        first.playing("");
++        wait(&to_second, &[]);
++        drop(second);
++        wait(&to_first, &[]);
++    }
+ }

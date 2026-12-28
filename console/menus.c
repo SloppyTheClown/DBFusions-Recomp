@@ -386,7 +386,7 @@ static void list_end(const char *buttons) {
     else screen_text(8, 222, 1, WHITE, buttons);
 }
 
-enum { TO_MODS, TO_CHEATS, TO_EDITOR, TO_TEST, MENU_LINES };
+enum { TO_MODS, TO_CHEATS, TO_EDITOR, TO_TEST, TO_ONLINE, MENU_LINES };
 static int menu_line;
 static struct { const char *wanted, *problem; struct lua_page page; int shown, fresh; Typed typed; } scripts;
 
@@ -396,6 +396,7 @@ static int menu_input(const Input *input) {
     else if (list_input(input, pressed & ~(uint32_t)(KEY_LEFT | KEY_RIGHT), &menu_line, MENU_LINES)) {
         if (menu_line == TO_MODS) open = MODS;
         else if (menu_line == TO_TEST) open = TEST;
+        else if (menu_line == TO_ONLINE) settings.online = !settings.online;
         else {
             open = SCRIPTS;
             scripts.wanted = menu_line == TO_CHEATS ? "cheats" : "save";
@@ -406,11 +407,13 @@ static int menu_input(const Input *input) {
     return MENU_HIDES;
 }
 static void menu_draw(void) {
-    static const char *const labels[MENU_LINES] = {"Mods on and off", "Cheats", "Save Editor", "Test save"};
+    static const char *const labels[MENU_LINES] = {"Mods on and off", "Cheats", "Save Editor", "Test save", "Play online"};
     list_begin("Dragon Ball Fusions Mods", console_version);
     for (int i = 0; i < MENU_LINES; i++)
-        row_draw(LINES_Y + i * LINE_HEIGHT, LINE_HEIGHT, i == menu_line, labels[i], i == TO_TEST && settings_test ? "in use" : "", YELLOW);
-    note_draw(170, GREY, "Pictures of characters are made by the PC program, not here.");
+        row_draw(LINES_Y + i * LINE_HEIGHT, LINE_HEIGHT, i == menu_line, labels[i],
+            i == TO_TEST && settings_test ? "in use" : i == TO_ONLINE ? settings.online ? "on" : "off" : "", i == TO_ONLINE && !settings.online ? GREY : YELLOW);
+    if (menu_line == TO_ONLINE) note_draw(170, GREY, "Local Multiplayer finds players over the internet. Not encrypted.");
+    else note_draw(170, GREY, "Pictures of characters are made by the PC program, not here.");
     list_end("A open   B close");
 }
 

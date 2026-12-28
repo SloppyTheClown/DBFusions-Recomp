@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>fusions-relay</Name>
+  <Repository>fusions-relay:latest</Repository>
+  <Registry/>
+  <Network>media</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>Brings players of Dragon Ball Fusions Recompiled together over the internet and keeps their StreetPass messages. Built on this server, so there are no updates to find.</Overview>
+  <Category>GameServers:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--init --restart=on-failure:5 --memory=512m --cpus=2 --read-only --cap-drop=ALL --security-opt=no-new-privileges --log-opt max-size=5m --log-opt max-file=2</ExtraParams>
+  <PostArgs>--proxy 172.16.0.0/12</PostArgs>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Port" Target="24874" Default="24874" Mode="tcp" Description="Caddy passes players on to this. Not for the router" Type="Port" Display="always" Required="true" Mask="false">24874</Config>
+  <Config Name="StreetPass messages" Target="/data" Default="/mnt/cache/appdata/fusions-relay" Mode="rw" Description="" Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/fusions-relay</Config>
+</Container>

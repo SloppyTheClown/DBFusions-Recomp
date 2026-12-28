@@ -2,7 +2,7 @@
 
 Runs vanilla v2.2.0 from one saved state, once with the codes of cheats/00040000001AA900.txt in Zakuro's own test
 program and once with the Lua scripts in the port's, and compares the whole heap after some frames. Each run has on at most
-one cheat of every folder (the k-th of each), so all 252 take as many runs as the biggest folder has cheats. With ONE=1 in
+one cheat of every folder (the k-th of each), so all 248 take as many runs as the biggest folder has cheats. With ONE=1 in
 the environment every cheat runs alone, and the numbers count cheats (about 1 s each).
 BUTTONS=<ZAKURO_INPUT> in the environment holds buttons. Prints one line per run, details in drive/compare.txt.
 """

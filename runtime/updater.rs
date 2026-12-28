@@ -71,6 +71,9 @@ pub struct Updater {
 impl Updater {
     /// asks GitHub on a thread of its own
     pub fn check(&mut self, asked: bool) {
+        if release::launcher() {
+            return; // it installs new versions itself, and has to know what is in its folder
+        }
         self.open |= asked;
         self.since = None;
         if !matches!(self.state, State::Idle) {
@@ -138,6 +141,9 @@ impl Updater {
 
     /// puts the downloaded release in place, the program has to be started again after it
     pub fn install(&mut self) -> bool {
+        if release::launcher() {
+            return false;
+        }
         let State::Ready(release, file) = &self.state else { return false };
         let Some(root) = release::root() else { return false };
         let result = install(file, &root);

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 
 use super::{mapped, read, write, CodeRanges};
+use crate::mods::packages::shared_content;
 use crate::System;
 
 // SUPPLIED: &[(file name, text)], written by fix_zakuro.py from cheats/lua
@@ -41,6 +42,10 @@ const EDITOR_WAIT_FRAMES: u32 = 300;
 const JOIN_VARIABLE: &str = "FUSIONS_JOIN";
 /// how often joins.step (library.lua) looks for the title screen, in frames
 const JOIN_EVERY: u64 = 15;
+/// how often qr.step (library.lua) looks whether the game that runs has what the QR codes gave, in frames
+const QR_EVERY: u64 = 60;
+/// how often the teams are compared w/ what the others in the room have, in frames
+const SHARED_EVERY: u64 = 30;
 
 /// one script file
 pub struct File {
@@ -83,6 +88,17 @@ pub struct Scripts {
     frame: u64,
     /// characters that join on their own and may still have to be given, from FUSIONS_JOIN
     joins: Vec<u32>,
+    /// joins.step has given all there is: the characters of FUSIONS_JOIN and those of the game's QR codes (library.lua)
+    joins_done: bool,
+    /// the library has no qr.step (another game's, or a player's own), or it stopped
+    qr_done: bool,
+    /// the player is in a room: cheats and the Save Editor do nothing there
+    pub in_room: bool,
+    /// what isn't the same for everyone in the room, and which state of the room that is from (Link::contents_changed)
+    not_shared: shared_content::Content,
+    shared_at: Option<u64>,
+    /// what mods/shared_content was told last: the teams, bit 0 is team A
+    refused_teams: Option<u32>,
     /// FUSIONS_JOIN is read in the first frame: the mods (loader/packages.rs) set it when the game's files are loaded
     joins_read: bool,
     /// what the Save Editor window asked for and the scripts haven't done yet (a save may not be loaded)
@@ -691,7 +707,7 @@ impl Scripts {
     }
 
     pub(super) fn any_on(&self) -> bool {
-        self.cheats.iter().any(|cheat| cheat.on) || !self.joins_read || !self.joins.is_empty() || self.editor_request.is_some()
+        self.cheats.iter().any(|cheat| cheat.on) || !self.joins_done || !self.qr_done || self.editor_request.is_some()
     }
 
     /// the Save Editor window asks for something; it's done in the next frame, or when the save is there, and answered
@@ -727,6 +743,10 @@ impl Scripts {
             return;
         };
         if matches!(request, EditorRequest::Apply(_)) {
+            if system.room.as_ref().is_some_and(|room| room.open()) {
+                self.answer_editor(Err("Saves can't be changed while you play with others. Leave the room first.".into()));
+                return;
+            }
             crate::save_backups::before_editor(&system.services.fs.user_dir);
         }
         INSTRUCTIONS.set(0);
@@ -776,32 +796,90 @@ pub fn serve_editor_now(system: &mut System) {
 }
 
 impl Scripts {
-    /// gives the characters of FUSIONS_JOIN with joins.step of library.lua, which waits for the title screen
-    fn give_joins(&mut self, system: &mut System, ranges: &mut CodeRanges) {
-        let step = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>("joins").ok()).and_then(|joins| joins.get::<Function>("step").ok());
+    /// calls <table>.step of library.lua: true when it has nothing left to do, or can't do it. It may wait for the game
+    fn library_step(&mut self, system: &mut System, ranges: &mut CodeRanges, table: &str, ids: Vec<u32>) -> bool {
+        let step = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>(table).ok()).and_then(|table| table.get::<Function>("step").ok());
         let Some(step) = step else {
-            log::warn!("the cheat library has no joins.step, characters can't join on their own");
-            self.joins.clear();
-            return;
+            if !ids.is_empty() {
+                log::warn!("the cheat library has no {table}.step, characters can't join on their own");
+            }
+            return true;
         };
         INSTRUCTIONS.set(0);
         WAITS.take();
         RUNNING.set(Some(Running { system, ranges }));
-        let result = step.call::<bool>(self.joins.clone());
+        let result = step.call::<bool>(ids);
         RUNNING.set(None);
         let waits = WAITS.take();
         match result {
-            Ok(true) => {
-                log::info!("every character that joins on their own is there");
-                self.joins.clear();
-            }
-            Ok(false) => {}
-            Err(_) if waits.is_some() => {}
+            Ok(done) => done,
+            Err(_) if waits.is_some() => false,
             Err(error) => {
-                log::warn!("characters can't join on their own: {}", message(&error));
-                self.joins.clear();
+                log::warn!("{table}.step stopped: {}", message(&error));
+                true
             }
         }
+    }
+
+    /// tells the room what this game's mods changed, and the game (mods/shared_content) which teams and moves the others lack
+    fn compare_with_room(&mut self, system: &mut System, ranges: &mut CodeRanges) {
+        let library = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>("shared").ok());
+        let Some(step) = library.and_then(|table| table.get::<Function>("teams").ok()) else { return };
+        let Some(room) = system.room.as_ref().filter(|room| room.open()) else {
+            if self.shared_at.take().is_some() {
+                self.not_shared.clear();
+                self.refused_teams = None;
+                shared_content::tell_game(0, &self.not_shared);
+                shared_content::tell_numbers(&[]);
+            }
+            return;
+        };
+        room.tell_content(|| shared_content::to_bytes(&shared_content::own()));
+        let changed = room.contents_changed();
+        if self.shared_at != Some(changed) {
+            let (own, others) = (shared_content::own(), room.contents());
+            self.not_shared = shared_content::not_shared(&own, &others);
+            let numbers = shared_content::numbers(&own, &others);
+            shared_content::tell_numbers(&numbers);
+            if !numbers.is_empty() {
+                log::info!("room: {} characters and parts of mods have another number there: {numbers:X?}", numbers.len());
+            }
+            self.shared_at = Some(changed);
+            self.refused_teams = None;
+            log::info!("room: {} things aren't the same for everyone", self.not_shared.len());
+            log::debug!("room: {:X?}", self.not_shared);
+        }
+        let teams = if self.not_shared.is_empty() { 0 } else { self.teams_not_shared(&step, system, ranges) };
+        if self.refused_teams != Some(teams) {
+            self.refused_teams = Some(teams);
+            shared_content::tell_game(teams, &self.not_shared);
+            log::info!("room: the teams somebody can't have: {teams:08b}");
+        }
+    }
+
+    /// asks shared.teams of library.lua, 0 while no save is loaded
+    fn teams_not_shared(&self, step: &Function, system: &mut System, ranges: &mut CodeRanges) -> u32 {
+        // a list of ids for each Kind; the pairs' as one after the other
+        let mut lists: [Vec<u32>; 6] = Default::default();
+        for entry in &self.not_shared {
+            lists[entry.kind as usize].push(entry.id);
+            if entry.kind == shared_content::Kind::Pair {
+                lists[entry.kind as usize].push(entry.other);
+            }
+        }
+        let [_, characters, moves, parts, pairs, _] = lists;
+        INSTRUCTIONS.set(0);
+        WAITS.take();
+        RUNNING.set(Some(Running { system, ranges }));
+        let result = step.call::<u32>((characters, moves, parts, pairs));
+        RUNNING.set(None);
+        let waits = WAITS.take();
+        result.unwrap_or_else(|error| {
+            if waits.is_none() {
+                log::warn!("shared.teams stopped: {}", message(&error));
+            }
+            0
+        })
     }
 
     /// runs the cheats that are on, once a frame
@@ -815,10 +893,24 @@ impl Scripts {
                 log::info!("{} characters join on their own: {:X?}", self.joins.len(), self.joins);
             }
         }
-        if !self.joins.is_empty() && frame % JOIN_EVERY == 0 {
-            self.give_joins(system, ranges);
+        if !self.joins_done && frame % JOIN_EVERY == 0 {
+            self.joins_done = self.library_step(system, ranges, "joins", self.joins.clone());
+        }
+        if !self.qr_done && frame % QR_EVERY == 0 {
+            self.qr_done = self.library_step(system, ranges, "qr", Vec::new());
+        }
+        if frame % SHARED_EVERY == 0 {
+            self.compare_with_room(system, ranges);
         }
         self.serve_editor(system, ranges);
+        let in_room = system.room.as_ref().is_some_and(|room| room.open());
+        if in_room != self.in_room {
+            self.in_room = in_room;
+            log::info!("cheats {}", if in_room { "rest while in a room" } else { "run again" });
+        }
+        if in_room {
+            return;
+        }
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.on && cheat.error.is_none() && frame % cheat.every == 0) {
             INSTRUCTIONS.set(0);
             WAITS.take();
@@ -870,7 +962,7 @@ mod tests {
         for file in &scripts.files {
             assert_eq!(file.error, None, "{}", file.name);
         }
-        assert_eq!(scripts.cheats.len(), 252);
+        assert_eq!(scripts.cheats.len(), 248);
         for cheat in &mut scripts.cheats {
             cheat.on = true;
             cheat.every = 1;
@@ -889,7 +981,7 @@ mod tests {
         let mut scripts = Scripts::load(folder.clone(), true);
         let supplied = scripts.files.iter().find(|file| file.name != LIBRARY).unwrap().name.clone();
         scripts.save_file(&supplied, "cheat{name='Mine', run=function() end}").unwrap();
-        assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine") && scripts.cheats.len() < 252);
+        assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine") && scripts.cheats.len() < 248);
         let index = scripts.cheats.iter().position(|cheat| cheat.name == "Mine").unwrap();
         scripts.set_on(index, true).unwrap();
         scripts.save_file(&supplied, "cheat{").unwrap();
@@ -898,7 +990,7 @@ mod tests {
         scripts.save_file(&supplied, "cheat{name='Mine', run=function() end}").unwrap();
         assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine" && cheat.on));
         scripts.delete_file(&supplied).unwrap();
-        assert_eq!(scripts.cheats.len(), 252);
+        assert_eq!(scripts.cheats.len(), 248);
         assert!(scripts.save_file("../out.lua", "").is_err());
         assert_eq!(file_name("../My cheat.lua").as_deref(), Some("My cheat.lua"));
         std::fs::remove_dir_all(folder).unwrap();

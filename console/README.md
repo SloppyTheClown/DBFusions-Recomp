@@ -29,6 +29,8 @@ Special Move Storage finds the Teachable Characters without standing still.
 * **Save Editor:** main character (name, level, type, rank, race, gender, poses, body, moves, EX fusion), characters, teams, energies, Dragon Balls.
   Changes stay when you save in the game. Not here, but in the PC port: colors, parts, `.avt` files, the free fusion.
 * **Test save:** a second save in `/3ds/DBFusions_test`, new or a copy of the real one, which is not written meanwhile. From the next start.
+* **Play online** (only tried in an emulator): Local Multiplayer then finds players over the internet, on the PC port or another 3DS with this build. Not
+  encrypted. The server is the one in `/3ds/DBFusions_online.txt` (`host:port`), else the built-in one. It has to answer plain `ws://` ([relay](../relay/README.md)).
 
 `/3ds/DBFusions_log.txt` says for each start which save was found, whether it is the one saved last, and what was saved.
 
@@ -44,9 +46,12 @@ Special Move Storage finds the Teachable Characters without standing still.
 * **Buttons and drawing:** `frame.c` (hooks), `menus.c` (menus), `screen.c` (boxes and text into the finished picture).
 * **Settings:** `settings.c`, in `/3ds/DBFusions_mods.bin` on the SD card; requests to the file system: `files.c`.
 * **Test save:** `test_save.c` changes the game's requests to the file system just before they are sent.
-* **Lua:** 5.4.8, unchanged, in `lua/`. `lua_host.c` has what scripts can call, `lua_memory.c` gives it 768 KB of its own, `lua_system.c` the few
+* **Lua:** 5.4.8, unchanged, in `lua/`. `lua_host.c` has what scripts can call, `lua_memory.c` gives it 384 KB of its own, `lua_system.c` the few
   C functions it needs. `pages.lua` makes the lists of the menus. A cheat that takes longer than a millisecond rests ten times as long.
+* **Online:** `wireless.c` answers the game's requests for local wireless (`nwm::UDS`) itself, `online.c` carries the messages to the relay on a thread of
+  its own. `--trace` makes an emulator's log show what it answers.
+* **Memory:** a multiplayer battle needs nearly all the game has; `build_code.py` stops when ours takes too much (`MOST_TAKEN`).
 
 ## State
-14 mods, the menus and Lua: 370 KB of code, 1.34 MB in all with Lua's memory. No pictures are made here, only on the PC. Not here: One Screen,
+14 mods, the menus and Lua: 385 KB of code, 1.1 MB in all with Lua's memory, and 256 KB for the sockets. No pictures are made here, only on the PC. Not here: One Screen,
 upscaling, the higher character limit.
