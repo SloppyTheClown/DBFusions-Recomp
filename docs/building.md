@@ -1,0 +1,73 @@
+# Building
+
+The repository has the source of the port and no game code or data. A build makes the translated C from your own dump.
+
+Windows, Git Bash, Python 3.10+, Rust with the MSVC toolchain, Zig 0.17.0, and about 10 GB on a local disk.
+By default everything sits in one parent folder; `scripts/test_env.sh` and `port_paths.py` list the settings
+(environment variables) for other places:
+```
+<parent>/DBFusions-Recomp/       this repository
+<parent>/DBFusions-Decomp/       the decompilation, set up as its README says    (FUSIONS_DECOMP)
+<parent>/References/3dsrecomp/   commit d143f2c51834
+<parent>/References/zakuro/      commit 14e578690472
+<parent>/Roms/                   your dump                                      (GAME, GAME_UPDATE, GAME_CODE, GAME_EXHEADER)
+```
+Set `RECOMP_WORK` to a folder on a local disk and `ZIG` to zig.exe, as environment variables or in a file `local_settings.txt` in
+this repository's folder (`RECOMP_WORK=D:/build/fusions`, one on each line; git ignores it), then:
+1. `bash recompiler/build_tool.sh` builds the recompiler.
+2. `bash scripts/update_release.sh` makes the glue, builds the program (about 6 minutes) and fills
+   `<parent>/_Releases/DragonBallFusions/`. That folder holds your ROMs: don't share it.
+3. `python scripts/release/make_public_zip.py` makes the zip for a release, without ROMs ([how to release](releasing.md)).
+
+`bash scripts/port.sh` alone builds the program without decompiled functions.
+
+To change Zakuro, see [Changing Zakuro](changing-zakuro.md).
+
+## Folders
+| Folder | What |
+|---|---|
+| `recompiler/` | translates the game's code to C and generates the program (runs [3dsrecomp](https://github.com/fearkov/3dsrecomp)) |
+| `runtime/` | our changes to [Zakuro](https://github.com/fearkov/zakuro), which plays the part of the 3DS: cheats, prompts, controller fixes. `zakuro_patches/` has one patch per feature |
+| `loader/` | the mod loader: serves the game files from zip packages ([format](mod-packages.md)). Also keeps saves readable by the unmodded game, with modded values in `ex.jprm` ([saves](saves.md)) |
+| `glue/` | puts decompiled functions into the recompiled game ([how calls work](../glue/CALLS_PLAN.md)) |
+| `versions/` | finds the addresses of the American v2.2.0 in the other regions' games and in the game without the update ([how](../versions/README.md)) |
+| `mods/` | one folder per mod, each with its README |
+| `modkit/` | tools for mod makers: `modpack.py` makes and installs packages; `ex_save.py` splits a save into four files the unmodded game can read plus `ex.jprm`, and joins them again; readers and writers for CPK, jARC and jPRM files |
+| `cheats/` | the cheats shown in the port's cheat window |
+| `console/` | the mods in the original game's update, for a real 3DS with custom firmware ([how](../console/README.md)) |
+| `console_updater/` | a program for the 3DS that takes that update from the port over the local network, backs up the save, installs it and starts the game. Experimental, it could damage the game or save on the 3DS ([how](../console_updater/README.md)) |
+| `scripts/` | build scripts, settings (`test_env.sh`) and the files of a playable folder |
+| `relay/` | the server for play over the internet, with how to set it up |
+| `tests/` | checks; each file says what it needs |
+
+## Mods
+| Mod | What | In the port |
+|---|---|---|
+| `skip_cutscene` | Start during a cutscene asks whether to skip it | always |
+| `skip_notifications` | the same for the notifications of a new save | always |
+| `character_search` | a search box for the character lists: name, number, or who a fusion is made of | always |
+| `uncensored` | "Content: Uncensored / Censored" in the game's settings screen: metal swords, and with a package made of your Japanese dump the original signs and sword sounds | always |
+| `show_added_characters` | characters added by mod packages are in the Character List without having them | always |
+| `character_numbers` | "No.0043" at the top right of the profile box in the Character List | always |
+| `character_pictures` | takes photos with the game's own photo function: the small pictures of characters added by mod packages, and the sharp portraits | always |
+| `features` | the switches of the mod loader for the mods above, except `uncensored` | always |
+| `custom_colours` | any colour for skin, hair, eyes and clothes, in the game's own colour screens | always |
+| `body_types` | Character Creation's Height step lists every body the game's characters have | always |
+| `battle_forms` | transformations added by mod packages: gives the move, changes hair, eyes and aura | always |
+| `shared_content` | battles and trades with others use only the characters, moves and transformations everyone in the room has | always |
+| `street_pass` | StreetPass messages go to other players over the internet by themselves, and the Ziku-kan Radar finds made-up networks | always |
+| `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room, the victory pose in the save editor | always |
+| `title_version` | the title screen's version text names the port and its version | always |
+| `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |
+| `move_learners` | "Teachable Characters" appears without the wait at every move | always |
+| `one_screen` | with only the top screen shown, the title's menus, character creation, Photo Fusions, the multiplayer room, battles, the pause menu with its pages, conversation answers and the field's map (in a radar) are on it and clickable | the "Top only" arrangement |
+| `battle_camera` | no frames from a wrong place when a battle's camera changes: before a fighter's commands, after transformations | always |
+| `battle_speed` | holding Start in a battle makes everything run up to four times as fast; not in network battles | always |
+| `character_limit` | 2048 character slots instead of 1088 (experimental) | separate build |
+| `ex_fusion_capacity` | stops a retail buffer overflow with many EX fusions (not tested) | no |
+
+The **Save Editor** (`runtime/save_editor_window.rs`, in the Escape menu) changes the running game's characters, teams, fusions and items.
+
+Players' own mods are packages (zips), managed and converted in the port's mod loader: [mod packages](mod-packages.md).
+
+`scripts/port.sh` compiles every `mods/*/*.c`. Two mods can't replace the same function.
