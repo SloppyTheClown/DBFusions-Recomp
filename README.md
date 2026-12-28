@@ -1,7 +1,7 @@
 # Dragon Ball Fusions Recompiled
 
 **Dragon Ball Fusions** (Nintendo 3DS) as a Windows program: sharp, on one screen, with mods, a Save Editor, cheats, controller support and
-play over the internet. You bring your own copy of the game.
+play over the internet. The mods can run on a real 3DS too (experimental). You bring your own copy of the game.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -9,6 +9,11 @@ play over the internet. You bring your own copy of the game.
 
 ## Highlights
 <table>
+<tr>
+<td width="33%"><img src="docs/pictures/visuals.jpg" alt="Redrawn letters and portraits"><br><b>Redrawn letters and portraits</b><br>Text, menu icons and character portraits are drawn again at your resolution instead of blown up from 240 lines.</td>
+<td width="33%"><img src="docs/pictures/roster.jpg" alt="A bigger roster"><br><b>A bigger roster</b><br>Room for 53 new characters after the original 1023, each with a number, a profile and a portrait in the Character List.</td>
+<td width="33%"><img src="docs/pictures/console_3ds.jpg" alt="Mods on a real 3DS (experimental)"><br><b>Mods on a real 3DS (experimental)</b><br>Your own build of the game, sent from the PC over your network and installed with a save backup.</td>
+</tr>
 <tr>
 <td width="33%"><img src="docs/pictures/one_screen.jpg" alt="The whole game on one screen"><br><b>The whole game on one screen</b><br>Menus, battles and shops in one picture, the map is a radar in its corner. F2 brings both screens back.</td>
 <td width="33%"><img src="docs/pictures/online.jpg" alt="Online battles (experimental)"><br><b>Online battles (experimental)</b><br>Open the Multiplayer Room and it looks for another player by itself, without codes.</td>
@@ -25,9 +30,6 @@ play over the internet. You bring your own copy of the game.
 <td width="33%"><img src="docs/pictures/save_editor.jpg" alt="Save Editor"><br><b>Save Editor</b><br>Characters, teams, fusions and items, while the game runs.</td>
 </tr>
 </table>
-
-More pictures: [new in 0.3](docs/features-0.3.0.jpg), [new in 0.2](docs/features-0.2.0.jpg), [the first version](docs/features.jpg).
-What changed: [release notes](docs/release-notes).
 
 ## Quickstart
 **You need** Windows 10 or 11 (64 bit) and your own copy of the game, decrypted:
@@ -73,12 +75,12 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 
 ### Mods
 * **Mod loader:** install, sort and switch mods as zip files ([format](docs/mod-packages.md)).
-* **New characters, moves and transformations**, with their own hair, eyes, aura and portraits.
+* **A bigger roster:** room for 53 new characters, who can join your team, fuse and fight. One that no longer fits is left out.
+* **New moves and transformations**, with their own hair, eyes, aura and portraits.
 * **Character editor** with a 3D preview of the poses.
 
 ### Together (experimental)
 * **Play over the internet:** the Multiplayer Room finds another player by itself. Battles and trades only use what both players have, so your mods don't have to match.
-  **In 0.3.0 every online battle ends at once; the next version fixes that.**
 * **StreetPass over the internet:** your hero and team go to other players and theirs come to you.
 * **What is sent:** looking for a player starts when you open the Multiplayer Room. Your StreetPass message, with your hero's name, looks and team, goes out after you save. Both use a relay we run; **Escape > Multiplayer** switches them off.
 

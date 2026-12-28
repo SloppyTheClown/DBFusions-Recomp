@@ -309,6 +309,7 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define CREATION_MENU 0x56DB2348u   /* the first page of the character's creation; every choice has a page of its own above it */
 #define PHOTO_FUSION_PAGE 0x94D94220u
 #define ROOM_PAGE 0xE0B19D16u       /* the Multiplayer room */
+#define OPPONENT_PAGE 0xFEE94331u   /* "Opponent Name": who waits for whom, above the room */
 #define TITLES_PAGE 0x9D1F9FF0u     /* "Change Title", which takes the room's place */
 #define OPTIONS_PAGE 0x0DDEC888u
 #define CONVERSATION_PAGE 0x1236D4C4u /* its text is on the top screen, the bottom one is black; its answers are a MESSAGE_PAGE above it */
@@ -340,6 +341,7 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define CREATION_LIST 0xDDD4FC19u
 #define PHOTO_TOP 0x8819E989u
 #define ROOM_CARD 0x1ED91FCAu       /* top screen: the player's profile */
+#define OPPONENT_CARD 0x1375EF6Fu   /* the same of the one who came, the other way round: the values on the left */
 #define ROOM_CIRCLE 0xE027238Eu
 #define ROOM_HEAD 0x9C923779u       /* the title, and what the selected line does */
 #define ROOM_LIST 0x895F72A4u
@@ -376,6 +378,7 @@ struct change {
     float game_width, our_width;    /* zero, or how wide a bar is: see set_bar_width */
 };
 
+#define OPPONENT "PartRoot_0/Part_profile01/"
 /* The player's profile: the figure is in the middle between the left edge and the values, those are in the upper right corner beside the
  * title without their heading, and large enough to read; the choices below them are smaller (user, 2026-12-23). The title's big star would
  * be in front of the figure (models are drawn before all pictures, see the Photo Fusions below), so it is small and ends above it. */
@@ -443,6 +446,17 @@ static const struct change PLACES[] = {
     PROFILE(ROOM_PAGE),
     { ROOM_PAGE, ROOM_HEAD, 0, "Part_help01", {0, 0, 1}, {40, 40, 0.84f} },
     { ROOM_PAGE, ROOM_LIST, 0, "List_0", {-14, -7, 1}, {161, 47, 0.68f} },
+    /* the opponent's profile takes the place of the player's own, as small as that; it was behind the names at its full size */
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d", {0, 0, 1}, {72, -60, 0.58f} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_midasi", {0, -99, 1}, {0, -99, 0} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/HorizontalBar_charaname", {-90, -60, 1}, {90, -60, 1} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/List_playinfo", {-90, -13, 1}, {90, -19, 1} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_netinfo", {-56, 44, 1}, {58, 31, 1} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back01", {0, 0, 1}, {0, 0, 0} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back02", {0, 0, 1}, {0, 0, 0} },
+    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model", {0, 0, 1}, {-190, 5, 1} },
     PROFILE(TITLES_PAGE),
     { TITLES_PAGE, HEADING, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
     { TITLES_PAGE, ROOM_LIST, 0, "List_0", {-14, 4, 1}, {151, 62, 0.66f} },

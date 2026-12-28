@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 00:32:14 -0500
+Subject: [PATCH] Test runs with wireless on before there is a room
+
+---
+ crates/zakuro-core/examples/boot.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/crates/zakuro-core/examples/boot.rs b/crates/zakuro-core/examples/boot.rs
+index 858098f..744dc7c 100644
+--- a/crates/zakuro-core/examples/boot.rs
++++ b/crates/zakuro-core/examples/boot.rs
+@@ -103,6 +103,7 @@ fn main() {
+         })
+     });
+     let address = std::env::var("ZAKURO_ROOM").ok().or_else(|| _server.as_ref().map(|server| format!("127.0.0.1:{}", server.port())));
++    let room_ready = std::env::var_os("ZAKURO_ROOM_READY").is_some();
+     let room_at: Option<u64> = std::env::var("ZAKURO_ROOM_AT").ok().and_then(|frame| frame.parse().ok());
+     let connection = address.map(|address| {
+         let nickname = std::env::var("ZAKURO_NICK").unwrap_or_else(|_| format!("boot{}", std::process::id()));
+@@ -342,6 +343,10 @@ fn main() {
+         mic_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
+         let frame_start = std::time::Instant::now();
+         let faults = system.memory.fault_summary().len();
++        // ZAKURO_ROOM_READY=1: wireless is on before there is a room, as the program's own search for players has it
++        if room_ready {
++            zakuro_core::services::uds::set_ready(&mut system, true);
++        }
+         if room_at == Some(system.frames) {
+             system.room = connection.as_ref().map(|connection| connection.link());
+         }

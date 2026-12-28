@@ -244,6 +244,21 @@ class Functions:
             raise Refused(f"no function for this address in {self.matched[address]}")
         return name
 
+    def own_variables(self, address):
+        """The static variables a function uses that only its source file knows, as Clang names them. Nobody else reads them there, so
+        Clang drops the writes; in the game others do (three keys in 0x59FB70, without them an online battle ended at once)."""
+        module, seen, todo, used = self.sources.unoptimized(self.matched[address]), set(), [], set()
+        todo.append(self.name_in(address, module))
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in module.functions:
+                continue
+            seen.add(name)
+            names = set(re.findall(r"@([\w.$]+)", module.functions[name][2]))
+            used |= names & module.own_variables
+            todo += names
+        return ", ".join(sorted(used))
+
     def translate(self, address, index):
         """(name, C pieces, wrapper, fields of its GlueFunction or None)"""
         if address not in self.matched:
@@ -251,6 +266,9 @@ class Functions:
         source, size = self.matched[address], self.size[address]
         if callee_reads.in_callers_frame(address | (original_calls.mode.get(address) == "thumb")):
             raise Refused("not a function: uses up its caller's frame")
+        lost = self.own_variables(address)
+        if lost:
+            raise Refused(f"has a variable of its own without a known address: {lost}")
         targets, pointer_calls = original_calls.calls(address, size)
         calls = {t & ~1: t for t in targets if 0x100000 <= t < 0x5E0000}
         symbols = self.symbols
@@ -272,7 +290,11 @@ class Functions:
             if a is None or a & ~1 in calls or a & ~1 not in self.matched:
                 return None
             module = self.sources.optimized(self.matched[a & ~1])
-            return module if name in module.functions else None
+            if name not in module.functions:
+                return None
+            if lost := self.own_variables(a & ~1):
+                raise Refused(f"{name} has a variable of its own without a known address: {lost}")
+            return module
 
         prefix = f"o{address:08X}_"
 

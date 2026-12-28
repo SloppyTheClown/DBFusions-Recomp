@@ -59,6 +59,7 @@ class Module:
         self.constants = {}  # name -> (type and value)
         for m in re.finditer(r"^@([\w.$]+) = (?:\w+ )*constant (.+)$", text, re.M):
             self.constants[m[1]] = m[2]
+        self.own_variables = set(re.findall(r"^@([\w.$]+) = (?:\w+ )*internal (?:\w+ )*global ", text, re.M))
         self.structs = dict(re.findall(r"^(%\S+) = type (.+)$", text, re.M))
         self.functions = {}  # name -> (text before the name, parameters, body)
         for m in re.finditer(r"^define (.*?)@([\w.$]+)\(", text, re.M):

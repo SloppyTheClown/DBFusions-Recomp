@@ -22,6 +22,7 @@ if [ "$1" != --files ]; then
   python -X utf8 "$port/glue/make_glue.py" "$RECOMP_WORK/overrides/glue.c" \
     --taken "${taken:?no overrides found in mods}" --list "$RECOMP_WORK/overrides_list.txt" --keep-going > "$RECOMP_WORK/overrides.log" 2>&1 \
     || { tail -5 "$RECOMP_WORK/overrides.log"; exit 1; }
+  python -X utf8 "$port/glue/find_lost_data.py" "$RECOMP_WORK/overrides/glue.c" || { echo "decompiled functions lost data, see above"; exit 1; }
   echo "building, log: $RECOMP_WORK/port_ours.log"
   RECOMP_OVERRIDES=$RECOMP_WORK/overrides bash "$here/port.sh" > "$RECOMP_WORK/port_ours.log" 2>&1 \
     || { tail -5 "$RECOMP_WORK/port_ours.log" | cut -c1-400; exit 1; }

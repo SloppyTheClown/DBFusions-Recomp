@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 00:32:13 -0500
+Subject: [PATCH] The scissor: a draw stays inside its rectangle
+
+---
+ crates/zakuro-gpu/src/raster.rs    | 40 ++++++++++++++++++++++++++----
+ crates/zakuro-gpu/src/registers.rs |  4 +++
+ 2 files changed, 39 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index 64231e9..bd6db29 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1056,6 +1056,15 @@ pub(super) fn upside_down(registers: &[u32]) -> bool {
+     registers[REG_FRAMEBUFFER_DIMENSIONS] & (1 << 24) == 0
+ }
+ 
++/// left, bottom, right and top of the scissor in window coords, the last two not in it anymore, None when it's off
++/// Dragon Ball Fusions cuts the coloured shapes of "Opponent Name" to their rows w/ it, w/o it they covered the line of text below
++fn scissor(registers: &[u32]) -> Option<[i32; 4]> {
++    let corner = |register: usize| [(registers[register] & 0x3FF) as i32, (registers[register] >> 16 & 0x3FF) as i32];
++    let ([left, bottom], [right, top]) = (corner(REG_SCISSOR_FROM), corner(REG_SCISSOR_TO));
++    // drawing only outside of it isn't done, no title seen so far does
++    (registers[REG_SCISSOR_MODE] & 3 == 3).then_some([left, bottom, right + 1, top + 1])
++}
++
+ /// the buffer's real width and height, which the tile addressing uses
+ /// it's often padded past the viewport, and tiling at the viewport's width instead reads back as the image repeating down the screen
+ /// a viewport reaching past it makes it that much bigger
+@@ -2375,7 +2384,7 @@ impl Band<'_> {
+ 
+ struct ColorTarget {
+     addr: u32,
+-    /// the pixels a draw may touch in window coords, the viewport cut to the buffer
++    /// the pixels a draw may touch in window coords, the viewport cut to the buffer and the scissor
+     left: i32,
+     bottom: i32,
+     right: i32,
+@@ -3063,8 +3072,12 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+     let viewport_top = (viewport_y + viewport_height).round() as i32;
+     let (buffer_width, buffer_height) = buffer_size(registers, viewport);
+     let (target_width, target_height) = (buffer_width, buffer_height);
+-    // drawing stays inside the viewport, its rows flipped on an upside down buffer
+-    let (bottom, top) = ((viewport_y.round() as i32).max(0), viewport_top.min(buffer_height as i32));
++    // drawing stays inside the viewport and the scissor, its rows flipped on an upside down buffer
++    let scissor = scissor(registers).unwrap_or([0, 0, i32::MAX, i32::MAX]);
++    let left = (viewport_x.round() as i32).max(scissor[0]);
++    let right = viewport_right.min(buffer_width as i32).min(scissor[2]).max(left);
++    let bottom = (viewport_y.round() as i32).max(scissor[1]);
++    let top = viewport_top.min(buffer_height as i32).min(scissor[3]).max(bottom);
+     let (bottom, top) = match upside_down(registers) {
+         true => (buffer_height as i32 - top, buffer_height as i32 - bottom),
+         false => (bottom, top),
+@@ -3119,9 +3132,9 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
+     let state = DrawState {
+         target: ColorTarget {
+             addr: target_addr,
+-            left: (viewport_x.round() as i32).max(0),
++            left,
+             bottom,
+-            right: viewport_right.min(buffer_width as i32),
++            right,
+             top,
+             buffer_width,
+             buffer_height,
+@@ -3586,6 +3599,23 @@ mod tests {
+         assert!(pixels(&mut memory).iter().all(|&p| p == [0, 255, 0, 255]));
+     }
+ 
++    #[test]
++    fn the_scissor_cuts_a_draw() {
++        let written = |mode: u32, from: u32, to: u32| {
++            let mut registers = target_registers();
++            registers[REG_SCISSOR_MODE] = mode;
++            registers[REG_SCISSOR_FROM] = from;
++            registers[REG_SCISSOR_TO] = to;
++            rasterize_shaded(&registers, &mut ConsoleMemory::default(), &mut Resources::default(), &cover(-0.5, RED))
++        };
++        // x 2 to 4 and y 1 to 6, both ends in it
++        assert_eq!(written(3, 1 << 16 | 2, 6 << 16 | 4), 3 * 6);
++        assert_eq!(written(0, 1 << 16 | 2, 6 << 16 | 4), 64);
++        // past the target, and none of it
++        assert_eq!(written(3, 0, 511 << 16 | 511), 64);
++        assert_eq!(written(3, 20 << 16 | 20, 30 << 16 | 30), 0);
++    }
++
+     #[test]
+     fn the_stencil_test_masks_pixels() {
+         let mut registers = target_registers();
+diff --git a/crates/zakuro-gpu/src/registers.rs b/crates/zakuro-gpu/src/registers.rs
+index d71a2cb..2c99350 100644
+--- a/crates/zakuro-gpu/src/registers.rs
++++ b/crates/zakuro-gpu/src/registers.rs
+@@ -33,6 +33,10 @@ pub const REG_SHADER_OUTPUT_TOTAL: usize = 0x004F;
+ pub const REG_SHADER_OUTPUT_MAP: usize = 0x0050;
+ pub const REG_SHADER_OUTPUT_MAP_END: usize = 0x0056;
+ 
++// 3 in the mode draws only inside the rectangle, 1 only outside, the corners are both part of it, x in bits 0 to 9 and y in 16 to 25
++pub const REG_SCISSOR_MODE: usize = 0x0065;
++pub const REG_SCISSOR_FROM: usize = 0x0066;
++pub const REG_SCISSOR_TO: usize = 0x0067;
+ pub const REG_VIEWPORT_XY: usize = 0x0068;
+ 
+ pub const REG_TEXTURE_CONFIG: usize = 0x0080;
