@@ -6,8 +6,11 @@
 # On a Steam Deck: run it in Desktop Mode. The shortcut has "(Deck)" in its name there, as a PC's own shortcut shows up on the Deck too,
 # for Remote Play. Steam is closed while its shortcuts change, after asking, and started again.
 
+# The Linux program (AppImage) runs this from its "Add to Steam" button, without Proton: DBF_PROGRAM is the AppImage, DBF_DATA the folder of
+# its saves, DBF_CLOSE_STEAM=1 says that the player was asked already.
+
 # started from the file manager: show the output in a terminal window
-if [ ! -t 1 ] && [ -z "$DBF_IN_TERM" ] && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+if [ ! -t 1 ] && [ -z "$DBF_IN_TERM" ] && [ -z "$DBF_CLOSE_STEAM" ] && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
     for terminal in konsole gnome-terminal ptyxis xfce4-terminal kitty alacritty x-terminal-emulator xterm; do
         command -v "$terminal" >/dev/null || continue
         case $terminal in
@@ -32,12 +35,18 @@ here = os.path.dirname(os.path.abspath(sys.argv[1]))
 remove = len(sys.argv) > 2 and sys.argv[2].lower() == 'remove'
 PROTON = 'proton_experimental'
 
+def paint(color, msg):
+    return '\033[%dm%s\033[0m' % (color, msg) if sys.stdout.isatty() else msg
+
 def fail(msg):
-    print('\033[31m' + msg + '\033[0m')
+    print(paint(31, msg))
     sys.exit(1)
 
 root = os.path.dirname(here)   # (this script is in tools/)
-game_exe = os.path.join(root, 'DragonBallFusions.exe')
+native = os.environ.get('DBF_PROGRAM')
+game_exe = native or os.path.join(root, 'DragonBallFusions.exe')
+start_folder = os.path.dirname(native) if native else root
+data_option = '--data "%s"' % os.environ.get('DBF_DATA', '') if native else None    # the mod loader looks for it (steam.rs)
 art_dir = os.path.join(root, 'tools', 'steam_art')
 if not os.path.isfile(game_exe):
     fail('Not found: %s\nKeep this script in the tools folder of the game.' % game_exe)
@@ -48,7 +57,10 @@ def on_steam_deck():
     except OSError:
         return False
 
-LAUNCHERS = [dict(name='Dragon Ball Fusions (Deck)' if on_steam_deck() else 'Dragon Ball Fusions', exe=game_exe, start=root, options='%command%', marker=None)]
+# Only what comes behind the program, without %command%: from "%command% --data ..." Steam makes "--data ... <program>" when it is a Linux program,
+# which ends at once (Steam Deck, 2026-12-30). With Proton %command% is right.
+LAUNCHERS = [dict(name='Dragon Ball Fusions (Deck)' if on_steam_deck() else 'Dragon Ball Fusions', exe=game_exe, start=start_folder,
+                  options=data_option if native else '%command%', marker=data_option)]
 # grid file suffix -> image in tools/steam_art (the same files Add_To_Steam.bat uses on Windows)
 ART = [('p', 'capsule_600x900.png'), ('', 'header_920x430.png'), ('_hero', 'hero.png'), ('_logo', 'logo.png')]
 ICON = os.path.join(art_dir, 'icon.png')
@@ -72,6 +84,8 @@ if not steam or not os.path.isdir(os.path.join(steam, 'userdata')):
 if '/com.valvesoftware.Steam/' in steam: STEAM = ['flatpak', 'run', 'com.valvesoftware.Steam']
 elif '/snap/steam/' in steam: STEAM = ['snap', 'run', 'steam']
 else: STEAM = ['steam']
+if native and STEAM != ['steam']:
+    LAUNCHERS[0]['options'] = '--appimage-extract-and-run ' + data_option    # nothing can be mounted in there
 
 users = [d for d in sorted(os.listdir(os.path.join(steam, 'userdata')))
          if d.isdigit() and d != '0' and os.path.isdir(os.path.join(steam, 'userdata', d))]
@@ -155,7 +169,10 @@ def exe_of(m):
 def which_launcher(m):
     # an entry that runs this copy's DragonBallFusions.exe
     for l in LAUNCHERS:
-        if exe_of(m) == os.path.realpath(l['exe']): return l
+        exe = exe_of(m)
+        if exe == os.path.realpath(l['exe']): return l
+        # an older AppImage that is gone: this one takes its place
+        if native and re.fullmatch(r'DragonBallFusions.*\.AppImage', os.path.basename(exe)) and not os.path.exists(exe): return l
     return None
 
 def clear_art(grid, uid):
@@ -187,7 +204,7 @@ if not remove and not os.path.isdir(art_dir):
     if os.path.isfile(own_icon): shutil.copyfile(own_icon, ICON)
 art = {s: os.path.join(art_dir, f) for s, f in ART if os.path.isfile(os.path.join(art_dir, f))}
 if not remove and not art:
-    print('\033[33mNo images in %s - the shortcuts get no library art.\033[0m' % art_dir)
+    print(paint(33, 'No art downloaded, there is none in %s. The shortcut works without it.' % art_dir))
 
 # --- Proton for the shortcuts (config/config.vdf, text VDF) ------------------
 
@@ -228,9 +245,12 @@ restart = False
 if not os.environ.get('DBF_STEAM') and steam_running():
     print('Steam has to be closed while its shortcuts are changed. It is started again afterwards.')
     try:
-        with open('/dev/tty') as tty:
-            print('Close Steam now? [Y/N] ', end='', flush=True)
-            answer = tty.readline()
+        if os.environ.get('DBF_CLOSE_STEAM') == '1':
+            answer = 'y'
+        else:
+            with open('/dev/tty') as tty:
+                print('Close Steam now? [Y/N] ', end='', flush=True)
+                answer = tty.readline()
     except OSError:
         answer = ''
     if not answer.strip().lower().startswith('y'):
@@ -280,22 +300,26 @@ for u in users:
 
             exe = '"' + l['exe'] + '"'
             start_dir = '"' + l['start'] + '"'
+            # another copy of the game that is still there keeps its shortcut (an older version, the Windows program): two of one name can't be told apart
+            wanted = l['name']
+            if any(e[0] == 0 and e[2] is not entry and get(e[2], 'appname') == wanted for e in lst):
+                wanted += ' - Linux' if native else ' - 2'
             if entry is not None:
                 what = 'updated'
                 new_here = False
-                if get(entry, 'appname') != l['name']:
+                if get(entry, 'appname') != wanted:
                     what = 'renamed %s to' % get(entry, 'appname')
-                    set_field(entry, 1, 'appname', l['name'])   # its appid stays, so art and Proton stay
+                    set_field(entry, 1, 'appname', wanted)   # its appid stays, so art and Proton stay
                 set_field(entry, 1, 'exe', exe)
                 set_field(entry, 1, 'StartDir', start_dir)
                 opts = get(entry, 'LaunchOptions')
-                if l['marker'] and l['marker'] not in opts:
+                if l['marker'] and (l['marker'] not in opts or '%command% ' + l['marker'] in opts):   # the second is ours of before
                     set_field(entry, 1, 'LaunchOptions', l['options'])
                 elif not l['marker'] and '%command%' not in opts:
                     set_field(entry, 1, 'LaunchOptions', (opts + ' %command%').strip())
             else:
                 what = 'added'
-                entry = [[2, 'appid', shortcut_id(exe, l['name'])], [1, 'appname', l['name']], [1, 'exe', exe],
+                entry = [[2, 'appid', shortcut_id(exe, wanted)], [1, 'appname', wanted], [1, 'exe', exe],
                          [1, 'StartDir', start_dir], [1, 'icon', ''], [1, 'ShortcutPath', ''],
                          [1, 'LaunchOptions', l['options']], [2, 'IsHidden', 0], [2, 'AllowDesktopConfig', 1],
                          [2, 'AllowOverlay', 1], [2, 'OpenVR', 0], [2, 'Devkit', 0], [1, 'DevkitGameID', ''],
@@ -322,12 +346,12 @@ for u in users:
         os.replace(path + '.tmp', path)
         print('%s: %s' % (who, ', '.join(done) or 'nothing to remove'))
     except Exception as ex:
-        print('\033[31m%s: FAILED, left unchanged - %s\033[0m' % (who, ex))
+        print(paint(31, '%s: FAILED, left unchanged - %s' % (who, ex)))
         failed = True
 
 # Proton Experimental for every shortcut that was added or updated
 cfg = os.path.join(steam, 'config', 'config.vdf')
-ids = removed_ids if remove else compat_ids
+ids = set() if native else removed_ids if remove else compat_ids
 if ids and os.path.isfile(cfg):
     try:
         text = open(cfg, encoding='utf-8', errors='surrogateescape').read()
@@ -338,7 +362,7 @@ if ids and os.path.isfile(cfg):
             os.replace(cfg + '.tmp', cfg)
         if not remove: print('Proton: set to Proton Experimental where none was chosen.')
     except Exception as ex:
-        print('\033[31mProton setting FAILED, left unchanged - %s\033[0m' % ex)
+        print(paint(31, 'Proton setting FAILED, left unchanged - %s' % ex))
         print('Pick Proton yourself: shortcut > Properties > Compatibility.')
         failed = True
 
@@ -352,13 +376,13 @@ if failed: sys.exit(1)
 if not remove:
     # else the save would be in the Proton prefix of this shortcut, which goes when the shortcut does. Who played already has
     # saves there, which the folder would hide
-    if new_here and not os.path.isdir(os.path.join(root, 'documents')):
+    if not native and new_here and not os.path.isdir(os.path.join(root, 'documents')):
         os.mkdir(os.path.join(root, 'documents'))
         print('Made the folder documents beside the game: saves, mods and settings are kept there.')
     print('Done. Library art: %d of %d images found.' % (len(art), len(ART)))
     if STEAM[0] != 'steam':
         print('This Steam may only read some folders. If the game does not start, allow it to use this one:')
-        print('  flatpak override --user --filesystem="%s" com.valvesoftware.Steam' % root if STEAM[0] == 'flatpak' else
+        print('  flatpak override --user --filesystem="%s" com.valvesoftware.Steam' % start_folder if STEAM[0] == 'flatpak' else
               '  move the game into your home folder, not into a hidden one')
 PY
 rc=$?

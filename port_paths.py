@@ -26,12 +26,13 @@ WORKSPACE = setting('FUSIONS_ROOT', PORT.parent)            # holds Roms/ and th
 DECOMP = setting('FUSIONS_DECOMP', WORKSPACE / 'DBFusions-Decomp')      # checkout of DBFusions-Decomp
 ROMS = WORKSPACE / 'Roms'                                   # your own dump: see README.md
 ANALYSIS = WORKSPACE / 'Analysis'                           # lists made from the game, never published
-RELEASE = WORKSPACE / '_Releases/DragonBallFusions'         # made by scripts/update_release.sh
+RELEASE = WORKSPACE / '_Releases/DragonBallFusions'         # our own build, made by scripts/update_release.sh
+PUBLIC_RELEASE = WORKSPACE / '_Releases/public/DragonBallFusions'   # what players get, the same with --public
 WORK = setting('RECOMP_WORK', WORKSPACE / 'Build/port')          # builds and run data; a local disk, several GB
 ASSETS = setting('FUSIONS_ASSETS', WORKSPACE / 'Build/assets')     # changed game files and test packages; a local disk
 
-GAME = ROMS / 'Dragon Ball Fusions (USA) (Decrypted).3ds'
-GAME_UPDATE = ROMS / 'UPDATE/Dragon Ball Fusions + Update v2.2.0 + Online Multiplayer (USA) Decrypted.cia'
+GAME = setting('GAME', ROMS / 'Dragon Ball Fusions (USA) (Decrypted).3ds')
+GAME_UPDATE = setting('GAME_UPDATE', ROMS / 'UPDATE/Dragon Ball Fusions + Update v2.2.0 + Online Multiplayer (USA) Decrypted.cia')
 GAME_CODE = ROMS / 'extracted/2.2.0/exefs/code.bin'
 OLD_SAVE = WORKSPACE / 'Tools/azahar/save_backups/2026-12-18_020914/data/00000001'     # 277 characters; tests only
 

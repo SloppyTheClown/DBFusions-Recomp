@@ -50,12 +50,24 @@ check(dumps == {"USA": (1 << 30, "F8262239"), "Europe": (1 << 30, "E45B5FBC"), "
 groups = {setting["group"] for setting in file["settings"]}
 check({one["id"] for one in file["groups"]} <= groups, "a group has no settings")
 
+BUTTON_PICTURES = (PORT / "runtime/button_pictures.rs").read_text("utf-8")     # an enum of the settings is there
 struct = settings.split("pub struct Settings {")[1].split("\n}")[0]
 kinds = dict(re.findall(r"pub (\w+): ([\w:<>, ]+),", struct))
 kinds |= {new: kinds[old] for new, old in re.findall(r'rename = "(\w+)"\)\]\s+pub (\w+):', struct)}
-keys = [(setting["id"], pair) for setting in file["settings"] for part in [setting.get("defaults", {}), *(c.get("set", {}) for c in setting.get("choices", []))] for pair in part.items()]
+keys = [(setting["id"], pair) for setting in file["settings"] if "bindings" not in setting for part in [setting.get("defaults", {}), *(c.get("set", {}) for c in setting.get("choices", []))] for pair in part.items()]
 keys += [(setting["id"], (setting["slider"]["key"], str(setting["slider"][end]))) for setting in file["settings"] if "slider" in setting for end in ("min", "max")]
 keys += [("config", pair) for config in file["config"] for pair in config.get("ensure", {}).items()]
+# the keys: every one of the program's, with its label and what it is on without changes (key_names in settings.rs)
+SHORT_NAMES = {"Enter": "Return", **{f"Arrow{way}": way for way in ("Up", "Down", "Left", "Right")}}
+for setting in file["settings"]:
+    if "bindings" not in setting:
+        continue
+    table = setting["id"]
+    struct_name = {"keys": "Keys", "hotkeys": "Hotkeys"}[table]
+    labels = {field: label for label, field in re.findall(r'\("([^"]+)", &mut self\.(\w+)\)', settings.split(f"impl {struct_name} {{")[1].split("\n}\n")[0])}
+    preset = re.findall(r"(\w+): KeyCode::(\w+),", settings.split(f"impl Default for {struct_name} {{")[1].split("\n}\n")[0])
+    check({one["key"]: one["label"] for one in setting["bindings"]["actions"]} == {f"{table}/{field}": label for field, label in labels.items()}, f"{table}: not the program's keys or labels")
+    check(setting["defaults"] == {f"{table}/{field}": f'"{SHORT_NAMES.get(key) or re.sub("^(Key|Digit)(.)$", chr(92) + "2", key)}"' for field, key in preset}, f"{table}: not the program's defaults")
 for where, (key, value) in keys:
     kind = kinds.get(key)
     if kind is None:
@@ -67,7 +79,7 @@ for where, (key, value) in keys:
     elif kind == "u32":
         check(value.isdigit(), f"{where}: {value} for {key}")
     else:
-        names = re.findall(r"^    (\w+),$", settings.split(f"pub enum {kind} {{")[1].split("\n}")[0], re.M)
+        names = re.findall(r"^    (\w+),$", (settings + BUTTON_PICTURES).split(f"pub enum {kind} {{")[1].split("\n}")[0], re.M)
         names = [re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() for name in names]
         check(value.strip('"') in names and value[0] == value[-1] == '"', f"{where}: {kind} has no {value}, only {names}")
 check("'recomplauncher.json'" in (PORT / "scripts/release/make_public_zip.py").read_text("utf-8"), "the zip of a release doesn't have the file")

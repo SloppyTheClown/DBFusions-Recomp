@@ -1,0 +1,655 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 01:30:00 -0500
+Subject: [PATCH] Two search boxes on a page with two lists
+
+---
+ crates/zakuro/src/lib.rs   |  76 +++----
+ crates/zakuro/src/menus.rs | 401 ++++++++++++++++++++++---------------
+ 2 files changed, 276 insertions(+), 201 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index e0fabae..068977d 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -115,16 +115,14 @@ pub trait GameOverlay {
+         1.0
+     }
+ 
+-    /// called after frame: the search box to show while the game has something open to search in
+-    fn search(&mut self) -> Option<SearchBox> {
+-        None
++    /// called after frame: the search boxes to show while the game has something open to search in. The first is for the list on the lower
++    /// screen of a page with two lists, the second for the only list or the one on the upper screen
++    fn searches(&mut self) -> [Option<SearchBox>; SEARCHES] {
++        [None, None]
+     }
+ 
+-    /// the text in the box changed, or the game's memory did by loading a state
+-    fn set_search(&mut self, _text: &str) {}
+-
+-    /// the player chose the other one of SearchBox::kind
+-    fn change_search_kind(&mut self) {}
++    /// the text in this one of the boxes changed, or the game's memory did by loading a state
++    fn set_search(&mut self, _index: usize, _text: &str) {}
+ 
+     /// called after frame: the colour panel to show while the game has a colour choice open
+     fn colours(&mut self) -> Option<ColourPanel> {
+@@ -151,6 +149,9 @@ pub enum ShownMap {
+     Warp,
+ }
+ 
++/// how many search boxes there can be at once
++pub const SEARCHES: usize = 2;
++
+ /// a search box over the game, at the top of its bottom screen
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct SearchBox {
+@@ -158,8 +159,6 @@ pub struct SearchBox {
+     pub id: u32,
+     /// what it says while it's empty
+     pub hint: &'static str,
+-    /// the page has two lists: which one the box is for, on a button that changes to the other
+-    pub kind: Option<&'static str>,
+     /// how many were found, and of how many
+     pub found: u32,
+     pub total: u32,
+@@ -1188,7 +1187,7 @@ impl App {
+         // the old game and what it holds on the GPU go first, its sound too, and the overlay's line about it
+         self.game = None;
+         self.overlay_corner = None;
+-        self.menus.search = None;
++        self.menus.no_search();
+         self.menus.colours.show(None);
+         if let Some(audio) = &self.audio {
+             audio.clear();
+@@ -1336,7 +1335,7 @@ impl App {
+     fn back_to_library(&mut self) {
+         self.game = None;
+         self.overlay_corner = None;
+-        self.menus.search = None;
++        self.menus.no_search();
+         self.menus.colours.show(None);
+         if let Some(room) = &self.room {
+             room.playing("");
+@@ -1436,12 +1435,12 @@ impl App {
+                     self.menus.skip_answer = Some(false);
+                     return;
+                 }
+-                KeyCode::Escape if self.menus.search_focused && !self.menus.over_game() => {
++                KeyCode::Escape if self.menus.search_focused() && !self.menus.over_game() => {
+                     self.menus.leave_search();
+                     return;
+                 }
+-                KeyCode::KeyF if self.menus.search.is_some() && !self.menus.over_game() && self.gui.as_ref().is_some_and(Gui::control_held) => {
+-                    self.menus.search_focus = true;
++                KeyCode::KeyF if self.menus.has_search() && !self.menus.over_game() && self.gui.as_ref().is_some_and(Gui::control_held) => {
++                    self.menus.next_search(false);
+                     self.keyboard.release();
+                     return;
+                 }
+@@ -1495,9 +1494,9 @@ impl App {
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+                 self.menus.toggle_menu();
+                 self.keyboard.release();
+-            } else if button == gilrs::Button::LeftThumb && self.menus.search.is_some() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
++            } else if button == gilrs::Button::LeftThumb && self.menus.has_search() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
+                 // the left stick's click, while no console button is on it, for a system's own on-screen keyboard
+-                self.menus.toggle_search();
++                self.menus.next_search(true);
+             } else if button == gilrs::Button::RightThumb && self.map_place().is_some() && self.settings.pad.map().iter().all(|&(_, bound)| bound != button) {
+                 // the right stick's click, while no console button is on it: the radar large and back
+                 self.toggle_map();
+@@ -2294,12 +2293,12 @@ impl App {
+             self.map_is_large &= self.shows_map.is_some() && !self.map_closes.is_some_and(back_button::is_over);
+             self.map_seen = overlay.map_seen();
+             self.shows_message = overlay.shows_message() && game.replay.is_none();
+-            self.menus.show_search(overlay.search().filter(|_| game.replay.is_none()), Instant::now());
+-            if let Some(text) = self.menus.take_search(Instant::now()) {
+-                overlay.set_search(&text);
+-            }
+-            if std::mem::take(&mut self.menus.search_other_kind) {
+-                overlay.change_search_kind();
++            let now = Instant::now();
++            for (index, (field, search)) in self.menus.searches.iter_mut().zip(overlay.searches()).enumerate() {
++                field.show(search.filter(|_| game.replay.is_none()), now);
++                if let Some(text) = field.take(now) {
++                    overlay.set_search(index, &text);
++                }
+             }
+             self.menus.colours.show(overlay.colours().filter(|_| game.replay.is_none()));
+             for choice in self.menus.colours.take_choices() {
+@@ -2588,7 +2587,7 @@ impl App {
+                 // the overlay's line was about the memory b4, the next frame gives the one about the state
+                 self.overlay_corner = None;
+                 // and its list was searched for whatever was typed back then
+-                self.menus.search_changed = Some(Instant::now());
++                self.menus.searches.iter_mut().for_each(|field| field.changed = Some(Instant::now()));
+                 if let Some(audio) = &self.audio {
+                     audio.clear();
+                 }
+@@ -2654,17 +2653,20 @@ impl App {
+         let bar_comes = if self.settings.show_top_bar && self.settings.auto_hide_top_bar { TOP_BAR as f32 } else { 0.0 };
+         let search_at = (search_at.0 / points, (search_at.1 / points).max(bar_comes), search_at.2 / points);
+         // with the top screen alone the game's page has a place for it
+-        let search_place = self.menus.drawn_search().and_then(|search| search.place).zip(top.filter(|_| bottom.is_none())).map(|(place, top)| {
+-            let line = top.height / 240.0 / points;
+-            SearchPlace { x: top.x / points + place.x * line, y: top.y / points + place.y * line, width: place.width * line, above: place.above, waits: place.waits }
+-        });
+-        // a page with two lists has its heading where the box is otherwise: there it goes between the list and the bar under it, which
+-        // begins at line 189 of the bottom screen, as wide as the list
+-        let two_lists = bottom.filter(|_| self.menus.drawn_search().is_some_and(|search| search.kind.is_some())).map(|screen| {
++        let two_lists = self.menus.searches[0].drawn().is_some();
++        let search_places: [Option<SearchPlace>; SEARCHES] = std::array::from_fn(|index| {
++            let (screen, place) = match (top, bottom) {
++                (Some(top), None) => (top, self.menus.searches[index].drawn()?.place?),
++                // A page with two lists has its heading where the box is otherwise. The lower screen's goes between the list and the bar under
++                // it, which begins at line 189, as wide as the list; the upper screen's under the bar that its cards end with, at line 211,
++                // right above the other: the lower screen begins 40 columns further in
++                (_, Some(bottom)) if two_lists && index == 0 => (bottom, SearchPlace { x: 44.0, y: 188.0, width: 212.0, above: true, waits: false }),
++                (Some(top), Some(_)) if two_lists => (top, SearchPlace { x: 84.0, y: 238.0, width: 212.0, above: true, waits: false }),
++                _ => return None,
++            };
+             let line = screen.height / 240.0 / points;
+-            SearchPlace { x: screen.x / points + 44.0 * line, y: screen.y / points + 188.0 * line, width: 212.0 * line, above: true, waits: false }
++            Some(SearchPlace { x: screen.x / points + place.x * line, y: screen.y / points + place.y * line, width: place.width * line, ..place })
+         });
+-        let search_place = search_place.or(two_lists);
+         // twice its size with the picture at 6 points a line, a whole 1440 line screen, and never smaller than on the bottom screen
+         let search_scale = top.filter(|_| bottom.is_none()).map_or(1.0, |top| (top.height / 240.0 / points / 3.0).clamp(1.0, 2.0));
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+@@ -2716,7 +2718,13 @@ impl App {
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
+-                    menus.search_box(ui.ctx(), search_at, search_place, search_scale);
++                    for (index, field) in menus.searches.iter_mut().enumerate() {
++                        // the box for the upper screen's list goes with that screen
++                        if index == 1 && two_lists && search_places[1].is_none() {
++                            continue;
++                        }
++                        field.ui(ui.ctx(), index, search_at, search_places[index], search_scale);
++                    }
+                     menus.colours.ui(ui.ctx(), colours_at, colour_button_at);
+                 }
+                 None => {
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 05fef8b..ad94a5c 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -116,6 +116,148 @@ const SEARCH_KEPT: std::time::Duration = std::time::Duration::from_millis(1500);
+ /// how long the search box takes to come and to go, in seconds: gone before the game's own pages begin to fade
+ const SEARCH_FADE: f32 = 0.12;
+ 
++/// one search box
++#[derive(Default)]
++pub struct SearchField {
++    /// what a GameOverlay shows over the game, what's typed in it, and since when that has been waiting to be searched for
++    pub shown: Option<crate::SearchBox>,
++    pub text: String,
++    pub changed: Option<std::time::Instant>,
++    /// a key asked to type in it, and is it being typed in
++    pub focus: bool,
++    pub focused: bool,
++    leave: bool,
++    /// the SearchBox id the text was typed for
++    id: u32,
++    /// since when the game has had nothing to search, while the box is typed in
++    gone: Option<std::time::Instant>,
++    /// the box as it was last, while it fades out
++    fading: Option<crate::SearchBox>,
++}
++
++impl SearchField {
++    /// takes in what the game has to search now
++    pub fn show(&mut self, search: Option<crate::SearchBox>, now: std::time::Instant) {
++        if search.is_none() && self.focused && self.shown.is_some() {
++            let gone = *self.gone.get_or_insert(now);
++            if now.saturating_duration_since(gone) < SEARCH_KEPT {
++                return;
++            }
++        }
++        self.gone = None;
++        match &search {
++            Some(new) if new.id != self.id => {
++                self.id = new.id;
++                self.text.clear();
++                self.changed = None;
++            }
++            Some(_) => {}
++            None => {
++                self.focus = false;
++                self.focused = false;
++            }
++        }
++        if search.is_some() {
++            self.fading = None;
++        } else if let Some(last) = self.shown.take() {
++            self.fading = Some(last);
++        }
++        self.shown = search;
++    }
++
++    /// the search box to draw: the game's, or the one that fades out
++    pub fn drawn(&self) -> Option<&crate::SearchBox> {
++        self.shown.as_ref().or(self.fading.as_ref())
++    }
++
++    /// the text to search for, once nothing more was typed for a moment, the game takes a while to build its list
++    pub fn take(&mut self, now: std::time::Instant) -> Option<String> {
++        if now.saturating_duration_since(self.changed?) < SEARCH_DELAY {
++            return None;
++        }
++        self.changed = None;
++        Some(self.text.clone())
++    }
++
++    /// empties the search box and gives the keys back to the game
++    pub fn leave_empty(&mut self) {
++        self.leave = true;
++        self.focused = false;
++        if !self.text.is_empty() {
++            self.text.clear();
++            self.changed = Some(std::time::Instant::now());
++        }
++    }
++
++    /// the search box at the top left of the bottom screen, at is that corner and the screen's width; or in the place it has on the top one, in points.
++    /// There it begins at the place's left end and is `scale` times its usual size (user, 2026-12-24)
++    pub fn ui(&mut self, ctx: &egui::Context, index: usize, at: (f32, f32, f32), place: Option<crate::SearchPlace>, scale: f32) {
++        let seen = ctx.animate_bool_with_time(egui::Id::new(("search box seen", index)), self.shown.is_some(), SEARCH_FADE);
++        if seen == 0.0 {
++            self.fading = None;
++        }
++        let Some(search) = self.drawn().cloned() else { return };
++        let leaves = self.shown.is_none();
++        let (x, y, width) = at;
++        // gray and without the keys while the game asks something
++        let waits = leaves || place.is_some_and(|place| place.waits);
++        if waits {
++            self.focus = false;
++            self.leave |= self.focused;
++        }
++        let id = egui::Id::new(("search text", index));
++        if std::mem::take(&mut self.leave) {
++            ctx.memory_mut(|memory| memory.surrender_focus(id));
++        }
++        // the game's own button there, Sort, starts at 73% of the screen's width
++        let width = place.map_or(width * 0.7, |place| place.width).clamp(150.0, 420.0 * scale);
++        let area = egui::Area::new(egui::Id::new(("search box", index)));
++        let area = match place {
++            Some(place) => {
++                let pivot = if place.above { egui::Align2::LEFT_BOTTOM } else { egui::Align2::LEFT_TOP };
++                area.pivot(pivot).fixed_pos(egui::pos2(place.x, place.y))
++            }
++            None => area.fixed_pos(egui::pos2(x + 4.0, y + 3.0)),
++        };
++        // a narrow box has no room for the keys, which the hint names last, in brackets
++        let hint = if width < 300.0 * scale { search.hint.split(" (").next().unwrap_or_default() } else { search.hint };
++        let mut clear = false;
++        area.show(ctx, |ui| {
++            for font in ui.style_mut().text_styles.values_mut() {
++                font.size *= scale;
++            }
++            ui.set_opacity(seen);
++            if waits {
++                ui.disable();
++            }
++            let frame = crate::game_popup::frame(scale).inner_margin(4.0 * scale).show(ui, |ui| {
++                ui.allocate_ui_with_layout(Vec2::new(width - 16.0 * scale, 22.0 * scale), Layout::right_to_left(Align::Center), |ui| {
++                    if !self.text.is_empty() {
++                        clear = ui.small_button("\u{2716}").clicked();
++                        ui.label(format!("{} of {}", search.found, search.total));
++                    }
++                    let field = egui::TextEdit::singleline(&mut self.text).id(id).hint_text(hint).char_limit(60);
++                    let field = ui.add(field.desired_width(f32::INFINITY));
++                    if std::mem::take(&mut self.focus) {
++                        field.request_focus();
++                    }
++                    if field.changed() {
++                        self.changed = Some(std::time::Instant::now());
++                    }
++                    // not field.has_focus(): that is false too while another window has the keyboard
++                    self.focused = ui.memory(|memory| memory.has_focus(id));
++                });
++            });
++            if self.focused {
++                crate::game_popup::chosen_edge(ui.painter(), frame.response.rect, scale);
++            }
++        });
++        if clear {
++            self.leave_empty();
++        }
++    }
++}
++
+ #[derive(Default)]
+ pub struct Menus {
+     /// the menu over a running game
+@@ -152,22 +294,8 @@ pub struct Menus {
+     pub skip_answer: Option<bool>,
+     /// it isn't about a cutscene but a script's question (cheats/lua/fusion.lua), its first line is the question
+     pub script_asks: bool,
+-    /// the search box a GameOverlay shows over the game, what's typed in it, and since when that has been waiting to be searched for
+-    pub search: Option<crate::SearchBox>,
+-    pub search_text: String,
+-    pub search_changed: Option<std::time::Instant>,
+-    /// the button for the page's other list was pressed
+-    pub search_other_kind: bool,
+-    /// a key asked to type in it, and is it being typed in
+-    pub search_focus: bool,
+-    pub search_focused: bool,
+-    search_leave: bool,
+-    /// the SearchBox id the text was typed for
+-    search_id: u32,
+-    /// since when the game has had nothing to search, while the box is typed in
+-    search_gone: Option<std::time::Instant>,
+-    /// the box as it was last, while it fades out
+-    search_fading: Option<crate::SearchBox>,
++    /// the search boxes a GameOverlay shows over the game: one, or two on a page with two lists
++    pub searches: [SearchField; crate::SEARCHES],
+     /// the colour panel a GameOverlay shows while the game has a colour choice open
+     pub colours: crate::colour_panel::ColourPicker,
+     /// the slot states get saved to and loaded from, 1 to 9
+@@ -317,137 +445,44 @@ impl Menus {
+         self.skip_answer = crate::game_popup::question(ctx, place, &self.skip_text, yes).or(self.skip_answer);
+     }
+ 
+-    /// takes in what the game has to search now
+-    pub fn show_search(&mut self, search: Option<crate::SearchBox>, now: std::time::Instant) {
+-        if search.is_none() && self.search_focused && self.search.is_some() {
+-            let gone = *self.search_gone.get_or_insert(now);
+-            if now.saturating_duration_since(gone) < SEARCH_KEPT {
+-                return;
+-            }
+-        }
+-        self.search_gone = None;
+-        match &search {
+-            Some(new) if new.id != self.search_id => {
+-                self.search_id = new.id;
+-                self.search_text.clear();
+-                self.search_changed = None;
+-            }
+-            Some(_) => {}
+-            None => {
+-                self.search_focus = false;
+-                self.search_focused = false;
+-            }
+-        }
+-        if search.is_some() {
+-            self.search_fading = None;
+-        } else if let Some(last) = self.search.take() {
+-            self.search_fading = Some(last);
+-        }
+-        self.search = search;
++    /// is there a search box
++    pub fn has_search(&self) -> bool {
++        self.searches.iter().any(|field| field.shown.is_some())
+     }
+ 
+-    /// the search box to draw: the game's, or the one that fades out
+-    pub fn drawn_search(&self) -> Option<&crate::SearchBox> {
+-        self.search.as_ref().or(self.search_fading.as_ref())
++    pub fn no_search(&mut self) {
++        self.searches.iter_mut().for_each(|field| field.shown = None);
+     }
+ 
+-    /// the text to search for, once nothing more was typed for a moment, the game takes a while to build its list
+-    pub fn take_search(&mut self, now: std::time::Instant) -> Option<String> {
+-        if now.saturating_duration_since(self.search_changed?) < SEARCH_DELAY {
+-            return None;
+-        }
+-        self.search_changed = None;
+-        Some(self.search_text.clone())
++    /// the box that is typed in
++    fn focused_search(&self) -> Option<usize> {
++        self.searches.iter().position(|field| field.focused)
+     }
+ 
+-    /// into the search box, or out of it with the search kept
+-    pub fn toggle_search(&mut self) {
+-        if self.search_focused {
+-            self.search_leave = true;
+-            self.search_focused = false;
+-        } else {
+-            self.search_focus = true;
+-        }
++    pub fn search_focused(&self) -> bool {
++        self.focused_search().is_some()
+     }
+ 
+-    /// empties the search box and gives the keys back to the game
+-    pub fn leave_search(&mut self) {
+-        self.search_leave = true;
+-        self.search_focused = false;
+-        if !self.search_text.is_empty() {
+-            self.search_text.clear();
+-            self.search_changed = Some(std::time::Instant::now());
++    /// into the first search box, from there into the next one. Behind the last one it begins again, or with `leaves` goes out of it with
++    /// the search kept, for a controller, which has no other way out
++    pub fn next_search(&mut self, leaves: bool) {
++        let focused = self.focused_search();
++        let shown = |field: &SearchField| field.shown.is_some();
++        let next = self.searches.iter().enumerate().position(|(at, field)| shown(field) && focused.is_none_or(|focused| at > focused));
++        let next = next.or_else(|| if leaves { None } else { self.searches.iter().position(shown) });
++        if let Some(focused) = focused.filter(|&focused| next != Some(focused)) {
++            self.searches[focused].leave = true;
++            self.searches[focused].focused = false;
++        }
++        if let Some(next) = next {
++            self.searches[next].focus = true;
+         }
+     }
+ 
+-    /// the search box at the top left of the bottom screen, at is that corner and the screen's width; or in the place it has on the top one, in points.
+-    /// There it begins at the place's left end and is `scale` times its usual size (user, 2026-12-24)
+-    pub fn search_box(&mut self, ctx: &egui::Context, at: (f32, f32, f32), place: Option<crate::SearchPlace>, scale: f32) {
+-        let seen = ctx.animate_bool_with_time(egui::Id::new("search box seen"), self.search.is_some(), SEARCH_FADE);
+-        if seen == 0.0 {
+-            self.search_fading = None;
+-        }
+-        let Some(search) = self.drawn_search().cloned() else { return };
+-        let leaves = self.search.is_none();
+-        let (x, y, width) = at;
+-        // gray and without the keys while the game asks something
+-        let waits = leaves || place.is_some_and(|place| place.waits);
+-        if waits {
+-            self.search_focus = false;
+-            self.search_leave |= self.search_focused;
+-        }
+-        let id = egui::Id::new("search text");
+-        if std::mem::take(&mut self.search_leave) {
+-            ctx.memory_mut(|memory| memory.surrender_focus(id));
+-        }
+-        // the game's own button there, Sort, starts at 73% of the screen's width
+-        let width = place.map_or(width * 0.7, |place| place.width).clamp(150.0, 420.0 * scale);
+-        let area = egui::Area::new(egui::Id::new("search box"));
+-        let area = match place {
+-            Some(place) => {
+-                let pivot = if place.above { egui::Align2::LEFT_BOTTOM } else { egui::Align2::LEFT_TOP };
+-                area.pivot(pivot).fixed_pos(egui::pos2(place.x, place.y))
+-            }
+-            None => area.fixed_pos(egui::pos2(x + 4.0, y + 3.0)),
+-        };
+-        // a narrow box has no room for the keys, which the hint names last, in brackets
+-        let hint = if width < 300.0 * scale { search.hint.split(" (").next().unwrap_or_default() } else { search.hint };
+-        let mut clear = false;
+-        area.show(ctx, |ui| {
+-            for font in ui.style_mut().text_styles.values_mut() {
+-                font.size *= scale;
+-            }
+-            ui.set_opacity(seen);
+-            if waits {
+-                ui.disable();
+-            }
+-            let frame = crate::game_popup::frame(scale).inner_margin(4.0 * scale).show(ui, |ui| {
+-                ui.allocate_ui_with_layout(Vec2::new(width - 16.0 * scale, 22.0 * scale), Layout::right_to_left(Align::Center), |ui| {
+-                    if !self.search_text.is_empty() {
+-                        clear = ui.small_button("\u{2716}").clicked();
+-                        ui.label(format!("{} of {}", search.found, search.total));
+-                    }
+-                    if let Some(kind) = search.kind {
+-                        self.search_other_kind |= ui.small_button(format!("{kind} \u{1F501}")).on_hover_text("Search the other list of this page").clicked();
+-                    }
+-                    let field = egui::TextEdit::singleline(&mut self.search_text).id(id).hint_text(hint).char_limit(60);
+-                    let field = ui.add(field.desired_width(f32::INFINITY));
+-                    if std::mem::take(&mut self.search_focus) {
+-                        field.request_focus();
+-                    }
+-                    if field.changed() {
+-                        self.search_changed = Some(std::time::Instant::now());
+-                    }
+-                    // not field.has_focus(): that is false too while another window has the keyboard
+-                    self.search_focused = ui.memory(|memory| memory.has_focus(id));
+-                });
+-            });
+-            if self.search_focused {
+-                crate::game_popup::chosen_edge(ui.painter(), frame.response.rect, scale);
+-            }
+-        });
+-        if clear {
+-            self.leave_search();
++    /// empties the search box that is typed in and gives the keys back to the game
++    pub fn leave_search(&mut self) {
++        if let Some(focused) = self.focused_search() {
++            self.searches[focused].leave_empty();
+         }
+     }
+ 
+@@ -766,7 +801,7 @@ impl Menus {
+             // clicks go thru to the screen under it
+             let place = egui::Area::new(egui::Id::new("fps")).interactable(false);
+             // the search box may have the upper corner
+-            let place = if self.search.is_some() { place.anchor(egui::Align2::RIGHT_BOTTOM, Vec2::splat(-8.0)) } else { place.fixed_pos(egui::pos2(8.0, 8.0)) };
++            let place = if self.has_search() { place.anchor(egui::Align2::RIGHT_BOTTOM, Vec2::splat(-8.0)) } else { place.fixed_pos(egui::pos2(8.0, 8.0)) };
+             place.show(&ctx, |ui| {
+                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                     ui.add(egui::Label::new(RichText::new(format!("{fps:.0} fps")).monospace()).extend());
+@@ -1215,7 +1250,7 @@ impl Menus {
+                             settings.hotkeys = Hotkeys::default();
+                             self.rebinding = None;
+                         }
+-                        ui.label(RichText::new("Always there: Escape opens the menu, Ctrl+F the search box. On a controller Home opens the menu, the left stick's click the search box and the right stick's the map.").weak());
++                        ui.label(RichText::new("Always there: Escape opens the menu, Ctrl+F the search box. On a controller Home opens the menu, the left stick's click the search box, the next one and then the game again, and the right stick's the map.").weak());
+                         ui.label(RichText::new("Drag with the right mouse button to tilt the console, for games that use the motion sensors.").weak());
+                     }
+                     SettingsTab::Misc => {
+@@ -1794,57 +1829,89 @@ mod tests {
+     fn a_search_box_tells_what_was_typed() {
+         let ctx = egui::Context::default();
+         let mut menus = Menus::default();
+-        let list = |id| Some(crate::SearchBox { id, hint: "Search", kind: None, found: 1, total: 2, place: None });
++        let list = |id| Some(crate::SearchBox { id, hint: "Search", found: 1, total: 2, place: None });
+         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 480.0));
+         let frame = |menus: &mut Menus, events: Vec<egui::Event>| {
+             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+-            ctx.run_ui(input, |ui| menus.search_box(ui.ctx(), (80.0, 240.0, 640.0), None, 1.0)).drop_without_applying_deltas();
++            ctx.run_ui(input, |ui| menus.searches[0].ui(ui.ctx(), 0, (80.0, 240.0, 640.0), None, 1.0)).drop_without_applying_deltas();
+         };
+         let later = || std::time::Instant::now() + SEARCH_DELAY;
+         let now = std::time::Instant::now();
+-        menus.show_search(list(1), now);
+-        menus.search_focus = true;
++        menus.searches[0].show(list(1), now);
++        menus.searches[0].focus = true;
+         for _ in 0..2 {
+             frame(&mut menus, Vec::new());
+         }
+-        assert!(menus.search_focused);
++        assert!(menus.searches[0].focused);
+         frame(&mut menus, vec![egui::Event::Text("goku".to_owned())]);
+-        assert_eq!(menus.take_search(std::time::Instant::now()), None, "more may follow");
+-        assert_eq!(menus.take_search(later()).as_deref(), Some("goku"));
+-        assert_eq!(menus.take_search(later()), None, "once is enough");
++        assert_eq!(menus.searches[0].take(std::time::Instant::now()), None, "more may follow");
++        assert_eq!(menus.searches[0].take(later()).as_deref(), Some("goku"));
++        assert_eq!(menus.searches[0].take(later()), None, "once is enough");
+         menus.leave_search();
+         frame(&mut menus, vec![egui::Event::Text("x".to_owned())]);
+-        assert!(!menus.search_focused);
+-        assert_eq!(menus.take_search(later()).as_deref(), Some(""));
+-        menus.search_text = "vegeta".to_owned();
++        assert!(!menus.searches[0].focused);
++        assert_eq!(menus.searches[0].take(later()).as_deref(), Some(""));
++        menus.searches[0].text = "vegeta".to_owned();
+         for inside in [true, false, true] {
+-            menus.toggle_search();
++            menus.next_search(true);
+             for _ in 0..2 {
+                 frame(&mut menus, Vec::new());
+             }
+-            assert_eq!(menus.search_focused, inside);
+-            assert_eq!(menus.search_text, "vegeta", "the stick keeps the search");
++            assert_eq!(menus.searches[0].focused, inside);
++            assert_eq!(menus.searches[0].text, "vegeta", "the stick keeps the search");
+         }
+         // the game builds its list again: the box stays, typing goes on in it
+-        menus.show_search(None, now);
++        menus.searches[0].show(None, now);
+         frame(&mut menus, vec![egui::Event::Text("!".to_owned())]);
+-        menus.show_search(None, now + SEARCH_KEPT / 2);
++        menus.searches[0].show(None, now + SEARCH_KEPT / 2);
+         frame(&mut menus, Vec::new());
+-        assert!(menus.search_focused);
+-        menus.show_search(list(1), now + SEARCH_KEPT / 2);
++        assert!(menus.searches[0].focused);
++        menus.searches[0].show(list(1), now + SEARCH_KEPT / 2);
+         frame(&mut menus, Vec::new());
+-        assert!(menus.search_focused);
+-        assert_eq!(menus.search_text, "vege!ta", "the same list again, the cursor is where goku ended");
++        assert!(menus.searches[0].focused);
++        assert_eq!(menus.searches[0].text, "vege!ta", "the same list again, the cursor is where goku ended");
+         // the list was closed
+-        menus.show_search(None, now + SEARCH_KEPT);
+-        menus.show_search(None, now + SEARCH_KEPT * 2);
+-        assert!(!menus.search_focused && menus.search.is_none());
+-        menus.show_search(list(1), now);
+-        menus.show_search(None, now);
+-        assert!(menus.search.is_none(), "nobody types in it, it goes at once");
+-        assert!(menus.drawn_search().is_some(), "but fades out");
+-        menus.show_search(list(2), now);
+-        assert_eq!(menus.search_text, "");
++        menus.searches[0].show(None, now + SEARCH_KEPT);
++        menus.searches[0].show(None, now + SEARCH_KEPT * 2);
++        assert!(!menus.searches[0].focused && menus.searches[0].shown.is_none());
++        menus.searches[0].show(list(1), now);
++        menus.searches[0].show(None, now);
++        assert!(menus.searches[0].shown.is_none(), "nobody types in it, it goes at once");
++        assert!(menus.searches[0].drawn().is_some(), "but fades out");
++        menus.searches[0].show(list(2), now);
++        assert_eq!(menus.searches[0].text, "");
++    }
++
++    /// a page with two lists: the keys go from one box to the other, each has its own text
++    #[test]
++    fn two_search_boxes_take_turns() {
++        let ctx = egui::Context::default();
++        let mut menus = Menus::default();
++        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 480.0));
++        let now = std::time::Instant::now();
++        for field in &mut menus.searches {
++            field.show(Some(crate::SearchBox { id: 1, hint: "Search", found: 1, total: 2, place: None }), now);
++        }
++        let frame = |menus: &mut Menus, typed: &str| {
++            let events = if typed.is_empty() { Vec::new() } else { vec![egui::Event::Text(typed.to_owned())] };
++            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
++            let draw = |ui: &mut egui::Ui| {
++                for (index, field) in menus.searches.iter_mut().enumerate() {
++                    field.ui(ui.ctx(), index, (80.0, 40.0 + 200.0 * index as f32, 640.0), None, 1.0);
++                }
++            };
++            ctx.run_ui(input, draw).drop_without_applying_deltas();
++        };
++        for (leaves, typed, inside) in [(false, "a", Some(0)), (false, "b", Some(1)), (false, "c", Some(0)), (true, "d", Some(1)), (true, "e", None), (true, "f", Some(0))] {
++            menus.next_search(leaves);
++            frame(&mut menus, "");
++            frame(&mut menus, "");
++            assert_eq!(menus.focused_search(), inside);
++            frame(&mut menus, typed);
++        }
++        assert_eq!((menus.searches[0].text.as_str(), menus.searches[1].text.as_str()), ("acf", "bd"));
++        menus.leave_search();
++        assert_eq!((menus.searches[0].text.as_str(), menus.searches[1].text.as_str()), ("", "bd"));
+     }
+ 
+     /// ticking a row gives the game the general value to start from, and unticking it has the game follow the general setting again

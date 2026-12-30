@@ -99,7 +99,67 @@ def run(kind, home):
     assert code == 1 and 'Not found' in text, text
 
 
+def run_native(kind, home):
+    """The Linux program's own button: the AppImage without Proton, no question, and an older AppImage that is gone gets replaced."""
+    steam, programs, tools = home / FOLDERS[kind], home / 'bin', home / 'image/tools'
+    for folder in (tools, steam / 'config', programs, steam / 'userdata/11/config', home / '.local/share/dbf_steam_art', steam / 'dbf_steam_art'):
+        folder.mkdir(parents=True, exist_ok=True)
+    for name in ('capsule_600x900', 'header_920x430', 'hero', 'logo'):      # there already, so nothing is downloaded
+        for art in (home / '.local/share/dbf_steam_art', steam / 'dbf_steam_art'):
+            (art / f'{name}.png').write_text(name)
+    (tools / 'icon.png').write_text('icon')
+    shutil.copyfile(SCRIPT, tools / 'Add_To_Steam.sh')
+    config, shortcuts = steam / 'config/config.vdf', steam / 'userdata/11/config/shortcuts.vdf'
+    config.write_text(CONFIG)
+    shortcuts.write_bytes(OTHER)
+    running, calls = home / 'running', home / 'calls'
+    running.touch()
+    program(programs / 'pgrep', f'[ -e "{running}" ]')
+    for name in ('steam', 'flatpak'):
+        program(programs / name, f'echo "{name} $*" >> "{calls}"\ncase "$*" in *-shutdown) rm -f "{running}" ;; esac')
+    old, new = (home / f'My Games/DragonBallFusions-{version}-Linux-x86_64.AppImage' for version in ('0.4.0', '0.5.0'))
+    old.parent.mkdir()
+
+    def script(image):
+        image.write_text('program')
+        done = subprocess.run(['bash', str(tools / 'Add_To_Steam.sh')], capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                              env={'HOME': str(home), 'PATH': f'{programs}:{os.environ["PATH"]}', 'DISPLAY': ':none', 'DBF_CLOSE_STEAM': '1',
+                                   'DBF_PROGRAM': str(image), 'DBF_DATA': str(home / 'Documents/DbFusions')})
+        assert done.returncode == 0 and '\033' not in done.stdout, done.stdout + done.stderr
+        return shortcuts.read_bytes()
+
+    first = script(old)
+    options = ('' if kind == 'steam' else '--appimage-extract-and-run ') + f'--data "{home}/Documents/DbFusions"'
+    assert first.count(f'"{old}"'.encode()) == 1 and b'\x01LaunchOptions\0' + options.encode() + b'\0' in first and ENTRY in first, first
+    assert b'%command%' not in first.replace(ENTRY, b''), 'Steam puts the program behind the options then'
+    assert calls.read_text().count('-shutdown') == 1
+    assert config.read_text() == CONFIG and not (old.parent / 'documents').exists()
+    assert script(old) == first
+    # the one of the first Linux builds, which Steam could not start, is put right
+    before = ('' if kind == 'steam' else 'APPIMAGE_EXTRACT_AND_RUN=1 ') + f'%command% --data "{home}/Documents/DbFusions"'
+    shortcuts.write_bytes(first.replace(options.encode(), before.encode()))
+    assert script(old) == first
+    old.unlink()
+    second = script(new)
+    assert second == first.replace(b'0.4.0', b'0.5.0'), second
+    assert len(list((shortcuts.parent / 'grid').iterdir())) == 4
+
+    # an older copy that is still there keeps its shortcut and its name, the new one gets another (user's Deck, 0.1.0 beside 0.4.0)
+    deck = 'steamdeck' in Path('/etc/os-release').read_text()
+    name = b'Dragon Ball Fusions (Deck)' if deck else b'Dragon Ball Fusions'
+    windows = home / 'old/DragonBallFusions.exe'
+    windows.parent.mkdir()
+    windows.write_text('program')
+    older = ENTRY.replace(b'Other', name).replace(b'/usr/bin/other', str(windows).encode())
+    shortcuts.write_bytes(b'\0shortcuts\0' + older + b'\x08\x08')
+    both = script(new)
+    assert older in both and b'\x01appname\0' + name + b' - Linux\0' in both, both
+    assert script(new) == both
+
+
 for kind in FOLDERS:
     with tempfile.TemporaryDirectory() as home:
+        run_native(kind, Path(home).resolve())
+    with tempfile.TemporaryDirectory() as home:
         run(kind, Path(home).resolve())
-print('OK, Steam and its Flatpak')
+print('OK, Steam and its Flatpak, with Proton and as the Linux program')

@@ -28,12 +28,15 @@ end
 
 local function clamp(value, least, most) return math.max(least, math.min(most, value)) end
 
--- "Are you sure?"
+-- "Are you sure?": menus.c draws it as a question of the game, with these two as its answers
 local function ask(title, note, run)
-  push(list(title, {
-    { label = "No, go back", open = pop },
+  local page = list(title, {
     { label = "Yes", open = function() pop() run() message = "Done." end },
-  }, note))
+    { label = "No", open = pop },
+  }, note)
+  page.asks = true
+  push(page)
+  page.line = 2
 end
 
 ---------------------------------------------------------------------------------------------------- cheats
@@ -416,7 +419,7 @@ function pages.typed(text)
   if typing and text then typing.done(text) end
 end
 
--- title, note, count, first line shown, line, then label and value of each
+-- title, note, count, first line shown, line, whether it is a question, then label and value of each
 function pages.show(lines)
   shown = lines
   local page = stack[#stack]
@@ -434,5 +437,5 @@ function pages.show(lines)
     end
     texts[#texts + 1], texts[#texts + 2] = label, value
   end
-  return page.title, note, page.count, page.first, page.line, table.unpack(texts)
+  return page.title, note, page.count, page.first, page.line, page.asks or false, table.unpack(texts)
 end

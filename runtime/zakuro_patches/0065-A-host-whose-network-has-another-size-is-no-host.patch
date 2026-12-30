@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 16:02:16 -0500
+Subject: [PATCH] A host whose network has another size is no host
+
+---
+ crates/zakuro-core/src/services/uds.rs | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/crates/zakuro-core/src/services/uds.rs b/crates/zakuro-core/src/services/uds.rs
+index 8ea8362..a7c2c72 100644
+--- a/crates/zakuro-core/src/services/uds.rs
++++ b/crates/zakuro-core/src/services/uds.rs
+@@ -984,6 +984,11 @@ fn take(system: &mut System, from: Mac, message: Wireless) {
+             signal_status(system);
+         }
+         Wireless::Welcome { node_id, network, peers } => {
++            if network.len() != NETWORK_SIZE {
++                // no console sends another size, what reads the network counts on it
++                take(system, from, Wireless::Refused);
++                return;
++            }
+             let uds = &mut system.services.uds;
+             let Some(joining) = uds.joining.take() else { return };
+             if uds.host != Some(from) {
+@@ -1291,4 +1296,25 @@ mod tests {
+         words.extend([0x400, 0, 0]);
+         assert_eq!(request(&mut system, &buffer, &words), zakuro_common::result::errors::UDS_WIRELESS_OFF.0);
+     }
++
++    /// GetApplicationData read past the end of a network that another player's changed program had cut off, which ended the program
++    #[test]
++    fn a_host_with_a_network_of_another_size_is_no_host() {
++        let (link, other) = Link::pair();
++        let (mut client, buffer) = console(link);
++        initialize(&mut client, &buffer, 'C');
++        let mut network = vec![0u8; NETWORK_SIZE];
++        network[0..6].copy_from_slice(&other.mac());
++        client.memory.write_bytes(0x0800_0000, &network);
++        let connect = [0x001E_0084, 1, 0, Descriptor::static_buffer(0x108, 1), 0x0800_0000, Descriptor::static_buffer(0, 0), 0x0800_0200];
++        for (size, status) in [(0, NOT_CONNECTED), (0x40, NOT_CONNECTED), (0x107, NOT_CONNECTED), (0x5000, NOT_CONNECTED), (NETWORK_SIZE, CLIENT)] {
++            request(&mut client, &buffer, &connect);
++            assert_eq!(client.services.uds.status.status, CONNECTING);
++            let welcome = Wireless::Welcome { node_id: 2, network: vec![0xFF; size], peers: Vec::new() };
++            other.send(client.room.as_ref().unwrap().mac(), postcard::to_allocvec(&welcome).unwrap());
++            settle(&mut [&mut client]);
++            request(&mut client, &buffer, &[0x0011_0040, 0x100]);
++            assert_eq!(client.services.uds.status.status, status, "{size:#X} bytes");
++        }
++    }
+ }

@@ -24,6 +24,7 @@
 #define NAME_SIZE 64
 #define MAX_CHUNK 0x40000           // 256 KB, the PC cuts no larger (loader/console_sync.rs)
 #define MAX_CHUNKS 8192
+#define BLOCK 0x40000               // what the SD card is read and written in, see store.c
 
 typedef struct {
 	u32 state[8], used;
@@ -79,6 +80,11 @@ const char *open_cache(Handle *file);
 void cache_drop(void);
 const char *read_at(Handle file, u64 at, void *data, u32 length);
 const char *write_at(Handle file, u64 at, const void *data, u32 length);
+void blocks_forget(void);            // before the first of these for a file. One file is read and one written at a time
+const char *read_ahead(Handle file, u64 at, void *data, u32 length);
+const char *write_behind_start(Handle file, u64 at);
+const char *write_behind(Handle file, const void *data, u32 length);
+const char *write_behind_end(Handle file);
 const char *part_finish(Handle file);   // part becomes cache, `pending` is set
 const char *install_cache(void (*progress)(u64 done, u64 total));
 // a newer version of this program: written to the card as it arrives, then checked and installed over itself

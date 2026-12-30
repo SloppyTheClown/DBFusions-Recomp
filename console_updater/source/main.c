@@ -194,7 +194,7 @@ int main(void)
 	}
 
 	while (!app.restart && aptMainLoop()) {
-		if (frames++ % 120 == 0) {   // a cartridge can come and go
+		if (frames++ % 120 == 0 && app.phase <= WAIT_PC) {   // a cartridge can come and go; not while the card and the system are busy
 			bool there = R_SUCCEEDED(am) && game_place(&place);
 			if (there != game) app.changes++;
 			game = there;

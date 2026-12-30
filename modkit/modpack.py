@@ -136,9 +136,10 @@ def is_number(value, keys):
 
 
 def character_number(character):
-    """The Character List number of a new character from its id: the game's fillers count in tens, those of a raised limit in sixteens."""
+    """The Character List number of a new character from its id: the game's fillers count in tens, those of the raised
+    limit in sixteens from 0x5200, then from 0x5208 (loader/character_limit.rs)."""
     number = int(character, 16)
-    return int(character[2:]) // 10 + 566 if number < 0x5200 else 1078 + (number - 0x5200) // 16
+    return int(character[2:]) // 10 + 566 if number < 0x5200 else (2070 if number & 8 else 1078) + (number - 0x5200) // 16
 
 
 # what an item has: {type: (needed fields, others)}
@@ -146,7 +147,7 @@ ITEMS = {'file': ({'path', 'file', 'place'}, set()),
          'part': ({'kind', 'file'}, {'em', 'mm', 'name', 'fields', 'place', 'replace', 'creation'}),
          'look': ({'character'}, {'file', 'parts'}),
          'rows': ({'table', 'rows'}, set()),
-         'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves'}),
+         'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves', 'join'}),
          'ex_fusion': ({'result', 'first', 'second'}, {'skill', 'rank', 'energy', 'conditions'}),
          'battle_fusion': ({'result', 'first', 'second', 'moves'}, {'move'}),
          'transformation': ({'name', 'aura', 'characters'}, {'description', 'label', 'boost', 'speed', 'turns', 'energy', 'hair', 'hair_color', 'hair_color_2', 'eyes', 'glow',
@@ -286,6 +287,8 @@ def check_item(item, part_keys):
             check_fields(row['fields'], part_keys, stop)
     if item['type'] == 'character':
         check_character(item, part_keys, stop)
+        if item.get('join', 'automatic') != 'automatic':  # loader/packages.rs, JOIN_AUTOMATIC
+            stop('"join" can only be "automatic"')
     if item['type'] == 'ex_fusion':
         check_fusion(item, part_keys, stop)
     if item['type'] == 'battle_fusion':

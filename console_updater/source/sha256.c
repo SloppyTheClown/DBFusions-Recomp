@@ -11,22 +11,32 @@ static const u32 K[64] = {
 
 #define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
 
+// All of a build goes through this on a 268 MHz processor, so its rounds are written out: nothing is moved between the eight values,
+// they change their names, and the schedule needs 16 words
+#define S(i) (w[(i) & 15] += (ROR(w[((i) + 14) & 15], 17) ^ ROR(w[((i) + 14) & 15], 19) ^ w[((i) + 14) & 15] >> 10) + w[((i) + 9) & 15] + \
+	(ROR(w[((i) + 1) & 15], 7) ^ ROR(w[((i) + 1) & 15], 18) ^ w[((i) + 1) & 15] >> 3))
+#define GIVEN(i) w[i]
+#define ROUND(a, b, c, d, e, f, g, h, i, word) do { \
+	u32 one = h + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (g ^ (e & (f ^ g))) + K[i] + (word); \
+	d += one; \
+	h = one + (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) | (c & (a | b))); \
+} while (0)
+#define EIGHT(i, W) do { \
+	ROUND(a, b, c, d, e, f, g, h, (i), W(i)); ROUND(h, a, b, c, d, e, f, g, (i) + 1, W((i) + 1)); \
+	ROUND(g, h, a, b, c, d, e, f, (i) + 2, W((i) + 2)); ROUND(f, g, h, a, b, c, d, e, (i) + 3, W((i) + 3)); \
+	ROUND(e, f, g, h, a, b, c, d, (i) + 4, W((i) + 4)); ROUND(d, e, f, g, h, a, b, c, (i) + 5, W((i) + 5)); \
+	ROUND(c, d, e, f, g, h, a, b, (i) + 6, W((i) + 6)); ROUND(b, c, d, e, f, g, h, a, (i) + 7, W((i) + 7)); \
+} while (0)
+
 static void block(u32 *s, const u8 *p)
 {
-	u32 w[64], v[8];
-	for (int i = 0; i < 16; i++, p += 4) w[i] = (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
-	for (int i = 16; i < 64; i++) {
-		u32 a = w[i - 15], b = w[i - 2];
-		w[i] = w[i - 16] + (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[i - 7] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10);
-	}
-	memcpy(v, s, sizeof v);
-	for (int i = 0; i < 64; i++) {
-		u32 one = v[7] + (ROR(v[4], 6) ^ ROR(v[4], 11) ^ ROR(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[i] + w[i];
-		u32 two = (ROR(v[0], 2) ^ ROR(v[0], 13) ^ ROR(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-		v[7] = v[6], v[6] = v[5], v[5] = v[4], v[4] = v[3] + one;
-		v[3] = v[2], v[2] = v[1], v[1] = v[0], v[0] = one + two;
-	}
-	for (int i = 0; i < 8; i++) s[i] += v[i];
+	u32 w[16], a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+	memcpy(w, p, sizeof w);
+	for (int i = 0; i < 16; i++) w[i] = __builtin_bswap32(w[i]);
+	EIGHT(0, GIVEN);
+	EIGHT(8, GIVEN);
+	for (int i = 16; i < 64; i += 8) EIGHT(i, S);
+	s[0] += a, s[1] += b, s[2] += c, s[3] += d, s[4] += e, s[5] += f, s[6] += g, s[7] += h;
 }
 
 void sha_start(Sha *sha)

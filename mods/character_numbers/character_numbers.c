@@ -1,4 +1,5 @@
-/* Mod: the character's number, "No.0043", at the top right of the profile box on the Character List's top screen.
+/* Mod: the character's number, "No.0043", at the top right of the profile box on the Character List's top screen, and under
+ * the ??? of one the player hasn't met a hint where to find them (mods/character_hints).
  *
  * The profile page has no spare text. The same screen has one that says "There are no characters to sort", which is only
  * shown while no character is, so this moves that text into the profile box and puts it back when the list is empty.
@@ -9,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "overrides.h"
+
+/* mods/character_hints: up to `most` letters with the 0 at the end */
+void fusions_character_hint(unsigned number, char *to, int most);
+uint32_t fusions_name_text(Context *ctx, uint32_t key); /* mods/character_search */
 
 /* f(screen, player, not met): fills the profile. f(screen, player, ...): shows a character, or none (player 0).
  * f(screen, index, ., ., say when empty): the same by the place in the character table, -1 for none. It only uses the first
@@ -29,6 +34,7 @@ enum {
     SCREEN_EMPTY_TEXT = 0x24,   /* Text_nolist */
     SCREEN_PROFILE = 0x78,      /* Null_profile, 256x140 */
     SCREEN_CHARACTERS = 0x2E4,  /* the character manager */
+    SCREEN_ABOUT = 0x27C,       /* the text about the character. 0x3AED44: ??? for one that wasn't met */
 
     /* the character manager's rows by index, as 0x58FE18 finds them: the player's own two are apart from the table */
     CHARACTERS_OWN_ROWS = 0x350, CHARACTERS_TABLE = 0x78, CHARACTERS_SYSTEM_TABLE = 0x80, ROW_SIZE = 0x54,
@@ -151,6 +157,82 @@ static void write_number(Context *ctx, uint32_t text, uint32_t number) {
     for (int i = 0; i <= at; i++) mem_write16(ctx, text + TEXT_LETTERS + 2 * i, letters[i]);
 }
 
+/* ---- the hint ---- */
+enum { HINT_MOST = 0x100 };
+#define FULL_WIDTH_QUESTION_MARK 0xFF1Fu
+
+/* A mod's character that a fusion makes: which two it takes. The game's own have that among the texts of mods/character_hints */
+enum {
+    FIRST_OF_MODS = 1024,       /* the number */
+    ROW_ID = 0x00, ROW_NAME_KEY = 0x18,
+    CHARACTERS_BATTLE_FUSIONS = 0x2F0,  /* rows of fusion_chara_no_param: the two, then two results; their count in the next word */
+    BATTLE_ROW_SIZE = 0x8C, BATTLE_RESULTS = 8,
+    CHARACTERS_EX_FUSIONS = 0x2FC,      /* the object with the rows of ex_fusion_chara_no_param at +4: the result, then the two */
+    EX_ROWS = 4, EX_ROW_SIZE = 0x4C, EX_MEMBERS = 4,
+    FUSIONS_MOST = 20000,
+    NAME_MOST = 21,             /* letters of a name, " No.1024 +" has to fit on the same line */
+};
+static uint32_t write_plain(Context *ctx, uint32_t to, const char *from) {
+    for (; *from; from++, to += 2) mem_write16(ctx, to, (uint8_t)*from);
+    return to;
+}
+static uint32_t write_member(Context *ctx, uint32_t to, uint32_t characters, uint32_t id) {
+    uint32_t limit = immediate(mem_read32(ctx, LIMIT_INSTRUCTION)), row = 0;
+    if (!id) return write_plain(ctx, to, "Your hero"); /* the created character has id 0 */
+    for (uint32_t index = 2; !row && index < limit; index++)
+        if (mem_read32(ctx, row_at(ctx, characters, index) + ROW_ID) == id) row = row_at(ctx, characters, index);
+    uint32_t name = row ? fusions_name_text(ctx, mem_read32(ctx, row + ROW_NAME_KEY)) : 0;
+    if (!name) return write_plain(ctx, to, "somebody");
+    for (int i = 0; i < NAME_MOST; i++, name += 2, to += 2) {
+        uint16_t letter = mem_read16(ctx, name);
+        if (!letter) break;
+        mem_write16(ctx, to, letter);
+    }
+    uint32_t number = mem_read16(ctx, row + ROW_NUMBER);
+    if (number > 9999) return to;
+    to = write_plain(ctx, to, " No.");
+    for (uint32_t unit = number > 999 ? 1000 : 100; unit; unit /= 10, to += 2) mem_write16(ctx, to, (uint16_t)('0' + number / unit % 10));
+    return to;
+}
+/* where the text ends then, 0 for one who isn't made by a fusion */
+static uint32_t write_members(Context *ctx, uint32_t to, uint32_t characters, uint32_t id) {
+    uint32_t object = mem_read32(ctx, characters + CHARACTERS_EX_FUSIONS), two = 0;
+    uint32_t row = object ? mem_read32(ctx, object + EX_ROWS) : 0, count = row ? mem_read32(ctx, object + EX_ROWS + 4) : 0;
+    for (uint32_t i = 0; !two && i < count && i < FUSIONS_MOST; i++, row += EX_ROW_SIZE) if (mem_read32(ctx, row) == id) two = row + EX_MEMBERS;
+    int in_battle = !two;
+    row = mem_read32(ctx, characters + CHARACTERS_BATTLE_FUSIONS), count = row ? mem_read32(ctx, characters + CHARACTERS_BATTLE_FUSIONS + 4) : 0;
+    for (uint32_t i = 0; !two && i < count && i < FUSIONS_MOST; i++, row += BATTLE_ROW_SIZE)
+        if ((mem_read32(ctx, row + BATTLE_RESULTS) & 0xFFFFFF) == id || (mem_read32(ctx, row + BATTLE_RESULTS + 4) & 0xFFFFFF) == id) two = row;
+    if (!two) return 0;
+    to = write_plain(ctx, to, in_battle ? "Fusion in battle:\n" : "EX Fusion:\n");
+    to = write_member(ctx, to, characters, mem_read32(ctx, two) & 0xFFFFFF);
+    to = write_plain(ctx, to, " +\n");
+    return write_member(ctx, to, characters, mem_read32(ctx, two + 4) & 0xFFFFFF);
+}
+
+/* the text about a character that is still only ??? gets the hint below it. Was there one to write? */
+static int write_hint(Context *ctx, uint32_t text, uint32_t number, uint32_t characters, uint32_t id) {
+    uint32_t at = 0;
+    char hint[HINT_MOST];
+    for (uint32_t letter; (letter = mem_read16(ctx, text + TEXT_LETTERS + 2 * at)) == '?' || letter == FULL_WIDTH_QUESTION_MARK;)
+        if (++at > 3) return 0;
+    if (at != 3 || mem_read16(ctx, text + TEXT_LETTERS + 2 * at)) return 0;
+    uint32_t end = number >= FIRST_OF_MODS ? write_members(ctx, text + TEXT_LETTERS + 2 * (at + 1), characters, id) : 0;
+    if (end) {
+        mem_write16(ctx, text + TEXT_LETTERS + 2 * at, '\n');
+        mem_write16(ctx, end, 0);
+        return 1;
+    }
+    fusions_character_hint(number, hint, HINT_MOST);
+    if (!hint[0]) return 0;
+    mem_write16(ctx, text + TEXT_LETTERS + 2 * at++, '\n');
+    for (int i = 0; i < HINT_MOST; i++) {
+        mem_write16(ctx, text + TEXT_LETTERS + 2 * at++, (uint8_t)hint[i]);
+        if (!hint[i]) break;
+    }
+    return 1;
+}
+
 /* ---- calling the game's functions ----
  * As in mods/uncensored/uncensored.c: the host can stop the game inside a function we call and go on later without us, so what
  * we need afterwards is in a frame on the game's stack. */
@@ -226,13 +308,17 @@ static uint32_t go_on(Context *ctx) {
                                                   : mem_read32(ctx, who + PLAYER_ROW);
             uint32_t number = row ? mem_read16(ctx, row + ROW_NUMBER) : NO_NUMBER;
             int shown = number != NO_NUMBER;
-            if (step == 4 || (step == 2 && !borrow(ctx, text, mem_read32(ctx, screen + SCREEN_PROFILE)))) {
+            uint32_t about = mem_read32(ctx, screen + SCREEN_ABOUT);
+            int finished = step == 5 || (step == 4 && !(shown && function == SHOW_INDEX && about && write_hint(ctx, about, number, mem_read32(ctx, screen + SCREEN_CHARACTERS), mem_read32(ctx, row + ROW_ID))));
+            if (finished || (step == 2 && !borrow(ctx, text, mem_read32(ctx, screen + SCREEN_PROFILE)))) {
                 close_frame(ctx);
                 RETURN_TO(ctx->r[14]);
             }
             if (step == 2) {
                 if (shown) write_number(ctx, text, number);
                 prepare_call(ctx, SET_TEXT, text, text + TEXT_LETTERS, 1);
+            } else if (step == 4) {
+                prepare_call(ctx, SET_TEXT, about, about + TEXT_LETTERS, 1);
             } else {
                 prepare_call(ctx, mem_read32(ctx, mem_read32(ctx, text) + PANE_SET_VISIBLE), text, shown, 0);
             }

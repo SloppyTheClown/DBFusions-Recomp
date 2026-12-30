@@ -220,7 +220,7 @@ extern "C" {
     fn fusions_one_screen_map() -> i32;
     fn fusions_one_screen_map_seen() -> f32;
     fn fusions_one_screen_message() -> i32;
-    fn fusions_one_screen_search_place(at: *mut f32) -> i32;
+    fn fusions_one_screen_search_place(of_moves: i32, at: *mut f32) -> i32;
     // mods/character_pictures
     fn fusions_portrait_finished() -> u32;
     fn fusions_portrait_want(look: u32, sex: i32, build: i32);
@@ -228,7 +228,8 @@ extern "C" {
     fn fusions_version_set(text: *const std::ffi::c_char);
     // mods/character_search
     fn fusions_search_frame(found: *mut i32, total: *mut i32) -> u32;
-    fn fusions_search_set(text: *const std::ffi::c_char);
+    fn fusions_search_moves(found: *mut i32, total: *mut i32) -> i32;
+    fn fusions_search_set(of_moves: i32, text: *const std::ffi::c_char);
     // mods/uncensored
     fn fusions_censored_set(value: i32);
     fn fusions_censored_changed() -> i32;
@@ -425,27 +426,36 @@ impl zakuro::GameOverlay for Cutscenes {
         unsafe { fusions_one_screen_map_seen() }
     }
 
-    fn search(&mut self) -> Option<zakuro::SearchBox> {
-        let (mut found, mut total) = (0, 0);
+    /// Special Move Storage has two lists: its moves, box 0, and the characters who can learn one, box 1 as on every other page
+    fn searches(&mut self) -> [Option<zakuro::SearchBox>; zakuro::SEARCHES] {
+        let (mut found, mut total, mut moves_found, mut moves_total) = (0, 0, 0, 0);
         // SAFETY: as above, and it writes the two numbers only
         let id = unsafe { fusions_search_frame(&mut found, &mut total) };
-        let hint = "Search name, No. or fusion (Ctrl+F / L-Stick Press)";
-        let mut at = [0.0; 3];
-        // SAFETY: as above, and it writes the three numbers only
-        let place = match unsafe { fusions_one_screen_search_place(at.as_mut_ptr()) } {
-            0 => None,
-            // the page has no list at the moment
-            8 => return None,
-            // 1 its upper edge is there, 2 its lower one, and 4 more while it waits
-            edge => Some(zakuro::SearchPlace { x: at[0], y: at[1], width: at[2], above: edge & 2 != 0, waits: edge & 4 != 0 }),
+        // SAFETY: as above
+        let has_moves = unsafe { fusions_search_moves(&mut moves_found, &mut moves_total) != 0 };
+        if id == 0 {
+            return [None, None];
+        }
+        let search = |of_moves: bool, hint, found: i32, total: i32| {
+            let mut at = [0.0; 3];
+            // SAFETY: as above, and it writes the three numbers only
+            let place = match unsafe { fusions_one_screen_search_place(of_moves as i32, at.as_mut_ptr()) } {
+                0 => None,
+                // the page has no list at the moment
+                8 => return None,
+                // 1 its upper edge is there, 2 its lower one, and 4 more while it waits
+                edge => Some(zakuro::SearchPlace { x: at[0], y: at[1], width: at[2], above: edge & 2 != 0, waits: edge & 4 != 0 }),
+            };
+            Some(zakuro::SearchBox { id, hint, found: found as u32, total: total as u32, place })
         };
-        (id != 0).then(|| zakuro::SearchBox { id, hint, found: found as u32, total: total as u32, place })
+        let moves = has_moves.then(|| search(true, "Search moves (Ctrl+F / L-Stick Press)", moves_found, moves_total)).flatten();
+        [moves, search(false, "Search name, No. or fusion (Ctrl+F / L-Stick Press)", found, total)]
     }
 
-    fn set_search(&mut self, text: &str) {
+    fn set_search(&mut self, index: usize, text: &str) {
         let text = std::ffi::CString::new(text).unwrap_or_default();
         // SAFETY: as above, the text is only read during the call
-        unsafe { fusions_search_set(text.as_ptr()) }
+        unsafe { fusions_search_set((index == 0) as i32, text.as_ptr()) }
     }
 
     fn colours(&mut self) -> Option<zakuro::ColourPanel> {

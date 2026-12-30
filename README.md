@@ -1,6 +1,6 @@
 # Dragon Ball Fusions Recompiled
 
-**Dragon Ball Fusions** (Nintendo 3DS) as a Windows program: sharp, on one screen, with mods, a Save Editor, cheats, controller support and
+**Dragon Ball Fusions** (Nintendo 3DS) as a program for Windows and Linux (experimental): sharp, on one screen, with mods, a Save Editor, cheats, controller support and
 play over the internet. The mods can run on a real 3DS too (experimental). You bring your own copy of the game.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
@@ -11,7 +11,7 @@ play over the internet. The mods can run on a real 3DS too (experimental). You b
 <table>
 <tr>
 <td width="33%"><img src="docs/pictures/visuals.jpg" alt="Redrawn letters and portraits"><br><b>Redrawn letters and portraits</b><br>Text, menu icons and character portraits are drawn again at your resolution instead of blown up from 240 lines.</td>
-<td width="33%"><img src="docs/pictures/roster.jpg" alt="A bigger roster"><br><b>A bigger roster</b><br>Room for 53 new characters after the original 1023, each with a number, a profile and a portrait in the Character List.</td>
+<td width="33%"><img src="docs/pictures/roster.jpg" alt="A bigger roster"><br><b>A bigger roster</b><br>Room for 1461 new characters after the original 1023, each with a number, a profile and a portrait in the Character List.</td>
 <td width="33%"><img src="docs/pictures/console_3ds.jpg" alt="Mods on a real 3DS (experimental)"><br><b>Mods on a real 3DS (experimental)</b><br>Your own build of the game, sent from the PC over your network and installed with a save backup.</td>
 </tr>
 <tr>
@@ -32,7 +32,7 @@ play over the internet. The mods can run on a real 3DS too (experimental). You b
 </table>
 
 ## Quickstart
-**You need** Windows 10 or 11 (64 bit) and your own copy of the game, decrypted:
+**You need** Windows 10 or 11 (64 bit), or Linux (experimental), and your own copy of the game, decrypted:
 * Dragon Ball Fusions, American, European or Japanese: a `.3ds` file
 * its update v2.2.0 for the same region: a `.cia` file (optional, StreetPass needs it)
 * only for the complete uncensoring of the American or European game: the Japanese game and its update v2.2.0 too
@@ -40,7 +40,9 @@ play over the internet. The mods can run on a real 3DS too (experimental). You b
 **No ROMs are included, and we can't help you find them.**
 
 1. Download the newest zip from [Releases](../../releases/latest) and unpack it into a folder of its own.
-2. Start `DragonBallFusions.exe` and press **Add files...** to choose your files. Each one turns green when it is right.
+   On Linux and the Steam Deck (in Desktop Mode): the `.AppImage` instead (experimental). Make it executable (right-click > Properties > Permissions, or `chmod +x`);
+   **Add to Steam** in its first window puts it into your library. It keeps saves, mods and settings in `Documents/DbFusions`.
+2. Start `DragonBallFusions.exe` (or the AppImage) and press **Add files...** to choose your files. Each one turns green when it is right.
 3. Press **Play**. From then on the game starts right away.
 
 **Escape** opens the menu with settings, cheats, Save Editor and mods. `readme.txt` lists the keys.
@@ -56,6 +58,7 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 * **Sharp letters:** the text is drawn from a scalable font, [Murecho](https://github.com/positype/Murecho-Project), in the same places and in all languages.
 * **Sharp menus:** letters, icons and other menu pictures are redrawn at four times their size with smooth edges, at a resolution of 2x or more.
 * **Sharp portraits:** the game takes its small character pictures again at your resolution, bit by bit while menus are open.
+* **The right buttons:** texts and menus show the buttons of what you play with: an Xbox or PlayStation controller, the keyboard's keys, or the game's own for Nintendo controllers. Settings > Graphics > Button pictures.
 * **Clean battle camera:** no frames from a wrong place when the camera changes.
 
 ### Playing
@@ -64,6 +67,8 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 * **Straight to the title screen:** the logos and the movie only play when you wait there.
 * **Character List:** a search box for name, number, or who a fusion is made of. Every character shows its number.
 * **Teachable Characters** appears without the wait at every move.
+* **Special Move Storage** holds 4000 moves instead of 30. Moves with the same name are one row with how many you have of each grade; choosing it opens the list of them. Moves and characters have a search box each.
+* **After an EX fusion of your hero,** or after undoing one, the game offers to place the Special Moves and to put your old clothes back on.
 * **QR code characters and outfits** are part of every game.
 * **Ziku-kan Radar:** finds networks again.
 * **Cheats** in a window of their own.
@@ -75,7 +80,7 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 
 ### Mods
 * **Mod loader:** install, sort and switch mods as zip files ([format](docs/mod-packages.md)).
-* **A bigger roster:** room for 53 new characters, who can join your team, fuse and fight. One that no longer fits is left out.
+* **A bigger roster:** room for 1461 new characters in the American game with its update (53 in the other versions), who can join your team, fuse and fight. One that no longer fits is left out.
 * **New moves and transformations**, with their own hair, eyes, aura and portraits.
 * **Character editor** with a 3D preview of the poses.
 
@@ -92,8 +97,11 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 ### Saves and updates
 * **Backups:** a copy each time the save changes, the newest 10 are kept. Saves are in `Documents\DbFusions`. [More about saves](docs/saves.md)
 * **Updates:** the game looks here for a newer version at its start and offers it. Settings > Updates turns that off.
-* **Steam:** **Add to Steam** in the first window, or `tools\Add_To_Steam.bat`.
-* **Linux and Steam Deck:** Steam runs the game with Proton. `bash tools/Add_To_Steam.sh` adds it (on the Deck in Desktop Mode).
+* **Steam:** **Add to Steam** in the first window or in the Escape menu, or `tools\Add_To_Steam.bat`.
+* **Linux and Steam Deck:** there are two ways.
+  * The Windows zip with Steam's Proton: `bash tools/Add_To_Steam.sh` adds it (on the Deck in Desktop Mode).
+  * **Experimental:** the `.AppImage`, a real Linux program. Tried on one Steam Deck (Desktop Mode) and in a virtual Ubuntu so far, not on other PCs. It can do what the
+    Windows program can. Everything is in `Documents/DbFusions`, also the `roms` folder.
 
 ### Nintendo 3DS (experimental)
 > **This could damage the game or your save on the 3DS.** Keep another copy of a save you can't lose.
@@ -119,6 +127,7 @@ tested by a person. The decompiled functions are checked against the original ga
 * [Zakuro](https://github.com/fearkov/zakuro) and [3dsrecomp](https://github.com/fearkov/3dsrecomp) by **fearkov**: the base of this port.
 * The icon by **Kaishin** ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Dragonballstar.png), public domain).
 * The Dragon Ball Fusion Save Editor 1.5 by **Tinifan**: our Save Editor follows its features, layouts and level table.
+* **Kenney** ([kenney.nl](https://kenney.nl)): the signs of the Xbox buttons and keys, from the set "Input Prompts" (CC0).
 * **NecroRex**: FusionStudio, whose notes helped to understand the game's code.
 * The cheat codes by **ThisisCanada98**, **iSharingan**, **jmapjp** and **kimto**
   ([DragonballFusionsNTR](https://github.com/ThisisCanada98/DragonballFusionsNTR)).

@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 19:48:31 -0500
+Subject: [PATCH] Questions and notes in the game's own style
+
+---
+ crates/zakuro/src/gui.rs   |  1 +
+ crates/zakuro/src/lib.rs   | 16 +++++++++--
+ crates/zakuro/src/menus.rs | 56 +++++++-------------------------------
+ 3 files changed, 24 insertions(+), 49 deletions(-)
+
+diff --git a/crates/zakuro/src/gui.rs b/crates/zakuro/src/gui.rs
+index 80ac641..af4a7a1 100644
+--- a/crates/zakuro/src/gui.rs
++++ b/crates/zakuro/src/gui.rs
+@@ -122,6 +122,7 @@ fn fonts(extra: Vec<Vec<u8>>) -> egui::FontDefinitions {
+             fonts.families.entry(family).or_default().push(name.clone());
+         }
+     }
++    crate::game_popup::add_font(&mut fonts);
+     fonts
+ }
+ 
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a0f2752..7f9dd38 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -6,6 +6,7 @@ mod camera;
+ mod cli;
+ mod side_window;
+ mod gamepad;
++mod game_popup;
+ mod gui;
+ mod input;
+ #[allow(dead_code)] // the window with the games isn't shown, this program is for one
+@@ -2073,6 +2074,8 @@ impl App {
+         // the stick chooses too, its directions only become buttons in the console's driver
+         held.set(PadState::CIRCLE_LEFT, input.circle_x < -0.5);
+         held.set(PadState::CIRCLE_RIGHT, input.circle_x > 0.5);
++        held.set(PadState::CIRCLE_UP, input.circle_y > 0.5);
++        held.set(PadState::CIRCLE_DOWN, input.circle_y < -0.5);
+         let pressed = held & !self.held_before;
+         self.held_before = held;
+         if self.game.is_none() {
+@@ -2103,9 +2106,10 @@ impl App {
+             }
+             return;
+         };
+-        if pressed.intersects(PadState::LEFT | PadState::CIRCLE_LEFT) {
++        // one below the other, as in the game's own questions
++        if pressed.intersects(PadState::UP | PadState::CIRCLE_UP | PadState::LEFT | PadState::CIRCLE_LEFT) {
+             self.menus.skip_prompt = Some(true);
+-        } else if pressed.intersects(PadState::RIGHT | PadState::CIRCLE_RIGHT) {
++        } else if pressed.intersects(PadState::DOWN | PadState::CIRCLE_DOWN | PadState::RIGHT | PadState::CIRCLE_RIGHT) {
+             self.menus.skip_prompt = Some(false);
+         }
+         let answer = self.menus.skip_answer.take().or(if pressed.intersects(PadState::B | PadState::START) {
+@@ -2598,6 +2602,8 @@ impl App {
+             .map(ago);
+         let program_id = self.program_id();
+         let (top, bottom) = self.window.as_ref().map_or((None, None), |window| self.places(window.inner_size()));
++        // our questions are where the game has its own: on the bottom screen, or on the top one when that is all there is
++        let question_screen = self.inset_place().map(|top| bottom.map_or((top, true), |bottom| (bottom, false)));
+         let map = self.map_place();
+         let around_map = self.inset_place().filter(|_| self.shows_map == Some(ShownMap::Warp));
+         let radar_seconds = self.radar_seconds();
+@@ -2631,6 +2637,10 @@ impl App {
+         let size = window.inner_size();
+         let points = gui.ctx.pixels_per_point();
+         self.menus.top_bar = bar_pixels as f32 / points;
++        let question_at = question_screen.map(|(screen, top)| {
++            let corner = egui::pos2(screen.x / points, screen.y / points);
++            game_popup::Place { screen: egui::Rect::from_min_size(corner, egui::vec2(screen.width / points, screen.height / points)), top }
++        });
+         let search_at = bottom.map_or((0.0, 0.0, size.width as f32), |screen| (screen.x, screen.y, screen.width));
+         // a bar that hides by itself comes over the picture, it must not come over the box someone is about to click
+         let bar_comes = if self.settings.show_top_bar && self.settings.auto_hide_top_bar { TOP_BAR as f32 } else { 0.0 };
+@@ -2714,7 +2724,7 @@ impl App {
+             }
+             actions.extend(updater.window(ui.ctx()));
+             console.bar(ui.ctx());
+-            menus.skip_question(ui.ctx());
++            menus.skip_question(ui.ctx(), question_at.unwrap_or_else(|| game_popup::Place::in_window(ui.ctx().content_rect())));
+             menus.message(ui.ctx());
+         });
+         self.library.changed = false;
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index f3000eb..d016677 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -310,31 +310,9 @@ fn cover(area: Vec2, picture: [usize; 2]) -> egui::Rect {
+ 
+ impl Menus {
+     /// asks whether to skip the cutscene that's on, the game waits; App::ask_to_skip has the buttons' side of it
+-    pub fn skip_question(&mut self, ctx: &egui::Context) {
++    pub fn skip_question(&mut self, ctx: &egui::Context, place: crate::game_popup::Place) {
+         let Some(yes) = self.skip_prompt else { return };
+-        egui::Window::new("Cutscene")
+-            .title_bar(false)
+-            .collapsible(false)
+-            .resizable(false)
+-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+-            .show(ctx, |ui| {
+-                ui.add_space(4.0);
+-                let mut lines = self.skip_text.lines();
+-                ui.label(egui::RichText::new(lines.next().unwrap_or_default()).size(26.0).strong());
+-                for line in lines {
+-                    ui.label(egui::RichText::new(line).size(19.0));
+-                }
+-                ui.add_space(6.0);
+-                ui.horizontal(|ui| {
+-                    for (text, answer) in [("Yes", true), ("No", false)] {
+-                        let button = egui::Button::new(egui::RichText::new(text).size(20.0)).selected(yes == answer).min_size(egui::vec2(84.0, 34.0));
+-                        if ui.add(button).clicked() {
+-                            self.skip_answer = Some(answer);
+-                        }
+-                    }
+-                });
+-                ui.add_space(4.0);
+-            });
++        self.skip_answer = crate::game_popup::question(ctx, place, &self.skip_text, yes).or(self.skip_answer);
+     }
+ 
+     /// takes in what the game has to search now
+@@ -441,7 +419,7 @@ impl Menus {
+             if waits {
+                 ui.disable();
+             }
+-            egui::Frame::popup(ui.style()).inner_margin(4.0 * scale).show(ui, |ui| {
++            let frame = crate::game_popup::frame(scale).inner_margin(4.0 * scale).show(ui, |ui| {
+                 ui.allocate_ui_with_layout(Vec2::new(width - 16.0 * scale, 22.0 * scale), Layout::right_to_left(Align::Center), |ui| {
+                     if !self.search_text.is_empty() {
+                         clear = ui.small_button("\u{2716}").clicked();
+@@ -459,6 +437,9 @@ impl Menus {
+                     self.search_focused = ui.memory(|memory| memory.has_focus(id));
+                 });
+             });
++            if self.search_focused {
++                crate::game_popup::chosen_edge(ui.painter(), frame.response.rect, scale);
++            }
+         });
+         if clear {
+             self.leave_search();
+@@ -767,28 +748,14 @@ impl Menus {
+         let ctx = ui.ctx().clone();
+         if let Some((text, since)) = &self.toast {
+             if since.elapsed() < std::time::Duration::from_millis(2500) {
+-                egui::Area::new(egui::Id::new("toast"))
+-                    .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, self.top_bar + 8.0))
+-                    .interactable(false)
+-                    .show(&ctx, |ui| {
+-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                            ui.label(text);
+-                        });
+-                    });
++                crate::game_popup::note(&ctx, "toast", egui::Align2::CENTER_TOP, Vec2::new(0.0, self.top_bar + 8.0), text, 16.0);
+                 ctx.request_repaint();
+             } else {
+                 self.toast = None;
+             }
+         }
+         if fast {
+-            egui::Area::new(egui::Id::new("fast forward"))
+-                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-8.0, 8.0))
+-                .interactable(false)
+-                .show(&ctx, |ui| {
+-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                        ui.label(RichText::new("» fast forward").monospace());
+-                    });
+-                });
++            crate::game_popup::note(&ctx, "fast forward", egui::Align2::RIGHT_TOP, Vec2::new(-8.0, 8.0), "» fast forward", 14.0);
+         }
+         if let Some(fps) = fps {
+             // clicks go thru to the screen under it
+@@ -803,11 +770,8 @@ impl Menus {
+         }
+         if !self.menu_open {
+             if paused && !self.over_game() {
+-                egui::Area::new(egui::Id::new("paused note")).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).interactable(false).show(&ctx, |ui| {
+-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+-                        ui.label(RichText::new(format!("Paused, {} goes on", key_name(self.hotkeys.pause))).size(18.0));
+-                    });
+-                });
++                let text = format!("Paused, {} goes on", key_name(self.hotkeys.pause));
++                crate::game_popup::note(&ctx, "paused note", egui::Align2::CENTER_CENTER, Vec2::ZERO, &text, 20.0);
+             }
+             return actions;
+         }

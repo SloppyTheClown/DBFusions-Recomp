@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 05:24:13 -0500
+Subject: [PATCH] The search box comes last and goes first
+
+---
+ crates/zakuro/src/lib.rs   |  2 +-
+ crates/zakuro/src/menus.rs | 25 +++++++++++++++++++++++--
+ 2 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index ec459cf..aca9535 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2613,7 +2613,7 @@ impl App {
+         let bar_comes = if self.settings.show_top_bar && self.settings.auto_hide_top_bar { TOP_BAR as f32 } else { 0.0 };
+         let search_at = (search_at.0 / points, (search_at.1 / points).max(bar_comes), search_at.2 / points);
+         // with the top screen alone the game's page has a place for it
+-        let search_place = self.menus.search.as_ref().and_then(|search| search.place).zip(top.filter(|_| bottom.is_none())).map(|(place, top)| {
++        let search_place = self.menus.drawn_search().and_then(|search| search.place).zip(top.filter(|_| bottom.is_none())).map(|(place, top)| {
+             let line = top.height / 240.0 / points;
+             SearchPlace { x: top.x / points + place.x * line, y: top.y / points + place.y * line, width: place.width * line, above: place.above, waits: place.waits }
+         });
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index da39090..a5103d9 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -112,6 +112,8 @@ const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+ /// how long the box stays while someone types in it and the game has no list to search: it may only be building it again. Without
+ /// this one such frame ended the typing, and the next letters pressed the game's buttons (user 2026-12-22)
+ const SEARCH_KEPT: std::time::Duration = std::time::Duration::from_millis(1500);
++/// how long the search box takes to come and to go, in seconds: gone before the game's own pages begin to fade
++const SEARCH_FADE: f32 = 0.12;
+ 
+ #[derive(Default)]
+ pub struct Menus {
+@@ -159,6 +161,8 @@ pub struct Menus {
+     search_id: u32,
+     /// since when the game has had nothing to search, while the box is typed in
+     search_gone: Option<std::time::Instant>,
++    /// the box as it was last, while it fades out
++    search_fading: Option<crate::SearchBox>,
+     /// the colour panel a GameOverlay shows while the game has a colour choice open
+     pub colours: crate::colour_panel::ColourPicker,
+     /// the slot states get saved to and loaded from, 1 to 9
+@@ -347,9 +351,19 @@ impl Menus {
+                 self.search_focused = false;
+             }
+         }
++        if search.is_some() {
++            self.search_fading = None;
++        } else if let Some(last) = self.search.take() {
++            self.search_fading = Some(last);
++        }
+         self.search = search;
+     }
+ 
++    /// the search box to draw: the game's, or the one that fades out
++    pub fn drawn_search(&self) -> Option<&crate::SearchBox> {
++        self.search.as_ref().or(self.search_fading.as_ref())
++    }
++
+     /// the text to search for, once nothing more was typed for a moment, the game takes a while to build its list
+     pub fn take_search(&mut self, now: std::time::Instant) -> Option<String> {
+         if now.saturating_duration_since(self.search_changed?) < SEARCH_DELAY {
+@@ -382,10 +396,15 @@ impl Menus {
+     /// the search box at the top left of the bottom screen, at is that corner and the screen's width; or in the place it has on the top one, in points.
+     /// There it begins at the place's left end and is `scale` times its usual size (user, 2026-12-24)
+     pub fn search_box(&mut self, ctx: &egui::Context, at: (f32, f32, f32), place: Option<crate::SearchPlace>, scale: f32) {
+-        let Some(search) = self.search.clone() else { return };
++        let seen = ctx.animate_bool_with_time(egui::Id::new("search box seen"), self.search.is_some(), SEARCH_FADE);
++        if seen == 0.0 {
++            self.search_fading = None;
++        }
++        let Some(search) = self.drawn_search().cloned() else { return };
++        let leaves = self.search.is_none();
+         let (x, y, width) = at;
+         // gray and without the keys while the game asks something
+-        let waits = place.is_some_and(|place| place.waits);
++        let waits = leaves || place.is_some_and(|place| place.waits);
+         if waits {
+             self.search_focus = false;
+             self.search_leave |= self.search_focused;
+@@ -411,6 +430,7 @@ impl Menus {
+             for font in ui.style_mut().text_styles.values_mut() {
+                 font.size *= scale;
+             }
++            ui.set_opacity(seen);
+             if waits {
+                 ui.disable();
+             }
+@@ -1833,6 +1853,7 @@ mod tests {
+         menus.show_search(list(1), now);
+         menus.show_search(None, now);
+         assert!(menus.search.is_none(), "nobody types in it, it goes at once");
++        assert!(menus.drawn_search().is_some(), "but fades out");
+         menus.show_search(list(2), now);
+         assert_eq!(menus.search_text, "");
+     }

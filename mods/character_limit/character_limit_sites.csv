@@ -24,6 +24,7 @@ function,address,second,form,value
 3E9EB0,3E9F20,,literal,LIMIT+0xC
 42592C,425994,,literal,-LIMIT*0x54
 42592C,4259B8,,immediate,LIMIT
+429598,42A0E8,,literal,0xAD8 -> LIMIT*4+0x18
 5915A0,5915C4,,literal,LIMIT+0xE
 5915A0,5915C8,5915CC,immediate,LIMIT+0xC
 5915A0,5915EC,,immediate,LIMIT+0x10

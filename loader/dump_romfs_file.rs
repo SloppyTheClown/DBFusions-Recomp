@@ -58,6 +58,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (id, (_, name)) in zakuro_core::mods::packages::names_of_mods() {
         println!("name {id:#x} {name}");
     }
+    // for a console build: console/build_code.py --content
+    let shared = zakuro_core::mods::packages::shared_content::own();
+    for entry in &shared {
+        println!("shared {} {} {} {} {} {}", entry.kind as u32, entry.id, entry.other, entry.same.0, entry.same.1, entry.hash);
+    }
+    println!("shared_count {}", shared.len());
     dump(&title, "DOF.cpk", Path::new(out))?;
     match title.update() {
         Some(update) => dump(&update.title, "DOF_patch.cpk", Path::new(out)),

@@ -37,6 +37,10 @@ const MAKE_ROW: usize = 0x30;
 pub const PART_FIELDS: usize = PART_ROW - 4;
 /// in a part_v* row: the part_* ids, one per body type (58A818)
 pub(super) const SHOWN_PARTS: Range<usize> = 0x18..0x34;
+/// in a part_v* row: 1 = it wins over a part w/ 0 when the created hero does an EX fusion (428610)
+const SHOWN_PRIORITY: usize = 0x50;
+/// from here to its end a row has colours, -1 = none of its own
+const SHOWN_COLOURS: usize = 0x58;
 /// in a make_* row: for which races and sexes it is listed (58CB2C)
 const MAKE_FLAGS: Range<usize> = 0x26..0x2F;
 /// rows the game has room for in a part table, and entries in a list of the creation screen
@@ -636,6 +640,31 @@ impl Tables {
         self.put_row(&make_path, &row, MAX_CHOICES)
     }
 
+    /// a look's part_* ids as part_v* ids, as all of the game's looks have their body, legs, hair and face. A hero's EX fusion (428610)
+    /// takes its clothes and hair from whoever has the higher priority, and only a part_v* row has one: with a part_* id the hero ended
+    /// in the clothes for his race and kept his hair (user 2026-12-28)
+    pub(super) fn show_parts(&mut self, look: &mut [u8]) -> Result<(), String> {
+        for kind in [Kind::Body, Kind::Leg, Kind::Hair, Kind::Face] {
+            let at = LOOK_PARTS + (kind as usize - 1) * 4;
+            let id = word(look, at);
+            if id == NO_PART || id & 15 != kind as u32 {
+                continue;
+            }
+            let path = format!("{PARAM}part_v{}.bin", kind.name());
+            let table = self.rows(&path, SHOWN_ROW)?;
+            let shown_id = id + SHOWN;
+            match table.chunks_exact(SHOWN_ROW).find(|row| word(row, 0) == shown_id) {
+                // one that shows another part to some body types would change the character
+                Some(row) if SHOWN_PARTS.step_by(4).take(6).any(|at| word(row, at) != id) => continue,
+                Some(_) => {}
+                None if table.len() / SHOWN_ROW >= MAX_PARTS => continue,
+                None => self.put_row(&path, &shown_row(kind, id), MAX_PARTS)?,
+            }
+            put_word(look, at, shown_id);
+        }
+        Ok(())
+    }
+
     fn change_look(&mut self, look: &Look, ids: &Ids) -> Result<(), String> {
         let path = format!("{LOOKS}{:08X}", crc32(format!("{}.bin", look.character).as_bytes()));
         let content = self.table(&path).map_err(|_| format!("the game has no look {:?}", look.character))?;
@@ -645,7 +674,11 @@ impl Tables {
         if content.len() != LOOK_SIZE {
             return Err(format!("a look has {LOOK_SIZE:#X} bytes, not {:#X}", content.len()));
         }
-        set_look_parts(content, &look.parts, ids)
+        let mut content = std::mem::take(content);
+        set_look_parts(&mut content, &look.parts, ids)?;
+        self.show_parts(&mut content)?;
+        self.made.changed.insert(path, content);
+        Ok(())
     }
 
     fn change_rows(&mut self, change: &Rows, ids: &Ids) -> Result<(), String> {
@@ -662,6 +695,29 @@ impl Tables {
         }
         Ok(())
     }
+}
+
+/// a part_v* row that shows the same part to every body type, with what nearly all rows of the game's tables have
+fn shown_row(kind: Kind, id: u32) -> Vec<u8> {
+    let mut row = vec![0; SHOWN_ROW];
+    put_word(&mut row, 0, id + SHOWN);
+    // which body types it is for: all
+    put_word(&mut row, 0x8, 0x0101_0100);
+    put_word(&mut row, 0xC, 0x0101_0101);
+    put_word(&mut row, 0x10, 0x0001_0101);
+    for at in SHOWN_PARTS.step_by(4) {
+        put_word(&mut row, at, id);
+    }
+    // the seventh belongs to no body type, only hair has one
+    if !matches!(kind, Kind::Hair) {
+        put_word(&mut row, SHOWN_PARTS.end - 4, NO_PART);
+    }
+    put_word(&mut row, 0x34, if let Kind::Body = kind { 6 } else { NO_PART });
+    put_word(&mut row, SHOWN_PRIORITY, if let Kind::Face = kind { 0 } else { 1 });
+    for at in (SHOWN_COLOURS..SHOWN_ROW).step_by(4) {
+        put_word(&mut row, at, (-1.0f32).to_bits());
+    }
+    row
 }
 
 /// puts parts into a look: {"hair": "@key"}

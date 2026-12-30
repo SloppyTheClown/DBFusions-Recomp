@@ -3,7 +3,7 @@
   <Name>fusions-relay</Name>
   <Repository>fusions-relay:latest</Repository>
   <Registry/>
-  <Network>media</Network>
+  <Network>fusions</Network>
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
@@ -15,7 +15,7 @@
   <TemplateURL/>
   <Icon/>
   <ExtraParams>--init --restart=on-failure:5 --memory=512m --cpus=2 --read-only --cap-drop=ALL --security-opt=no-new-privileges --log-opt max-size=5m --log-opt max-file=2</ExtraParams>
-  <PostArgs>--proxy 172.16.0.0/12</PostArgs>
+  <PostArgs>--proxy 172.30.24.1</PostArgs>
   <CPUset/>
   <DonateText/>
   <DonateLink/>

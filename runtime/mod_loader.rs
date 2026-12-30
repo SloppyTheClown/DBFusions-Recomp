@@ -154,6 +154,7 @@ struct Loader {
 
 /// the program
 pub fn run() {
+    crate::release::prepare_environment();
     let result = Places::find().and_then(|places| {
         let own_lock = session::open_loader(&places.data_dir);
         if own_lock.is_none() && session::is_loader_open(&places.data_dir) {

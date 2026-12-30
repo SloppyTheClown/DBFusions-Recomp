@@ -32,6 +32,11 @@ const NEW_CHARACTERS: std::ops::RangeInclusive<u32> = 0x4580..=0x8FFF;
 const BASE_SEEN: Range<usize> = BASE_LOOK..BASE_NAME + 8;
 /// a longer list is told as one hash: a message of a room has a limit
 const MOST_ENTRIES: usize = 4000;
+/// what mods/shared_content has room for (MOST_MOVES), and in a variable (features.rs). Another player's list can be made for more
+const MOST_MOVES: usize = 4096;
+const LONGEST_TEXT: usize = super::features::LONGEST_VALUE;
+/// when nobody can tell what is the same: no team and no transformation is shared
+const NOTHING_SHARED: Entry = Entry { kind: Kind::Rules, id: 0, other: 0, same: (0, 0), hash: 0 };
 /// files that decide a battle as a whole: when one of these differs nothing can be shared
 const RULES: [&str; 17] = [
     "battle/pac/act_battle_param.bin",
@@ -307,7 +312,7 @@ pub fn not_shared(own: &Content, others: &[Vec<u8>]) -> Content {
             }
             Err(error) => {
                 log::warn!("room: another player's list of content can't be read, nothing is shared with them: {error}");
-                different.insert(Entry { kind: Kind::Rules, id: 0, other: 0, same: (0, 0), hash: 0 });
+                different.insert(NOTHING_SHARED);
             }
         }
     }
@@ -329,14 +334,25 @@ pub fn numbers(own: &Content, others: &[Vec<u8>]) -> Vec<(u32, u32)> {
     all.into_iter().filter_map(one).collect()
 }
 
-/// tells mods/shared_content the numbers, like tell_game
-pub fn tell_numbers(numbers: &[(u32, u32)]) {
+/// None when there are too many for the game's code
+fn numbers_text(numbers: &[(u32, u32)]) -> Option<String> {
     let text: Vec<String> = numbers.iter().map(|(theirs, ours)| format!("{theirs:X}={ours:X}")).collect();
-    super::features::set_variable(NUMBERS_VARIABLE, &text.join(","));
+    Some(text.join(",")).filter(|text| text.len() <= LONGEST_TEXT)
+}
+
+/// tells mods/shared_content the numbers, like tell_game. When there are too many nothing is shared: without them it would take their
+/// characters for others
+pub fn tell_numbers(numbers: &[(u32, u32)], different: &mut Content) {
+    let text = numbers_text(numbers).unwrap_or_else(|| {
+        log::warn!("room: another player's list has too many new characters and parts, nothing is shared with them");
+        different.insert(NOTHING_SHARED);
+        String::new()
+    });
+    super::features::set_variable(NUMBERS_VARIABLE, &text);
 }
 
 /// "teams in hex;1 when the rules differ;transformations in hex, bit 1 is level 1;the moves' rows, comma between", empty when
-/// everything is shared
+/// everything is shared. More moves than the game's code has room for: "teams;1;FFFFFFFF;*", nothing is shared
 fn text_for_game(teams: u32, different: &Content) -> String {
     if different.is_empty() {
         return String::new();
@@ -345,7 +361,11 @@ fn text_for_game(teams: u32, different: &Content) -> String {
     let moves: BTreeSet<u32> = different.iter().filter(|entry| entry.kind == Kind::Move).map(|entry| entry.id).collect();
     let moves: Vec<String> = moves.iter().map(u32::to_string).collect();
     let forms = different.iter().filter(|entry| entry.kind == Kind::Form).fold(0, |forms, entry| forms | 1u32 << (entry.id & 31));
-    format!("{teams:X};{};{forms:X};{}", rules as u32, moves.join(","))
+    let text = format!("{teams:X};{};{forms:X};{}", rules as u32, moves.join(","));
+    if moves.len() > MOST_MOVES || text.len() > LONGEST_TEXT {
+        return format!("{teams:X};1;{:X};*", u32::MAX);
+    }
+    text
 }
 
 /// tells mods/shared_content; teams: bit 0 is team A. Called between two frames, the game's code isn't running then
@@ -401,6 +421,32 @@ mod tests {
         assert!(to_bytes(&long).len() < 32);
         assert!(not_shared(&long, &[to_bytes(&long)]).is_empty());
         assert!(!to_bytes(&Content::new()).is_empty());
+    }
+
+    /// a list somebody made to be as long as a message can be: its text ended the program
+    #[test]
+    fn a_list_made_to_be_too_long_shares_nothing() {
+        let moves = |first: u32, count: u32| -> Content { (first..first + count).map(|id| entry(Kind::Move, id, 0)).collect() };
+        for (first, count) in [(1_000_000, 6000), (0, 4097)] {
+            let theirs = postcard::to_allocvec(&moves(first, count)).unwrap();
+            assert!(theirs.len() < crate::wire::LARGEST);
+            let different = not_shared(&Content::new(), &[theirs]);
+            assert_eq!(different.len(), count as usize);
+            assert_eq!(text_for_game(0x90, &different), "90;1;FFFFFFFF;*");
+            tell_game(0x90, &different);
+        }
+        assert!(text_for_game(0, &moves(0, 4096)).ends_with(",4095"));
+        tell_game(0, &Content::new());
+
+        let numbers: Vec<(u32, u32)> = (0..5000).map(|id| (id + 0x10000, id + 0x20000)).collect();
+        assert!(numbers_text(&numbers).is_none());
+        let mut different = Content::new();
+        tell_numbers(&numbers, &mut different);
+        assert!(text_for_game(0, &different).starts_with("0;1;"));
+        let mut different = Content::new();
+        tell_numbers(&numbers[..1000], &mut different);
+        assert!(different.is_empty());
+        tell_numbers(&[], &mut different);
     }
 
     #[test]

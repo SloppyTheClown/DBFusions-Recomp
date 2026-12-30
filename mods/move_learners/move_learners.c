@@ -12,7 +12,7 @@
 #include "overrides.h"
 
 enum {
-    CHARACTERS_POINTER = 0x6FC1B4 + 0x1C, /* what 0x422EF0 returns */
+    CHARACTERS_POINTER = 0x6FC1D0, /* what 0x422EF0 returns. In one piece: older versions have it 4 lower from 0x6FC1B4 on */
     CHARACTERS_TABLE = 0x78,            /* 0x58FE18: records by index, from 2 to the limit */
     CHARACTERS_FUSIONS = 0xE8,          /* 0x422F0C: rows of ex_fusion_chara_no_param, their count in the next word */
     CHARACTERS_COMBINED = 0x300,        /* object with rows and their count: a move that two moves of the parents make together (0x58AFEC) */

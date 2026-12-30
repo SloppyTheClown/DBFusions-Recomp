@@ -274,7 +274,8 @@ fn newest(releases: &serde_json::Value, ours: &str) -> Option<Release> {
     found.filter(|release| compare(&release.version, ours) == Ordering::Greater).max_by(|a, b| compare(&a.version, &b.version))
 }
 
-/// versions as semver orders them: 0.1.0-alpha.2 < 0.1.0-alpha.10 < 0.1.0-beta < 0.1.0
+/// versions as semver orders them: 0.1.0-alpha.2 < 0.1.0-alpha.10 < 0.1.0-beta < 0.1.0. A fourth number is a build of ours to test,
+/// made after that release: 0.1.0 < 0.1.0.1 < 0.1.1 (docs/releasing.md)
 fn compare(one: &str, other: &str) -> Ordering {
     let parts = |version: &str| {
         let version = version.trim().trim_start_matches('v').split('+').next().unwrap_or_default().to_owned();
@@ -406,7 +407,7 @@ mod tests {
 
     #[test]
     fn versions_are_in_order() {
-        let order = ["0.1.0-alpha.1", "v0.1.0-alpha.2", "0.1.0-alpha.10", "0.1.0-beta", "0.1.0", "0.1.1-alpha", "0.2", "1.0.0"];
+        let order = ["0.1.0-alpha.1", "v0.1.0-alpha.2", "0.1.0-alpha.10", "0.1.0-beta", "0.1.0", "0.1.0.1", "0.1.0.2", "0.1.0.10", "0.1.1-alpha", "0.2", "1.0.0"];
         for pair in order.windows(2) {
             assert_eq!(compare(pair[0], pair[1]), Ordering::Less, "{pair:?}");
         }

@@ -83,6 +83,7 @@ fn start(name: &str) -> (String, Arc<Relay>, PathBuf) {
         rooms: Mutex::default(),
         passes: Mutex::new(Passes::open(&folder).unwrap()),
         from: Mutex::default(),
+        new_players: Mutex::default(),
         proxy: None,
         delay: Duration::ZERO,
     });
@@ -224,6 +225,101 @@ fn only_the_proxys_network_is_believed() {
     }
     assert!(Network::parse("10.0.0.5").unwrap().has("10.0.0.5".parse().unwrap()));
     assert!(["", "172.16.0.0/0", "172.16.0.0/33", "relay/8"].iter().all(|wrong| Network::parse(wrong).is_none()));
+}
+
+/// somebody has a whole IPv6 network, not one address
+#[test]
+fn an_ipv6_network_counts_as_one_player() {
+    let (address, relay, folder) = start("ipv6");
+    let connect = |from: String| Client::connect(&address, PATH, &format!("CF-Connecting-IP: {from}\r\n"));
+    let mut many: Vec<Client> = (0..MOST_FROM_ONE_ADDRESS).map(|n| connect(format!("2001:db8:1:1::{n:x}"))).collect();
+    assert!(many.iter_mut().all(|client| client.head().contains("101")));
+    assert!(connect("2001:db8:1:1::ffff".into()).head().contains("503"));
+    // their other networks go on until the larger one has its share, and somebody else isn't touched
+    let mut taken = 0;
+    for (network, n) in (2..20).flat_map(|network| (0..MOST_FROM_ONE_ADDRESS).map(move |n| (network, n))) {
+        let mut client = connect(format!("2001:db8:1:{network:x}::{n:x}"));
+        taken += client.head().contains("101") as usize;
+        many.push(client);
+    }
+    assert_eq!(taken, MOST_FROM_ONE_ADDRESS * (LARGER_NETWORK - 1));
+    assert!(connect("2001:db8:2:1::1".into()).head().contains("101"));
+    // no address at all: the one it comes from counts
+    assert!(connect("nonsense".into()).head().contains("101"));
+    drop(many);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(lock(&relay.from).is_empty(), "nothing is left behind");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn one_network_cannot_crowd_out_the_others_passes() {
+    let (address, relay, folder) = start("crowd");
+    let leave = |from: &str, player: u8, game: &str| {
+        let mut client = Client::connect(&address, PATH, &format!("CF-Connecting-IP: {from}\r\n"));
+        client.head();
+        let want = Want::Passes { player: [player; 16], newest: Some(vec![player; 9]), had: Vec::new() };
+        client.send(&Ask { version: RELAY_VERSION, game: game.into(), want });
+        matches!(client.read(), Answer::Passes(_))
+    };
+    let taken = (0..100).filter(|&player| leave("192.0.2.1", player, GAME)).count();
+    assert_eq!(taken, NEW_PLAYERS_A_DAY);
+    assert!(leave("192.0.2.1", 0, GAME), "the own one can always be replaced");
+    assert!(leave("192.0.2.2", 200, GAME));
+    assert!(!leave("192.0.2.3", 1, "made-up"));
+    assert_eq!(lock(&relay.passes).count(), NEW_PLAYERS_A_DAY + 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// one byte now and then doesn't keep a connection
+#[test]
+fn a_slow_request_ends() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let begin = Instant::now();
+    let mut stream = Timed { stream: listener.accept().unwrap().0, until: Some(begin + Duration::from_millis(400)) };
+    std::thread::spawn(move || {
+        while slow.write_all(b"a").is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    assert!(websocket::Head::read(&mut stream).is_err());
+    assert!((390..3000).contains(&begin.elapsed().as_millis()));
+}
+
+#[test]
+fn unfinished_requests_have_a_limit() {
+    let (address, relay, folder) = start("unfinished");
+    let mut held: Vec<TcpStream> = (0..MOST_UNFINISHED + 20).map(|_| TcpStream::connect(&address).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(lock(&relay.from)["unfinished"], MOST_UNFINISHED);
+    let last = held.last_mut().unwrap();
+    last.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert!(!matches!(last.read(&mut [0]), Ok(1..)), "closed");
+    drop(held);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(lock(&relay.from).is_empty(), "nothing is left behind");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn only_so_much_waits_for_a_slow_member() {
+    let (sender, messages) = sync_channel(QUEUE);
+    let out = Outgoing { messages: sender, waiting: Arc::default() };
+    let sent = (0..100).take_while(|_| out.send(websocket::BINARY, vec![0; 60_000]).is_some()).count();
+    assert_eq!(sent, MOST_WAITING / (60_000 + EACH_MESSAGE));
+    // a refused one isn't counted, and what was written makes room again
+    let waiting = out.waiting.clone();
+    assert_eq!(waiting.load(Ordering::Relaxed), sent * (60_000 + EACH_MESSAGE));
+    drop(out);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let writer = listener.accept().unwrap().0;
+    let counted = waiting.clone();
+    let writes = std::thread::spawn(move || write_all(writer, messages, &counted, Duration::ZERO));
+    std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+    writes.join().unwrap();
+    assert_eq!(waiting.load(Ordering::Relaxed), 0);
 }
 
 /// more than any game sends ends the connection

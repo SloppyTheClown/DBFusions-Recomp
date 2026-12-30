@@ -11,6 +11,8 @@
 --   mem.mapped (address, size)
 --   game.call(address, ...)   calls a function of the game with up to 4 numbers, gives back what it returns
 --   game.wait("reason")       ends the cheat for this frame, it's tried again in the next. Reading where nothing is does the same
+--   game.ask("question")      asks the player Yes or No while the game waits: nil until there's an answer, so ask again in the
+--                             next frame; more lines explain the question
 --   game.version              which game this is: "2.2.0" the American one with its update, "1.0.0" without it, "eu-" and "jp-" before
 --                             it for the European and the Japanese one. The addresses in the scripts are the American v2.2.0's,
 --                             the port puts those of the game that runs in their place, 0 for what it doesn't have
@@ -88,6 +90,7 @@ local FIELD = {
   teams      = { "character", 0xAA0BF71B },
   moves      = { "character", 0x792C770E },  -- special move storage
   clothing   = { "character", 0x5A8012E7 },
+  unused     = { "character", 0x9730FEAD },  -- 0x9F0 bytes the game never touches, ours for the marks below
 }
 
 local function entry_of(name) return save.entry(table.unpack(FIELD[name])) end
@@ -107,26 +110,108 @@ function save.events()
   return address
 end
 
+-- What a cheat unlocks is there while you play and isn't saved: it gets a mark, and mods/cheat_unlocks leaves everything with one out of
+-- the save file. That is for characters, clothing, training and dragon balls. When the game itself gives the same thing, the mark goes.
+-- What the Save Editor, the QR codes and mods give has none.
+unlocks = {}
+local MARKS = { any = 0x0, clothing = 0x4, trainings = 0x18, dragon_balls = 0x28, SIZE = 0x2C }  -- in the unused field, as cheat_unlocks.c has them
+local MARK, MARKED, HAD_ORDER, OLD_FLAGS = 0xE, 0x80, 0x40, 0x3F  -- of a character: a byte of the entry, with the flags from before
+local by_cheat = false
+
+local cheat_ends = setmetatable({}, { __close = function() by_cheat = false end })
+local add_cheat = cheat
+function cheat(description)
+  local run = description.run
+  if type(run) == "function" then
+    description.run = function(...)
+      local _ <close> = cheat_ends  -- also when it stops in the middle
+      by_cheat = true
+      return run(...)
+    end
+  end
+  return add_cheat(description)
+end
+
+local function marks()
+  local address = data_of("unused")
+  return address
+end
+
+-- sets these bits of a word of the save. `mark`: where in the marks its bits are
+function unlocks.bits(address, bits, mark)
+  local now = mem.read32(address)
+  local new = bits & ~now
+  mark = marks() + mark
+  if not by_cheat then
+    mem.write32(mark, mem.read32(mark) & ~bits)
+  elseif new ~= 0 then
+    mem.write32(mark, mem.read32(mark) | new)
+    mem.write32(marks() + MARKS.any, 1)
+  end
+  if new ~= 0 then mem.write32(address, now | bits) end
+end
+
+-- change() changes the flags of this character
+local function unlocks_character(entry, change)
+  local old, flags = mem.read8(entry + MARK), mem.read8(entry + 0xC)
+  local had_order = mem.read16(entry + 0xA) ~= 0xFFFF and HAD_ORDER or 0  -- its place in the list
+  change()
+  if not by_cheat then
+    mem.write8(entry + MARK, 0)
+  elseif old ~= 0 then
+    mem.write8(entry + MARK, old)
+  elseif mem.read8(entry + 0xC) ~= flags then
+    mem.write8(entry + MARK, MARKED | had_order | flags & OLD_FLAGS)
+    mem.write32(marks() + MARKS.any, 1)
+  end
+end
+
+-- everything that has a mark becomes the save's own
+function unlocks.keep()
+  local all = marks()
+  if mem.read32(all + MARKS.any) == 0 then return end
+  local owned, size = data_of("owned")
+  for entry = owned, owned + size - 16, 16 do
+    if mem.read8(entry + MARK) ~= 0 then mem.write8(entry + MARK, 0) end
+  end
+  for offset = 0, MARKS.SIZE - 4, 4 do mem.write32(all + offset, 0) end
+end
+
+function unlocks.trainings()
+  local trainings = save.events() + EVENT.trainings
+  for word = 0, 3 do unlocks.bits(trainings + word * 4, 0xFFFFFFFF, MARKS.trainings + word * 4) end
+end
+
+-- ball 1 to 7
+function unlocks.dragon_ball(ball)
+  local address, mark = save.events() + EVENT.dragon_balls + (ball - 1) * 4, marks() + MARKS.dragon_balls
+  if mem.read32(address) ~= 0 then return end
+  mem.write32(address, 1)
+  mem.write32(mark, mem.read32(mark) | 1 << (ball - 1))
+  mem.write32(marks() + MARKS.any, 1)
+end
+
 -- energy 1 to 5
 function save.set_energy(energy, value) mem.write32(save.events() + EVENT.energies + (energy - 1) * 4, value) end
 
 -- owns the pieces of clothing with these numbers, 0 to 133
 CLOTHES = 134
 function save.own_clothing(...)
-  local bits = data_of("clothing") + 0x14
-  for _, item in ipairs { ... } do
-    local byte = bits + (item >> 3)
-    mem.write8(byte, mem.read8(byte) | 1 << (item & 7))
-  end
+  local owned, words = data_of("clothing") + 0x14, {}
+  for _, item in ipairs { ... } do words[item >> 5] = (words[item >> 5] or 0) | 1 << (item & 31) end
+  for word, bits in pairs(words) do unlocks.bits(owned + word * 4, bits, MARKS.clothing + word * 4) end
 end
 
--- puts a special move in every free slot of the storage
+-- puts a special move in the free slots of the storage, at most 30 of it: the game has 30 slots, the port thousands
 function save.fill_moves(id)
-  local SLOTS = 30
-  local storage = data_of("moves") + 0x40  -- +0 how many, +4 their ids, u16
-  local count = mem.read8(storage)
-  for slot = count, SLOTS - 1 do mem.write16(storage + 4 + slot * 2, id) end
-  if count < SLOTS then mem.write8(storage, SLOTS) end
+  local MOST = 30
+  local field, size = data_of("moves")
+  local storage = field + 0x40  -- +0 how many, +4 their ids, u16
+  local slots = (size - 0x44) // 2
+  local count = mem.read32(storage)
+  local filled = math.min(slots, count + MOST)
+  for slot = count, filled - 1 do mem.write16(storage + 4 + slot * 2, id) end
+  if filled > count then mem.write32(storage, filled) end
 end
 
 -- puts a character on a team, team 1 is A, slot from 1
@@ -179,14 +264,23 @@ function characters.met(entry) return mem.read8(entry + 0xC) & 1 ~= 0 end
 function characters.recruited(entry) return mem.read8(entry + 0xC) & RECRUITED == RECRUITED end
 
 -- marks a character as met, with the game's function for it
-function characters.meet(id) game.call(FUNCTION.own_character, entry_of("owned") + 8, id) end
+function characters.meet(id)
+  local index = characters.index(id)
+  local function meet() game.call(FUNCTION.own_character, entry_of("owned") + 8, id) end
+  if index then unlocks_character(characters.entry(index), meet) else meet() end
+end
 
 -- makes a character join, false when it already had
 function characters.recruit(index)
   local entry = characters.entry(index)
-  if characters.recruited(entry) then return false end
-  characters.meet(mem.read32(game.call(FUNCTION.record_of_index, parameters(), index)))
-  mem.write8(entry + 0xC, mem.read8(entry + 0xC) | RECRUITED)
+  if characters.recruited(entry) then
+    if not by_cheat then mem.write8(entry + MARK, 0) end
+    return false
+  end
+  unlocks_character(entry, function()
+    game.call(FUNCTION.own_character, entry_of("owned") + 8, mem.read32(game.call(FUNCTION.record_of_index, parameters(), index)))
+    mem.write8(entry + 0xC, mem.read8(entry + 0xC) | RECRUITED)
+  end)
   return true
 end
 
@@ -534,6 +628,32 @@ local function qr_values(character, entry)
   if mem.read32(entry) < LEVEL.THIRTY then characters.set_experience(entry, LEVEL.THIRTY) end
 end
 
+-- Characters a mission gives, for a save that has the mission done and never met them. A mission can't be done again, so they
+-- would be out of reach: seen with Pinich No.003, the third reward of main mission 52 (user, 2026-12-29)
+local MISSION_REWARDS = {
+  { mission = 0xB944DD53, id = 0x4440 },  -- both from the game's adventure/comm/ev_mission.bin
+}
+-- in the events field, as 0x17FE00 looks for a mission that is done
+local MISSIONS = { count = 0x100, size = 0xC, flags = 0x10, id = 0x18, DONE = 2 }
+
+local function mission_done(mission)
+  local events = save.events()
+  for number = 0, MISSIONS.count - 1 do
+    local at = events + number * MISSIONS.size
+    if mem.read32(at + MISSIONS.id) == mission then return mem.read8(at + MISSIONS.flags) & MISSIONS.DONE ~= 0 end
+  end
+  return false
+end
+
+-- ids, and behind them those of done missions
+local function with_mission_rewards(ids)
+  local all = table.move(ids, 1, #ids, 1, {})
+  for _, reward in ipairs(MISSION_REWARDS) do
+    if mission_done(reward.mission) then all[#all + 1] = reward.id end
+  end
+  return all
+end
+
 -- The game without its update has no reward page: there they join quietly, once a main character has its name.
 -- Never done, as a new game may be started later and has none of them
 function joins.without_page(ids)
@@ -545,7 +665,7 @@ function joins.without_page(ids)
       print(("joins: character %X arrives"):format(character.id))
     end
   end
-  for _, id in ipairs(ids) do
+  for _, id in ipairs(with_mission_rewards(ids)) do
     local index = characters.index(id)
     if index and not characters.met(characters.entry(index)) then
       characters.recruit(index)
@@ -555,7 +675,8 @@ function joins.without_page(ids)
   return false
 end
 
--- ids: list of character ids. Gives the ones never met, 10 at a time, and those of the QR codes. true when none is left to give
+-- ids: list of character ids. Gives the ones never met, 10 at a time, those of the QR codes and what done missions still owe.
+-- true when none is left to give
 function joins.step(ids)
   if LOGO.text_name == 0 then return joins.without_page(ids) end
   local start = title_start_page()
@@ -571,7 +692,7 @@ function joins.step(ids)
       levels[character.id] = qr.LEVEL
     end
   end
-  for _, id in ipairs(ids) do
+  for _, id in ipairs(with_mission_rewards(ids)) do
     local index = characters.index(id)
     if index and not joins.given[id] and not characters.met(characters.entry(index)) and #giving < TITLE.MOST_REWARDS then
       giving[#giving + 1] = id

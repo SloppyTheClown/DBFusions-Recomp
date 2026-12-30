@@ -18,6 +18,8 @@ use zakuro_fs::cpk_layer::{CpkFile, FileData};
 
 #[path = "artwork.rs"]
 pub mod artwork;
+#[path = "button_files.rs"]
+pub mod button_files;
 #[path = "avatars.rs"]
 pub mod avatars;
 #[path = "battle.rs"]
@@ -28,6 +30,8 @@ mod characters;
 pub mod character_editor;
 #[path = "character_preview.rs"]
 pub mod character_preview;
+#[path = "character_limit.rs"]
+pub mod character_limit;
 #[path = "character_names.rs"]
 pub mod character_names;
 #[path = "features.rs"]
@@ -716,7 +720,7 @@ fn tables(
             Some(file) => {
                 let mut content = vec![0; file.data.size() as usize];
                 file.data.read(0, &mut content);
-                Some(content)
+                Some(character_limit::fitting(path, content))
             }
             None => read_game(path),
         }

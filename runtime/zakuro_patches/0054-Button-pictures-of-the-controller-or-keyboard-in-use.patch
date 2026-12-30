@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 15:21:43 -0500
+Subject: [PATCH] Button pictures of the controller or keyboard in use
+
+---
+ crates/zakuro-core/src/mods.rs  |  1 +
+ crates/zakuro-gpu/src/lib.rs    |  1 +
+ crates/zakuro-gpu/src/pack.rs   | 14 ++++++++++++--
+ crates/zakuro-gpu/src/raster.rs | 19 ++++++++++++++++++-
+ crates/zakuro/src/gamepad.rs    | 22 +++++++++++++++++++++-
+ crates/zakuro/src/lib.rs        | 15 ++++++++++++++-
+ crates/zakuro/src/menus.rs      | 14 ++++++++++++++
+ crates/zakuro/src/settings.rs   |  5 +++++
+ 8 files changed, 86 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 38cab77..2e09772 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -189,6 +189,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     packages::portraits::begin(data_dir, &files, &read_many);
+     packages::fonts::begin(&files, &read_many);
+     packages::artwork::begin(&files, &read_many);
++    packages::button_files::begin(&read_many);
+     FILES_STAMP.store(stamp_of(files.iter().map(|file| (file.path.as_str(), file.data.size()))), Ordering::Relaxed);
+     if !dir.is_dir() && files.is_empty() {
+         return;
+diff --git a/crates/zakuro-gpu/src/lib.rs b/crates/zakuro-gpu/src/lib.rs
+index 6506f5d..200918a 100644
+--- a/crates/zakuro-gpu/src/lib.rs
++++ b/crates/zakuro-gpu/src/lib.rs
+@@ -14,6 +14,7 @@ mod interpolation;
+ pub mod lighting;
+ pub mod pack;
+ pub mod letters;
++pub mod buttons;
+ pub mod photo;
+ mod neural;
+ pub mod smooth;
+diff --git a/crates/zakuro-gpu/src/pack.rs b/crates/zakuro-gpu/src/pack.rs
+index 669ec84..343865c 100644
+--- a/crates/zakuro-gpu/src/pack.rs
++++ b/crates/zakuro-gpu/src/pack.rs
+@@ -42,8 +42,12 @@ enum Source {
+     /// the file, and if its rows are stored bottom up, so they get flipped on reading
+     File(PathBuf, bool),
+     Menu(Menu),
++    /// drawn when it's needed, see buttons
++    Drawn(Draw),
+ }
+ 
++pub(crate) type Draw = Box<dyn Fn() -> Picture + Send + Sync>;
++
+ /// a menu's texture that gets a smooth picture
+ struct Menu {
+     texture: Texture,
+@@ -163,6 +167,11 @@ impl Material {
+         Material { hash, source: Source::File(path, false), state: Mutex::new(State::OnDisk) }
+     }
+ 
++    /// a picture of the port's own, hash tells it apart from all others
++    pub(crate) fn drawn(hash: u64, draw: Draw) -> Material {
++        Material { hash, source: Source::Drawn(draw), state: Mutex::new(State::OnDisk) }
++    }
++
+     /// the smooth picture of a menu's texture, may_change keeps it in memory for changed
+     pub fn smooth(hash: u64, texture: Texture, method: Method, may_change: bool) -> Material {
+         let look = Look { method: method.of(&texture), gray: smooth::is_gray(&texture.texels) };
+@@ -193,7 +202,7 @@ impl Material {
+     /// has its texture been the same for long enough to be worth a picture
+     pub fn is_settled(&self) -> bool {
+         match &self.source {
+-            Source::File(..) => true,
++            Source::File(..) | Source::Drawn(_) => true,
+             Source::Menu(menu) => menu.before.is_some() || menu.since.elapsed() >= SETTLED,
+         }
+     }
+@@ -201,7 +210,7 @@ impl Material {
+     /// the hash of the texture this one was b4 it changed, whose picture isn't needed any more once this one's is there
+     pub fn before(&self) -> Option<u64> {
+         match &self.source {
+-            Source::File(..) => None,
++            Source::File(..) | Source::Drawn(_) => None,
+             Source::Menu(menu) => menu.before,
+         }
+     }
+@@ -239,6 +248,7 @@ impl Material {
+     fn read(&self, kept: u32) {
+         let read = match &self.source {
+             Source::File(path, flipped) => read_png(path, *flipped, kept),
++            Source::Drawn(draw) => Ok(draw()),
+             Source::Menu(menu) => {
+                 let start = Instant::now();
+                 let picture = smooth::picture(&menu.texture, menu.look);
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index bd6db29..a35a4e7 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1592,6 +1592,8 @@ pub struct TextureCache {
+     photos: u64,
+     /// and letters::changes
+     letters: u64,
++    /// and buttons::changes
++    buttons: u64,
+ }
+ 
+ /// addr, format, width, height and how many sizes
+@@ -1647,6 +1649,16 @@ impl TextureCache {
+             self.letters = letters;
+             self.forget();
+         }
++        let buttons = crate::buttons::changes();
++        if self.buttons != buttons {
++            self.buttons = buttons;
++            // as with the photos below
++            self.entries.retain(|&(_, _, width, height, _), entry| {
++                let stays = !crate::buttons::may_show(width, height);
++                self.texels -= if stays { 0 } else { entry.texels.len() };
++                stays
++            });
++        }
+         let photos = crate::photo::changes();
+         if self.photos != photos {
+             self.photos = photos;
+@@ -1778,7 +1790,9 @@ fn picture_for(
+     if crate::pack::recording() {
+         crate::pack::record(data, texels, format, width, height);
+     }
+-    pack.and_then(|pack| pack.find(data, format, width, height, rows)).or_else(|| crate::photo::find(data, format, width, height))
++    pack.and_then(|pack| pack.find(data, format, width, height, rows))
++        .or_else(|| crate::photo::find(data, format, width, height))
++        .or_else(|| crate::buttons::find(data, texels, width, height))
+ }
+ 
+ /// the most texels of a texture that gets a smooth picture, a sheet of 1024x512
+@@ -1794,6 +1808,9 @@ fn smooth_picture(
+     before: Option<(Arc<crate::pack::Material>, Part)>,
+ ) -> Option<Arc<crate::pack::Material>> {
+     let (_, format, width, height, levels) = key;
++    if let Some(sheet) = crate::buttons::in_sheet(hash, texels, width, height, method) {
++        return Some(Arc::new(sheet));
++    }
+     // a menu's pictures have the one size
+     if levels != 1 || width < 8 || height < 8 || width * height > SMOOTH_TEXELS || crate::smooth::is_left_alone(hash) {
+         return None;
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 02caea7..617ec29 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -4,6 +4,7 @@
+ use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
++use crate::button_pictures::Device;
+ use crate::pro_controller::{is_pro_controller, Controllers, Report};
+ use crate::settings::PadButtons;
+ 
+@@ -18,6 +19,8 @@ pub struct Gamepads {
+     pro: Controllers,
+     /// the buttons they held at the last poll, to tell which got pressed since
+     pro_held: Vec<Button>,
++    /// the kind of the one used since the last take_used
++    used: Option<Device>,
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -30,13 +33,18 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new() }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), used: None }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+         self.buttons = buttons;
+     }
+ 
++    /// what kind of controller was used since the last call, if any
++    pub fn take_used(&mut self) -> Option<Device> {
++        self.used.take()
++    }
++
+     /// takes in what the controllers did since the last call and returns the buttons pressed meanwhile
+     pub fn poll(&mut self) -> Vec<Button> {
+         let mut pressed = Vec::new();
+@@ -45,6 +53,15 @@ impl Gamepads {
+             // connected_gamepad, not gamepad: gilrs can hand out an event of a controller it has no data for yet (Steam's
+             // virtual pads come and go), and gamepad() then panics with an index out of bounds (user's crash 2026-12-20)
+             while let Some(event) = gilrs.next_event() {
++                let is_used = match event.event {
++                    EventType::ButtonPressed(..) => true,
++                    // a stick that is held somewhere, not one that rests a bit off center
++                    EventType::AxisChanged(_, value, _) => value.abs() > 0.5,
++                    _ => false,
++                };
++                if let Some(pad) = gilrs.connected_gamepad(event.id).filter(|pad| is_used && !left_out(pad, &reports)) {
++                    self.used = Some(Device::of_controller(pad.vendor_id(), pad.name()));
++                }
+                 match event.event {
+                     EventType::ButtonPressed(button, _)
+                         if !gilrs.connected_gamepad(event.id).is_some_and(|pad| left_out(&pad, &reports)) =>
+@@ -60,6 +77,9 @@ impl Gamepads {
+                 }
+             }
+         }
++        if reports.iter().any(|report| !report.buttons.is_empty() || report.left[0].hypot(report.left[1]) > 0.5) {
++            self.used = Some(Device::Nintendo);
++        }
+         let held: Vec<Button> = reports.iter().flat_map(|report| report.buttons.iter().copied()).collect();
+         pressed.extend(held.iter().filter(|button| !self.pro_held.contains(button)));
+         self.pro_held = held;
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 75d21ed..a0f2752 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -24,6 +24,7 @@ mod present;
+ mod pro_controller;
+ mod radar;
+ mod back_button;
++mod button_pictures;
+ mod radar_case;
+ #[allow(dead_code)]
+ mod recompile;
+@@ -295,6 +296,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         audio: None,
+         mouse_down: false,
+         tilting_from: None,
++        last_used: Default::default(),
+         cursor: (0.0, 0.0),
+         last_title_update: Instant::now(),
+         next_frame: Instant::now(),
+@@ -639,6 +641,8 @@ struct App {
+     mouse_down: bool,
+     /// where the pointer was when the right button went down, it tilts the console while held
+     tilting_from: Option<(f32, f32)>,
++    /// what the player pressed last, the game shows its buttons
++    last_used: button_pictures::Device,
+     cursor: (f32, f32),
+     last_title_update: Instant,
+     /// when the next frame is due
+@@ -865,6 +869,9 @@ impl ApplicationHandler for App {
+             WindowEvent::MouseInput { state, button, .. } => {
+                 if button == MouseButton::Left {
+                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
++                    if self.mouse_down {
++                        self.last_used = button_pictures::Device::Keyboard;
++                    }
+                     // the large map takes touches itself ("Help", another view), a click beside it closes it
+                     if self.mouse_down && self.map_place().is_some_and(|(top, map)| match self.map_is_large {
+                         true => !self.large_map_touched().is_some_and(|picture| has(picture, self.cursor)),
+@@ -1458,6 +1465,9 @@ impl App {
+         if code == hotkeys.blow && !event.repeat && ((is_hotkey && to_game) || !pressed) {
+             self.blow(pressed);
+         }
++        if to_game && pressed && self.settings.keys.binds(code) {
++            self.last_used = button_pictures::Device::Keyboard;
++        }
+         // letting go always gets thru, so no button stays held
+         if to_game || !pressed {
+             self.keyboard.key(event.physical_key, pressed);
+@@ -1466,7 +1476,9 @@ impl App {
+ 
+     /// takes in the controllers' buttons, a binding waiting for one takes it, and Home opens and closes the menu over the game
+     fn poll_gamepads(&mut self) {
+-        for button in self.gamepads.poll() {
++        let pressed = self.gamepads.poll();
++        self.last_used = self.gamepads.take_used().unwrap_or(self.last_used);
++        for button in pressed {
+             if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                     *bound = button;
+@@ -2261,6 +2273,7 @@ impl App {
+             let scale = if game.system.gpu.draws_on_gpu() { game.system.gpu.scale() } else { 0 };
+             portraits::set(self.settings.sharp_portraits && game.replay.is_none(), scale);
+             zakuro_gpu::letters::set_on(self.settings.sharp_letters && scale > 1);
++            zakuro_gpu::buttons::show(button_pictures::signs(self.settings.button_pictures, self.last_used, &self.settings.keys, &self.settings.pad));
+             let text = overlay.frame(&mut game.system.memory);
+             self.overlay_corner = text.corner;
+             let pressed = !input.buttons.is_empty() || input.touch.is_some() || input.circle_x.hypot(input.circle_y) > 0.3;
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index cd14b4f..f3000eb 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -16,6 +16,7 @@ pub mod save_editor_window;
+ use crate::library::{Game, Library, ICON_SIZE};
+ use crate::recompile::{Job, Stage, Wanted};
+ use crate::gamepad::button_name;
++use crate::button_pictures::ButtonPictures;
+ use crate::settings::{
+     Hotkeys,
+     game_key, CameraSource, Filter, GameSettings, Keys, Language, MenuPictures, MicrophoneSource, Orientation, PadButtons, Renderer, Screens, Settings, Stereo3d, TopShape,
+@@ -1155,6 +1156,7 @@ impl Menus {
+                             ui.add_enabled_ui(settings.resolution != 1, |ui| menu_pictures(ui, &mut settings.menu_pictures));
+                             sharp_portraits(ui, &mut settings.sharp_portraits);
+                             ui.add_enabled_ui(settings.resolution != 1, |ui| sharp_letters(ui, &mut settings.sharp_letters));
++                            button_pictures(ui, &mut settings.button_pictures);
+                         });
+                         let interpolates = settings.hardware_rasterizer && settings.renderer == Renderer::Vulkan;
+                         ui.add_enabled_ui(interpolates, |ui| interpolation(ui, &mut settings.frame_interpolation));
+@@ -1555,6 +1557,18 @@ fn sharp_letters(ui: &mut egui::Ui, value: &mut bool) {
+     );
+ }
+ 
++fn button_pictures(ui: &mut egui::Ui, value: &mut ButtonPictures) {
++    egui::ComboBox::from_label("Button pictures")
++        .selected_text(value.name())
++        .show_ui(ui, |ui| {
++            for pictures in ButtonPictures::ALL {
++                ui.selectable_value(value, pictures, pictures.name());
++            }
++        })
++        .response
++        .on_hover_text("Where the game shows a button, it can show the one of your controller or keyboard that you have to press, as set under Controls. \"What you use\" changes with what you pressed last. Some controllers say they are an Xbox one, choose yours here then.");
++}
++
+ fn menu_pictures(ui: &mut egui::Ui, value: &mut MenuPictures) {
+     egui::ComboBox::from_label("Menu pictures")
+         .selected_text(value.name())
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 1179508..8145877 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -3,6 +3,7 @@
+ use std::path::{Path, PathBuf};
+ 
+ use gilrs::Button;
++use crate::button_pictures::ButtonPictures;
+ use serde::{Deserialize, Serialize};
+ use winit::keyboard::KeyCode;
+ use zakuro_core::services::hid::PadState;
+@@ -643,6 +644,9 @@ pub struct Settings {
+     pub sharp_portraits: bool,
+     /// draw the game's letters from a scalable font, see zakuro_gpu::letters
+     pub sharp_letters: bool,
++    /// whose buttons the game shows, see button_pictures
++    #[serde(deserialize_with = "or_default")]
++    pub button_pictures: ButtonPictures,
+     /// draw a picture in between each two of a game at 30 fps
+     pub frame_interpolation: bool,
+     /// run a game's recompiled code when it has some, instead of interpreting everything
+@@ -779,6 +783,7 @@ impl Default for Settings {
+             texture_packs: true,
+             sharp_portraits: true,
+             sharp_letters: true,
++            button_pictures: ButtonPictures::default(),
+             menu_pictures: MenuPictures::default(),
+             frame_interpolation: false,
+             recompiled: true,

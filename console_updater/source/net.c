@@ -55,6 +55,10 @@ static bool declined;               // a newer version of this program was not w
 
 static u64 now(void) { return svcGetSystemTick() / TICKS_PER_MS; }
 
+// where the time of a transfer went, in ms: the PC writes it into its log. Without it nobody could tell the network from the card
+static struct { u64 read, checked, written, waited, installed; } spent;
+#define TIMED(part, what) ({ u64 begun = now(); __typeof__(what) got = (what); spent.part += now() - begun; got; })
+
 // ---- messages. A socket error or silence ends the session: false all the way up
 
 /// also when the connection was cut off: there is nothing to read then, and only send or recv say so. Without it a session of a PC that
@@ -295,14 +299,18 @@ static bool receive(const char **error)
 		while (first < arrived) place += offer.chunks[first++].length;
 	memcpy(arrived_id, id, SHA_SIZE);
 	arrived = first;
+	memset(&spent, 0, sizeof spent);
+	blocks_forget();
 	set_phase(CHECKING, place, offer.size);
 	// an interrupted build: go on behind the last piece that is right
-	while (resume && first < offer.count && !read_at(part, place, piece, offer.chunks[first].length) && good(&offer.chunks[first])) {
+	while (resume && first < offer.count && !TIMED(read, read_ahead(part, place, piece, offer.chunks[first].length)) && TIMED(checked, good(&offer.chunks[first]))) {
 		place += offer.chunks[first++].length;
 		arrived = first;
 		set_phase(CHECKING, place, offer.size);
 		if (!report(2, place, offer.size, false)) goto lost;
 	}
+	blocks_forget();   // the next file to be read is the copy
+	if ((*error = write_behind_start(part, place))) goto lost;
 	if (cache_table(&cached) && !open_cache(&cache)) {
 		u64 at = 0;
 		for (u32 i = 0; i < cached.count; i++) order[i] = i, places[i] = at, at += cached.chunks[i].length;
@@ -322,18 +330,18 @@ static bool receive(const char **error)
 		if (app.quit || app.woke) goto lost;
 		if (from_pc) {
 			u32 number;
-			if (!hear(DATA, &length)) goto lost;
+			if (!TIMED(waited, hear(DATA, &length))) goto lost;
 			memcpy(&number, frame, 4);
 			if (length != 4 + chunk->length || number != i) goto lost;
 			memcpy(piece, frame + 4, chunk->length);
 		} else {
-			*error = read_at(cache, in_cache(chunk, order, places), piece, chunk->length);
+			*error = TIMED(read, read_ahead(cache, in_cache(chunk, order, places), piece, chunk->length));
 		}
-		if (!*error && !good(chunk)) {
+		if (!*error && !TIMED(checked, good(chunk))) {
 			*error = from_pc ? "A piece arrived damaged, trying again" : "The old copy was damaged, trying again without it";
 			if (!from_pc) cache_drop();
 		}
-		if (!*error) *error = write_at(part, place, piece, chunk->length);
+		if (!*error) *error = TIMED(written, write_behind(part, piece, chunk->length));
 		if (*error) goto lost;
 		place += chunk->length;
 		arrived = i + 1;
@@ -342,11 +350,16 @@ static bool receive(const char **error)
 	}
 	if (cache) FSFILE_Close(cache);
 	arrived = 0;
+	if ((*error = write_behind_end(part))) {
+		FSFILE_Close(part);
+		return false;
+	}
 	*error = part_finish(part);
 	return !*error;
 
 lost:
 	if (cache) FSFILE_Close(cache);
+	if (write_behind_end(part)) arrived = 0;   // what is on the card is looked at anew then
 	FSFILE_Flush(part);
 	FSFILE_Close(part);
 	return false;
@@ -457,12 +470,16 @@ static void install(void)
 	aptSetSleepAllowed(false);
 	set_phase(INSTALLING, 0, 1);
 	if (connection >= 0) report(3, 0, 1, true);
-	const char *error = install_cache(installing);
+	const char *error = TIMED(installed, install_cache(installing));
 	aptSetSleepAllowed(true);
 	aptSetHomeAllowed(true);
 	if (error) say(true, "%s. Press Y to install the copy on the SD card again.", error);
 	else say(false, "%s is installed", state.installed_name);
-	if (connection >= 0) result(error ? DONE_FAILED : DONE_INSTALLED, error ? error : state.installed_name);
+	char words[160];
+	// the PC shows the build's name itself; this goes into its log
+	snprintf(words, sizeof words, "SD card read %lu s, checked %lu s, written %lu s, waited for the PC %lu s, installed %lu s", (unsigned long)(spent.read / 1000),
+	         (unsigned long)(spent.checked / 1000), (unsigned long)(spent.written / 1000), (unsigned long)(spent.waited / 1000), (unsigned long)(spent.installed / 1000));
+	if (connection >= 0) result(error ? DONE_FAILED : DONE_INSTALLED, error ? error : words);
 	LightLock_Lock(&app.lock);
 	app.have_cache = cache_table(&cached);
 	LightLock_Unlock(&app.lock);
@@ -696,7 +713,11 @@ static bool net_open(void)
 		net_close();
 		return false;
 	}
+#ifdef LOOPBACK   // the emulator has none: an example, for the pictures in the wiki
+	struct in_addr address = {htonl(0xC0A80114)};   // 192.168.1.20
+#else
 	struct in_addr address = {gethostid()};
+#endif
 	LightLock_Lock(&app.lock);
 	snprintf(app.address, sizeof app.address, "%s", inet_ntoa(address));
 	LightLock_Unlock(&app.lock);

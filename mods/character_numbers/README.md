@@ -18,4 +18,5 @@ number as on the dark cards of the list, also for characters that mods add. All 
 | 0x3AE860 (screen, index, ., ., say when empty) | the same by index, -1 for none; the Character List uses this one. It writes the "???" of characters that the player hasn't met itself |
 | 0x3AD320 (screen, page) | not changed: the functions we call return here, because code.bin has no lone `bx lr` left for it |
 
+* A character you never met has "???" as the profile. The mod writes under it where to find that character, from `../character_hints`.
 * Nothing is written to the save. `FUSIONS_OVERRIDE=original` turns it off. There is no switch in the mod loader.

@@ -13,7 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 
-extern const char online_version[], online_relay[];     /* build_code.py: the port's VERSION, host:port */
+extern const char online_relay[];                       /* build_code.py: host:port */
+extern const uint32_t shared_own[][6], shared_own_count;/* build_code.py: what our mods add, see shared.c */
 enum { ROOM_VERSION = 3, RELAY_VERSION = 1 };           /* wire.rs */
 static const char RELAY_FILE[] = "/3ds/DBFusions_online.txt";   /* another host:port in its first line */
 
@@ -467,12 +468,14 @@ static void message_came(Reader *from) {
         add_number(&message, TO_PLAYING);
         add_text(&message, "Dragon Ball Fusions");
         message_end(BINARY);
-        /* An empty list of what our mods add. It has to be said: who says nothing is taken for one who has the same as the others */
-        static const uint8_t no_mods[] = {0};
+        /* What our mods add, also when it is nothing: who says nothing is taken for one who has the same as the others */
+        online_begin(0);
+        put_number(shared_own_count);
+        for (uint32_t i = 0; i < shared_own_count; i++) for (int j = 0; j < 6; j++) put_number(shared_own[i][j]);
         message_begin();
         add_number(&message, TO_CONTENT);
-        add_number(&message, sizeof no_mods);
-        add(&message, no_mods, sizeof no_mods);
+        add_number(&message, body.size);
+        add(&message, body.bytes, body.size);
         message_end(BINARY);
         step = INSIDE;
         in_room = 1;
@@ -488,6 +491,7 @@ static void message_came(Reader *from) {
             take_block(from, &size);
         }
         if (!from->bad) wireless_members(here, (int)count);
+        if (count < 2) shared_forget();
     } else if (kind == FROM_PACKET) {
         uint8_t mac[6];
         memcpy(mac, take_bytes(from, sizeof mac), sizeof mac);
@@ -497,16 +501,25 @@ static void message_came(Reader *from) {
     }
 }
 
-/* the relay's WebSocket messages out of what came. One that is too long for us (another player's list of mods) is left out */
+/* the relay's WebSocket messages out of what came. Another player's list of mods can be longer than `in` and goes on to shared.c as it
+ * comes; anything else that is too long is left out */
 enum { IN_SIZE = 0x1800 };
 static uint8_t in[IN_SIZE];
-static uint32_t in_size, skipping;
+static uint32_t in_size, skipping, list_left;
 static int messages_read(void) {                /* 0: the relay ends the connection */
     uint32_t at = 0;
     for (;;) {
         uint32_t gone = in_size - at < skipping ? in_size - at : skipping;
         skipping -= gone;
         at += gone;
+        if (list_left) {
+            uint32_t piece = in_size - at < list_left ? in_size - at : list_left;
+            shared_take(in + at, piece);
+            at += piece;
+            list_left -= piece;
+            if (list_left) break;
+            shared_end();
+        }
         uint32_t there = in_size - at, head = 2;
         if (there < head) break;
         uint32_t kind = in[at] & 15, size = in[at + 1] & 0x7F;
@@ -516,6 +529,16 @@ static int messages_read(void) {                /* 0: the relay ends the connect
             if (there < head) break;
             size = 0;
             for (uint32_t i = 0; i < length_bytes; i++) size = size << 8 | in[at + 2 + i];
+            if (size > 0x100000) return 0;      /* the relay sends 64 KB at most, and head + size has to fit in 32 bits */
+        }
+        if (kind == BINARY && size && step == INSIDE) {
+            if (there == head) break;
+            if (in[at + head] == FROM_CONTENT) {
+                shared_begin();
+                at += head;
+                list_left = size;
+                continue;
+            }
         }
         if (head + size > IN_SIZE) {
             skipping = head + size;
@@ -570,8 +593,8 @@ static int send_all(int which, const uint8_t *bytes, uint32_t size) {
     return !size;
 }
 static void ask_for_match(void) {
-    char game[48];
-    snprintf(game, sizeof game, "00040000001AA900-%s", online_version);     /* online.rs, game_key */
+    /* online.rs, game_key: the game and its version, not the port's. This build is always the American v2.2.0 */
+    static const char game[] = "00040000001AA900-2.2.0";
     message_begin();
     add_number(&message, RELAY_VERSION);
     add_text(&message, game);
@@ -584,7 +607,7 @@ static const char *talk(int which) {
     static uint8_t going[PIECE];
     int answered = 0;
     uint64_t heard = kernel_ticks();
-    in_size = skipping = 0;
+    in_size = skipping = list_left = 0;
     step = ASKED;
     while (wanted) {
         while (in_size < IN_SIZE) {
@@ -626,10 +649,11 @@ static const char *talk(int which) {
     }
     return 0;
 }
+static const char NO_INTERNET[] = "no internet connection";
 static const char *stay(void) {
     static char text[256];
     uint8_t address[4];
-    if (!wifi_connect()) return "no internet connection";
+    if (!wifi_connect()) return NO_INTERNET;
     if (!sockets_start()) return "no sockets";
     if (!address_of(host, address)) return "the server is not found";
     int which = socket_open();
@@ -658,12 +682,15 @@ static void thread_main(void) {
         online_lock();
         if (in_room) {
             in_room = 0;
+            shared_forget();
             wireless_lost();
         }
         online_unlock();
         if (!why) continue;
         char line[64];
-        snprintf(line, sizeof line, "Online: %s", why);
+        /* without the internet the switch in our menu leaves "Local Multiplayer" to the console's own wireless */
+        if (!strcmp(why, NO_INTERNET)) snprintf(line, sizeof line, "%s", "No internet. L + R + SELECT: settings");
+        else snprintf(line, sizeof line, "Online: %s", why);
         console_notice(line);
         for (int i = 0; i < 50 && wanted; i++) kernel_sleep(100000000);     /* again after 5 s */
     }

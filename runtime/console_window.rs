@@ -60,15 +60,6 @@ fn saves(data_dir: &Path) -> PathBuf {
     data_dir.join("save_backups").join("3ds")
 }
 
-/// for the screen without a running game, which has no menu: true when clicked
-pub fn corner_button(ctx: &egui::Context) -> bool {
-    folder().is_some()
-        && egui::Area::new(egui::Id::new("3ds button"))
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
-            .show(ctx, |ui| ui.button("Nintendo 3DS…").clicked())
-            .inner
-}
-
 impl Console {
     pub fn open(&mut self) {
         self.wanted = true;

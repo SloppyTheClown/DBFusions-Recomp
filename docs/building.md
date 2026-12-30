@@ -56,6 +56,7 @@ To change Zakuro, see [Changing Zakuro](changing-zakuro.md).
 | `battle_forms` | transformations added by mod packages: gives the move, changes hair, eyes and aura | always |
 | `shared_content` | battles and trades with others use only the characters, moves and transformations everyone in the room has | always |
 | `street_pass` | StreetPass messages go to other players over the internet by themselves, and the Ziku-kan Radar finds made-up networks | always |
+| `online_multiplayer` | "Online Multiplayer" in the game finds players over the internet instead of asking for Nintendo's closed servers | always |
 | `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room, the victory pose in the save editor | always |
 | `title_version` | the title screen's version text names the port and its version | always |
 | `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |
@@ -63,8 +64,11 @@ To change Zakuro, see [Changing Zakuro](changing-zakuro.md).
 | `one_screen` | with only the top screen shown, the title's menus, character creation, Photo Fusions, the multiplayer room, battles, the pause menu with its pages, conversation answers and the field's map (in a radar) are on it and clickable | the "Top only" arrangement |
 | `battle_camera` | no frames from a wrong place when a battle's camera changes: before a fighter's commands, after transformations | always |
 | `battle_speed` | holding Start in a battle makes everything run up to four times as fast; not in network battles | always |
-| `character_limit` | 2048 character slots instead of 1088 (experimental) | separate build |
-| `ex_fusion_capacity` | stops a retail buffer overflow with many EX fusions (not tested) | no |
+| `character_limit` | 2496 character slots instead of 1088 | always, in the American v2.2.0 |
+| `ex_fusion_capacity` | room for more EX fusions of one character: 2496 for the created hero (688 in the other versions), 344 for others | always |
+| `ex_fusion_release` | an EX fusion can have a fused character in it, and someone who is in one that no longer exists (its mod is gone) is free again after loading; an orange "!" on the pictures of those who are in one | always |
+| `character_hints` | the texts that say where to find a character; `character_numbers` shows them under the profile of one you never met. Made by `make_hints.py` | always |
+| `cheat_unlocks` | what a cheat unlocks is there while you play and isn't saved, unless the game gives it to you as well | always |
 
 The **Save Editor** (`runtime/save_editor_window.rs`, in the Escape menu) changes the running game's characters, teams, fusions and items.
 

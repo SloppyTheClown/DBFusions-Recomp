@@ -16,7 +16,7 @@ cheat {
 local BATTLE_FUSIONS = { 0x350, 0x360, 0x370, 0x400, 0x420, 0x3850, 0x3860, 0x4390, 0x4400, 0x4410 }
 cheat {
   name = FOLDER .. "All Battle Fusions visible",
-  notes = "As if they have been performed in battle previously. Removes the annoying blanks in the Character List",
+  notes = "As if they have been performed in battle previously. Removes the annoying blanks in the Character List. Not saved",
   every = 10,
   run = function()
     for _, id in ipairs(BATTLE_FUSIONS) do
@@ -29,7 +29,7 @@ cheat {
 local rest = 0  -- frames until it looks again
 cheat {
   name = FOLDER .. "Have All Characters and EX Fusions",
-  notes = "Includes EX Fusions and QR characters. Irreversible, and other players can see the results on your profile's Ally Count. NOT RECOMMENDED!",
+  notes = "Includes EX Fusions and QR characters. They are there while you play and aren't saved, unless you get them in the game as well.",
   run = function()
     if rest > 0 then
       rest = rest - 1

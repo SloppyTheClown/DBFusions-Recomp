@@ -143,10 +143,19 @@ pub fn body_name(build: u32) -> Option<&'static str> {
 const LOOK_SIZE_AT: usize = 0x114;
 const LOOK_GENDER: usize = 0x119;
 const LOOK_RACE: usize = 0x11A;
+/// 1: clothes show their other plain part, where they have two
+const LOOK_OTHER_PARTS: usize = 0x11B;
 const LOOK_PARTS: usize = 0xF8;
 /// as a look's parts are called in mod.json, and for the player
 pub const SLOTS: [(&str, &str); 7] =
     [("body", "Top"), ("leg", "Bottom"), ("head", "Head"), ("hair", "Hair"), ("face", "Face"), ("exfp", "EX bracelet"), ("item", "Item")];
+const HEAD_SLOT: usize = 2;
+const HAIR_SLOT: usize = 3;
+const FACE_SLOT: usize = 4;
+const ITEM_SLOT: usize = 6;
+/// two poses a freeform fusion doesn't take over
+const WHIS_POSE: u8 = 0x2F;
+const TOWA_POSE: u8 = 0x30;
 const NO_PART: u32 = u32::MAX;
 /// SLOTS index of "exfp", and the part kind 6 = exfp (bits 0-3 of a part id) with file 0, variant 0, digit 0
 pub const EX_BRACELET_SLOT: usize = 5;
@@ -156,12 +165,33 @@ pub const NONE: &str = "none";
 pub const COLOURS: [&str; 14] =
     ["Skin", "Gloves", "Hair", "Hair 2", "Top", "Top 2", "Bottom", "Bottom 2", "Boots", "Boots 2", "Tail", "Eyes", "Aura", "Aura 2"];
 
-pub const MOST_FUSIONS: usize = 10;
+/// pairs that become one character: what the page can still show well, the game has room for more
+pub const MOST_FUSIONS: usize = 50;
 pub const MOST_CONDITIONS: usize = 6;
 const FUSIONS: &str = "battle/pac/ex_fusion_chara_no_param.bin";
 const FUSION_ROW: usize = 0x4C;
 /// a row of chara/param/part_v*.bin
 const SHOWN_ROW: usize = 0xF4;
+/// in it: the first plain part it shows, and which of two fused characters' clothes or hair is taken, the higher one's
+const SHOWN_PART: usize = 0x18;
+const SHOWN_PRIORITY: usize = 0x50;
+/// from a plain part's id to the one of its part_v* row
+const SHOWN: u32 = 7;
+/// what a new part of a mod gets (shown_row in parts.rs)
+const USUAL_PRIORITY: u32 = 1;
+/// a row of chara/param/part_head.bin: nothing of the hair is seen under it, and it comes with its own face
+const HEAD_ROW: usize = 0x1C;
+const HEAD_HIDES_HAIR: usize = 0x13;
+const HEAD_HAS_FACE: usize = 0x14;
+
+/// the free fusion's look (428610), by the race of the look: b a h i c
+const VEST_LETTERS: [char; 5] = ['b', 'a', 'h', 'i', 'c'];
+/// whose skin it gets: that of the race with the higher number, the first's when they are the same (5E0F88)
+const SKIN_PRIORITY: [u8; 5] = [1, 0, 2, 3, 4];
+/// the size it gets from the first one's (5E0F70): the odd ones become normal
+const FUSED_SIZE: [u8; 22] = [0, 1, 2, 3, 2, 0, 6, 2, 2, 9, 2, 2, 12, 13, 2, 0, 0, 3, 3, 19, 20, 21];
+/// LOOK_COLOURS that come from the second one: gloves, hair 2, top, bottom 2, boots, eyes. The skin has a rule of its own, the others are the first's
+const SECONDS_COLOURS: [usize; 6] = [1, 3, 4, 7, 8, 11];
 
 /// what a condition's value is
 #[derive(Clone, Copy, PartialEq)]
@@ -238,8 +268,14 @@ pub struct GameData {
     energy: [[u16; 5]; 5],
     /// the game's EX fusions by the character they make, ready to be another character's
     ex_fusions: HashMap<u32, Vec<Fusion>>,
+    /// the created hero's EX fusion with a character, by that character
+    hero_fusions: HashMap<u32, Fusion>,
     /// a voice (base_param +0x20) and its file in sound/, without the .awb
     voice_files: HashMap<u32, String>,
+    /// a part_v* id: its priority in a fusion
+    part_priorities: HashMap<u32, u32>,
+    /// a plain or part_v* head: does it hide the hair, does it come with a face?
+    heads: HashMap<u32, (bool, bool)>,
     /// a model's name in lower case (hair_257a): the characters that wear it, from add_wearer
     model_wearers: HashMap<String, Vec<u32>>,
 }
@@ -422,7 +458,21 @@ impl GameData {
         let fusion_skills = named_moves(fusion_rows().map(|row| word(row, 0xC)).collect());
         let moves = named_moves(learns.values().flatten().map(|learned| learned.id).collect());
         let ex_fusions = game_fusions(fusion_rows());
-        Ok(GameData { rows, descriptions, learns, skills, moves, save_moves, move_group_names, voices, poses, builds, parts, fusion_skills, asked, energy, ex_fusions, voice_files, characters, model_wearers: HashMap::new() })
+        let hero_fusions = game_hero_fusions(fusion_rows());
+        let (mut part_priorities, mut heads) = (HashMap::new(), HashMap::new());
+        if let Ok(Some(table)) = jarc::find(root, "chara/param/part_head.bin") {
+            heads.extend(table.chunks_exact(HEAD_ROW).map(|row| (word(row, 0), (row[HEAD_HIDES_HAIR] != 0, row[HEAD_HAS_FACE] != 0))));
+        }
+        for (kind, _) in SLOTS {
+            let Ok(Some(table)) = jarc::find(root, &format!("chara/param/part_v{kind}.bin")) else { continue };
+            for row in table.chunks_exact(SHOWN_ROW) {
+                part_priorities.insert(word(row, 0), word(row, SHOWN_PRIORITY));
+                if let Some(head) = heads.get(&word(row, SHOWN_PART)).copied().filter(|_| kind == "head") {
+                    heads.insert(word(row, 0), head);
+                }
+            }
+        }
+        Ok(GameData { part_priorities, heads, rows, descriptions, learns, skills, moves, save_moves, move_group_names, voices, poses, builds, parts, fusion_skills, asked, energy, ex_fusions, hero_fusions, voice_files, characters, model_wearers: HashMap::new() })
     }
 
     /// the file in sound/ (without .awb) that has the lines of a voice of the picker
@@ -500,6 +550,21 @@ impl GameData {
     }
 
     /// what a condition can ask for, empty for numbers and characters
+    /// which of two fused characters' parts is taken: the one with the higher number. part: as mod.json has it
+    fn part_priority(&self, part: &str) -> u32 {
+        if part == NONE {
+            return 0;
+        }
+        let id = part_id(part).or_else(|| u32::from_str_radix(part.strip_prefix("0x")?, 16).ok());
+        // the loader gives a character the part_v* row of a plain part (show_parts)
+        let id = id.map(|id| if id & 15 < 8 { id + SHOWN } else { id });
+        id.and_then(|id| self.part_priorities.get(&id).copied()).unwrap_or(USUAL_PRIORITY)
+    }
+
+    fn head(&self, part: &str) -> (bool, bool) {
+        part_id(part).and_then(|id| self.heads.get(&id).copied()).unwrap_or_default()
+    }
+
     pub fn choices(&self, condition: usize) -> &[Named] {
         match CONDITIONS[condition].2 {
             Asks::Move => &self.moves,
@@ -535,23 +600,33 @@ fn game_fusions<'a>(rows: impl Iterator<Item = &'a [u8]>) -> HashMap<u32, Vec<Fu
         if result == 0 || [first, second].contains(&UNUSED_FILLER) || [first, second].contains(&0) {
             continue;
         }
-        let energy: [u16; 5] = std::array::from_fn(|at| half(row, 0x10 + at * 2));
-        // the list of conditions ends w/ the first that has no kind
-        let kinds = row[0x1C..].chunks_exact(8).take_while(|pair| word(pair, 0) != 0);
-        let conditions = kinds.filter_map(|pair| {
-            let kind = (word(pair, 0) as usize).checked_sub(1).filter(|kind| *kind < CONDITIONS.len())?;
-            Some(Condition { kind, value: text_of(&json!(word(pair, 4)), CONDITIONS[kind].2) })
-        });
-        by_result.entry(result).or_default().push(Fusion {
-            key: String::new(),
-            first: character_text(first),
-            second: character_text(second),
-            skill: Some(word(row, 0xC)),
-            energy: Some(energy),
-            conditions: conditions.collect(),
-        });
+        by_result.entry(result).or_default().push(game_fusion(row));
     }
     by_result
+}
+
+/// those of the created hero, who is the first and the result, by the other one
+fn game_hero_fusions<'a>(rows: impl Iterator<Item = &'a [u8]>) -> HashMap<u32, Fusion> {
+    let of_hero = rows.filter(|row| (word(row, 0), word(row, 4)) == (0, 0) && ![0, UNUSED_FILLER].contains(&word(row, 8)));
+    of_hero.map(|row| (word(row, 8), game_fusion(row))).collect()
+}
+
+fn game_fusion(row: &[u8]) -> Fusion {
+    let energy: [u16; 5] = std::array::from_fn(|at| half(row, 0x10 + at * 2));
+    // the list of conditions ends w/ the first that has no kind
+    let kinds = row[0x1C..].chunks_exact(8).take_while(|pair| word(pair, 0) != 0);
+    let conditions = kinds.filter_map(|pair| {
+        let kind = (word(pair, 0) as usize).checked_sub(1).filter(|kind| *kind < CONDITIONS.len())?;
+        Some(Condition { kind, value: text_of(&json!(word(pair, 4)), CONDITIONS[kind].2) })
+    });
+    Fusion {
+        key: String::new(),
+        first: character_text(word(row, 4)),
+        second: character_text(word(row, 8)),
+        skill: Some(word(row, 0xC)),
+        energy: Some(energy),
+        conditions: conditions.collect(),
+    }
 }
 
 /// a part as mod.json has it
@@ -639,11 +714,15 @@ pub struct Edited {
     pub moves: Vec<Move>,
     /// the result of these is this character
     pub fusions: Vec<Fusion>,
+    /// the created hero's EX fusion with this character. None: the one the loader gives every new character, which needs nothing
+    pub with_hero: Option<Fusion>,
     /// the look's file in the package, and what was in it
     look_file: Option<(String, Vec<u8>)>,
     icon: Option<String>,
     /// fields the editor doesn't know
     kept: Vec<Json>,
+    /// what the editor filled in by itself (filled), to tell whether the person has changed anything since
+    untouched: Option<String>,
 }
 
 fn size_of(at: usize) -> usize {
@@ -672,10 +751,101 @@ impl Edited {
             parts: BTreeMap::new(),
             moves: game.learns.get(&like).cloned().unwrap_or_default(),
             fusions: Vec::new(),
+            with_hero: None,
             look_file: None,
             icon: None,
             kept: Vec::new(),
+            untouched: None,
         })
+    }
+
+    /// what a freeform fusion fills in
+    fn filled(&self) -> String {
+        format!("{:?}|{:?}|{:?}|{:?}", &self.row[..IS_FUSION], &self.row[IS_FUSION + 1..], (&self.look, &self.parts), self.moves)
+    }
+
+    /// is everything still as the editor filled it in?
+    pub fn is_untouched(&self) -> bool {
+        self.untouched.as_ref().is_some_and(|before| *before == self.filled())
+    }
+
+    /// Values, look and moves of the game's freeform fusion of these two (Notes: 42835C the values, 428610 the look). Two things are as in
+    /// the game's EX fusions instead: the rank is one above the better one's (651 of 731, freeform it is by chance), and the moves are
+    /// those both learn. Name, texts, fusions and requirements stay
+    pub fn fuse(&mut self, game: &GameData, first: &Edited, second: &Edited) {
+        let fused = self.row[IS_FUSION];
+        // the first one's: race, gender, body, poses, type, voice, skills
+        for (at, size) in FIELDS {
+            self.row[at..at + size].copy_from_slice(&first.row[at..at + size]);
+        }
+        self.row[IS_FUSION] = fused;
+        for at in STRENGTH.iter().flat_map(|(_, low, high)| [Some(*low), *high]).flatten() {
+            self.set(at, ((first.get(at) as u64 + second.get(at) as u64) / 2) as u32);
+        }
+        if [WHIS_POSE, TOWA_POSE].contains(&self.row[POSE]) {
+            self.row[POSE] = 0;
+        }
+        self.set(RANK, (first.get(RANK).max(second.get(RANK)) + 1).min(RANKS.len() as u32 - 1));
+
+        self.look.clone_from(&first.look);
+        self.parts.clear();
+        let gender = Some(first.look[LOOK_GENDER]).filter(|gender| *gender < 2).unwrap_or(0);
+        let race = (first.look[LOOK_RACE] as usize).min(VEST_LETTERS.len() - 1);
+        self.look[LOOK_GENDER] = gender;
+        self.look[LOOK_OTHER_PARTS] = 1;        // the last thing 428610 writes; it changes 44 tops and 22 bottoms
+        self.look[LOOK_SIZE_AT] = FUSED_SIZE.get(first.look[LOOK_SIZE_AT] as usize).copied().unwrap_or(first.look[LOOK_SIZE_AT]);
+        // clothes with a name go before the Metamoran vest, which is for two without
+        let sex = if gender == 0 { 'm' } else { 'f' };
+        let vest_letter = if gender == 1 && race == 4 { 'a' } else { VEST_LETTERS[race] };
+        let vests = [format!("vbody_52_a0_{sex}_{vest_letter}_0"), format!("vleg_52_a0_m_{}_0", VEST_LETTERS[race])];
+        for (slot, vest) in vests.into_iter().enumerate() {
+            let (of_first, of_second) = (first.part(slot), second.part(slot));
+            let part = match (game.part_priority(&of_first), game.part_priority(&of_second)) {
+                (0, 0) => vest,
+                (one, other) if one > other => of_first,
+                (one, other) if one < other => of_second,
+                // the same: the first one's top and the second one's bottom
+                _ => if slot == 0 { of_first } else { of_second },
+            };
+            self.set_part(slot, &part);
+        }
+        let headed = if game.head(&first.part(HEAD_SLOT)).1 { second } else { first };
+        self.set_part(HEAD_SLOT, &headed.part(HEAD_SLOT));
+        self.set_part(FACE_SLOT, &headed.part(FACE_SLOT));
+        let (of_first, of_second) = (first.part(HAIR_SLOT), second.part(HAIR_SLOT));
+        let hair = if game.head(&headed.part(HEAD_SLOT)).0 {
+            NONE.into()
+        } else if game.part_priority(&of_first) > game.part_priority(&of_second) {
+            of_first
+        } else {
+            of_second
+        };
+        self.set_part(HAIR_SLOT, &hair);
+        self.set_part(ITEM_SLOT, NONE);
+        let known: Vec<String> = game.parts[EX_BRACELET_SLOT].iter().map(|choice| choice.part.clone()).collect();
+        // a freeform fusion has none, the game's EX fusions wear it
+        self.set_ex_bracelet(true, &known);
+        for index in SECONDS_COLOURS {
+            self.set_colour(index, second.colour(index));
+        }
+        let skin = |one: &Edited| SKIN_PRIORITY.get(one.look[LOOK_RACE] as usize).copied().unwrap_or(0);
+        if skin(second) > skin(first) {
+            self.set_colour(0, second.colour(0));
+        }
+
+        self.moves.clear();
+        for learned in first.moves.iter().chain(&second.moves) {
+            match self.moves.iter_mut().find(|known| known.id == learned.id) {
+                Some(known) => known.level = known.level.min(learned.level),
+                None => self.moves.push(learned.clone()),
+            }
+        }
+        self.moves.sort_by_key(|learned| learned.level);
+        self.moves.truncate(MOST_MOVES);
+        if !self.is_change {
+            self.like = first.like;
+        }
+        self.untouched = Some(self.filled());
     }
 
     /// values, moves and voice as another character has them; name, texts, look and fusions stay
@@ -839,6 +1009,24 @@ impl Edited {
         }
     }
 
+    /// its own EX fusion with the created hero, starting from that of the character it is like, but without what that one needs
+    pub fn set_with_hero(&mut self, game: &GameData, own: bool) {
+        if !own {
+            self.with_hero = None;
+        } else if self.with_hero.is_none() {
+            let rank = (self.row[RANK] as usize).min(RANKS.len() - 1);
+            let of_like = game.hero_fusions.get(&self.like);
+            self.with_hero = Some(Fusion {
+                key: String::new(),
+                first: HERO.into(),
+                second: format!("@{}", self.key),
+                skill: of_like.and_then(|fusion| fusion.skill).or(game.fusion_skills.first().map(|skill| skill.value)),
+                energy: of_like.and_then(|fusion| fusion.energy).or(Some(game.energy[rank])),
+                conditions: Vec::new(),
+            });
+        }
+    }
+
     pub fn add_pair(&mut self, game: &GameData) {
         let rank = (self.row[RANK] as usize).min(RANKS.len() - 1);
         self.fusions.push(Fusion {
@@ -897,11 +1085,15 @@ impl Edited {
         if self.moves.len() > MOST_MOVES {
             return Err(format!("{name}: the game has room for {MOST_MOVES} moves."));
         }
+        let unfinished = |pair: &Fusion| pair.conditions.iter().any(|condition| json_of(&condition.value).is_none());
+        if self.with_hero.as_ref().is_some_and(unfinished) {
+            return Err(format!("{name}: a requirement for the fusion with the player isn't filled in."));
+        }
         if !self.is_fusion() {
             return Ok(());
         }
         if self.fusions.len() > MOST_FUSIONS {
-            return Err(format!("{name}: the game has room for {MOST_FUSIONS} pairs that become the same character."));
+            return Err(format!("{name}: at most {MOST_FUSIONS} pairs can become the same character."));
         }
         let own = format!("@{}", self.key);
         for pair in &self.fusions {
@@ -911,7 +1103,7 @@ impl Edited {
             if pair.first == pair.second || pair.first == own || pair.second == own {
                 return Err(format!("{name}: it takes two different characters, and not the fusion itself."));
             }
-            if pair.conditions.iter().any(|condition| json_of(&condition.value).is_none()) {
+            if unfinished(pair) {
                 return Err(format!("{name}: a requirement isn't filled in."));
             }
         }
@@ -1010,6 +1202,14 @@ pub const JOIN_AUTOMATIC: &str = "automatic";
 
 const ENERGY: [&str; 5] = ["red", "blue", "purple", "yellow", "green"];
 
+/// the created hero in a package
+const HERO: &str = "0x0";
+
+/// are these the two of an ex_fusion of the created hero with `who`?
+fn is_hero_and(first: Option<&Json>, second: Option<&Json>, who: &str) -> bool {
+    first.and_then(number) == Some(0) && second.is_some_and(|second| second == who)
+}
+
 impl Fusion {
     fn read(item: &Map<String, Json>) -> Fusion {
         let who = |name: &str| item.get(name).map_or(String::new(), |value| text_of(value, Asks::Character));
@@ -1031,7 +1231,8 @@ impl Fusion {
     fn write(&self, result: &Edited) -> Json {
         // in all of the game's fusions the rank is that of the result
         let rank = RANKS[(result.row[RANK] as usize).min(RANKS.len() - 1)];
-        let who = format!("@{}", result.key);
+        // the created hero stays himself, his fusions are the only ones that have him as the first
+        let who = if self.first == HERO { HERO.into() } else { format!("@{}", result.key) };
         let mut item = json!({"type": "ex_fusion", "key": self.key, "result": who, "first": self.first, "second": self.second, "rank": rank});
         if let Some(skill) = self.skill {
             item["skill"] = json!(hash_text(skill));
@@ -1147,6 +1348,10 @@ impl Draft {
             if !one.fusions.is_empty() {
                 one.row[IS_FUSION] = 1;
             }
+            if !one.is_change {
+                let mut fusions = of_kind("ex_fusion");
+                one.with_hero = fusions.find(|item| is_hero_and(item.get("first"), item.get("second"), &result)).map(Fusion::read);
+            }
             characters.push(one);
         }
         let look = |item: &Map<String, Json>| {
@@ -1198,7 +1403,7 @@ impl Draft {
     fn free_key(&self, name: &str) -> String {
         let word: String = name.chars().map(|letter| if letter.is_ascii_alphanumeric() { letter.to_ascii_lowercase() } else { '_' }).collect();
         let word = Some(word.trim_matches('_')).filter(|word| !word.is_empty()).unwrap_or("character");
-        let drafted = self.characters.iter().flat_map(|one| one.fusions.iter().map(|pair| pair.key.as_str()).chain([one.key.as_str()]));
+        let drafted = self.characters.iter().flat_map(|one| one.fusions.iter().chain(&one.with_hero).map(|pair| pair.key.as_str()).chain([one.key.as_str()]));
         let taken: HashSet<&str> = self.items().filter_map(|item| item["key"].as_str()).chain(drafted).collect();
         let mut keys = std::iter::once(word.to_string()).chain((2..).map(|number| format!("{word}_{number}")));
         keys.find(|key| !taken.contains(key.as_str())).expect("numbers don't end")
@@ -1207,15 +1412,74 @@ impl Draft {
     /// a new character that starts as a copy of one of the game's
     pub fn add(&mut self, game: &GameData, like: u32, name: &str) -> Result<(), String> {
         let key = self.free_key(name);
-        self.characters.push(Edited::new(game, like, key, name.trim().to_string())?);
+        let mut one = Edited::new(game, like, key, name.trim().to_string())?;
+        one.untouched = Some(one.filled());
+        self.characters.push(one);
         Ok(())
+    }
+
+    /// a character that is named as in mod.json: 0x..., @key or @mod/key. Its own parts are named so that others can wear them
+    fn somebody(&self, game: &GameData, who: &str, data_dir: &Path) -> Result<Edited, String> {
+        let Some(key) = who.strip_prefix('@') else {
+            let id = number(&json!(who)).ok_or("Choose the two characters first.")?;
+            return Edited::new(game, id, String::new(), String::new());
+        };
+        let Some((other, key)) = key.split_once('/') else {
+            let one = self.characters.iter().find(|one| one.key == key);
+            return one.cloned().ok_or_else(|| format!("{who} isn't in this mod."));
+        };
+        let (zip, title) = super::library::zip_of(data_dir, other)?;
+        let bad = |error: &dyn std::fmt::Display| format!("{title} can't be read: {error}");
+        let json: Json = serde_json::from_slice(&package_file(&zip, "mod.json")?).map_err(|error| bad(&error))?;
+        let mut items = json["items"].as_array().into_iter().flatten().filter_map(Json::as_object);
+        let item = items.find(|item| key_of(item) == key).ok_or_else(|| bad(&format!("it has no character {key}")))?;
+        let mut one = Edited::read(item, game, &mut |file| package_file(&zip, file))?;
+        for part in one.parts.values_mut() {
+            if let Some(own) = part.strip_prefix('@').filter(|own| !own.contains('/')) {
+                *part = format!("@{other}/{own}");
+            }
+        }
+        Ok(one)
+    }
+
+    /// is the pair complete that a character is made from?
+    pub fn has_pair(&self, character: usize) -> bool {
+        let pair = self.characters.get(character).and_then(|one| one.fusions.first());
+        pair.is_some_and(|pair| !pair.first.is_empty() && !pair.second.is_empty() && pair.first != pair.second)
+    }
+
+    /// makes a character what a freeform fusion of its first pair would be (Edited::fuse); data_dir: the loader's, for other mods
+    pub fn fuse(&mut self, game: &GameData, character: usize, data_dir: &Path) -> Result<(), String> {
+        let pair = self.characters.get(character).and_then(|one| one.fusions.first()).ok_or("Choose the two characters first.")?;
+        let (first, second) = (self.somebody(game, &pair.first, data_dir)?, self.somebody(game, &pair.second, data_dir)?);
+        self.characters[character].fuse(game, &first, &second);
+        Ok(())
+    }
+
+    /// Is a character of this mod needed to make himself, by way of others of it? Fusions of fusions are fine otherwise
+    /// (mods/ex_fusion_release). A circle through another mod is left out by the loader (loader/characters.rs)
+    fn needs_himself(&self, character: &Edited) -> bool {
+        let of = |key: &str| self.characters.iter().find(|one| one.is_fusion() && key.strip_prefix('@') == Some(&one.key));
+        let members = |one: &Edited| one.fusions.iter().flat_map(|pair| [pair.first.clone(), pair.second.clone()]).collect::<Vec<_>>();
+        let (mut inside, mut seen) = (if character.is_fusion() { members(character) } else { Vec::new() }, HashSet::new());
+        while let Some(who) = inside.pop() {
+            if who.strip_prefix('@') == Some(&character.key) {
+                return true;
+            }
+            if let Some(one) = of(&who).filter(|_| !seen.contains(&who)) {
+                inside.extend(members(one));
+            }
+            seen.insert(who);
+        }
+        false
     }
 
     /// takes one out again, w/ its fusions
     pub fn remove(&mut self, index: usize) {
         let key = self.characters.remove(index).key;
         let result = format!("@{key}");
-        self.items_mut().retain(|item| item["key"] != *key && (item["type"] != "ex_fusion" || item["result"] != *result));
+        let is_its = |item: &Json| item["result"] == *result || is_hero_and(item.get("first"), item.get("second"), &result);
+        self.items_mut().retain(|item| item["key"] != *key && (item["type"] != "ex_fusion" || !is_its(item)));
     }
 
     /// turns a look for one of the game's, or a created character, into a character of its own
@@ -1267,6 +1531,10 @@ impl Draft {
         check_details(&self.details)?;
         for one in &self.characters {
             one.check()?;
+            if self.needs_himself(one) {
+                let name = one.name.trim();
+                return Err(format!("{name}: {name} is needed to make one of the two characters of this fusion. Choose another one."));
+            }
         }
         for place in 0..self.characters.len() {
             for pair in 0..self.characters[place].fusions.len() {
@@ -1275,12 +1543,20 @@ impl Draft {
                     self.characters[place].fusions[pair].key = key;
                 }
             }
+            if self.characters[place].with_hero.as_ref().is_some_and(|pair| pair.key.is_empty()) {
+                let key = self.free_key(&format!("{}_with_hero", self.characters[place].key));
+                self.characters[place].with_hero.iter_mut().for_each(|pair| pair.key.clone_from(&key));
+            }
         }
 
         let characters = std::mem::take(&mut self.characters);
-        // the fusions that end in these are written anew
+        // the fusions that end in these are written anew, and those of the hero with a new one
         let results: HashSet<String> = characters.iter().map(|one| format!("@{}", one.key)).collect();
-        self.items_mut().retain(|item| item["type"] != "ex_fusion" || !item["result"].as_str().is_some_and(|who| results.contains(who)));
+        let new: Vec<String> = characters.iter().filter(|one| !one.is_change).map(|one| format!("@{}", one.key)).collect();
+        self.items_mut().retain(|item| {
+            let of_hero = || new.iter().any(|who| is_hero_and(item.get("first"), item.get("second"), who));
+            item["type"] != "ex_fusion" || !(item["result"].as_str().is_some_and(|who| results.contains(who)) || of_hero())
+        });
         let mut look_paths: HashSet<String> = characters.iter().filter_map(|one| Some(one.look_file.as_ref()?.0.clone())).collect();
         look_paths.extend(self.items().filter_map(|item| item["file"].as_str()).map(str::to_string));
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -1293,7 +1569,7 @@ impl Draft {
                 items.len() - 1
             });
             let look = items[place].as_object_mut().and_then(|item| one.write(item, game, &look_path));
-            items.extend(one.fusions.iter().map(|pair| pair.write(one)));
+            items.extend(one.fusions.iter().chain(&one.with_hero).map(|pair| pair.write(one)));
             if let Some((path, look)) = look {
                 look_paths.insert(path.clone());
                 files.insert(path, look);
@@ -1447,6 +1723,69 @@ mod tests {
     }
 
     #[test]
+    fn a_new_fusion_starts_as_a_freeform_fusion_of_the_two() {
+        let mut game = game();
+        let top = |part: &str| part_id(part).unwrap();
+        for (part, priority) in [("vbody_01_a0_m_a_0", 0), ("vbody_02_a0_m_a_0", 3), ("vleg_01_a0_m_a_0", 2), ("vleg_02_a0_m_a_0", 2),
+            ("vhair_001a", 1), ("vhair_002a", 1)] {
+            game.part_priorities.insert(top(part), priority);
+        }
+        for (id, number, rank, health) in [(0x20, 1, 1, 100u32), (0x40, 2, 3, 301)] {
+            let row = game.rows.get_mut(&id).unwrap();
+            (row[RANK], row[POSE], row[RACE], row[TYPE]) = (rank, WHIS_POSE, 1, number as u8);
+            put_word(row, 0x24, health);
+            let look = &mut game.characters.iter_mut().find(|one| one.id == id).unwrap().look_file;
+            (look[LOOK_RACE], look[LOOK_SIZE_AT]) = (if number == 1 { 1 } else { 0 }, 5);
+            for slot in 0..SLOTS.len() {
+                put_word(look, LOOK_PARTS + slot * 4, NO_PART);
+            }
+            for (slot, part) in [(0, format!("vbody_0{number}_a0_m_a_0")), (1, format!("vleg_0{number}_a0_m_a_0")), (HAIR_SLOT, format!("vhair_00{number}a")),
+                (FACE_SLOT, format!("vface_00{number}a"))] {
+                put_word(look, LOOK_PARTS + slot * 4, top(&part));
+            }
+            for at in LOOK_COLOURS {
+                put_word(look, at, (number as f32).to_bits());
+            }
+        }
+        game.learns.insert(0x40, vec![Move { id: 78, level: 9 }, Move { id: 79, level: 2 }]);
+        let mut draft = Draft::new();
+        draft.add(&game, 0x40, "Gokrillin").unwrap();
+        draft.characters[0].set_fusion(&game, true);
+        assert!(draft.characters[0].is_untouched() && !draft.has_pair(0));
+        (draft.characters[0].fusions[0].first, draft.characters[0].fusions[0].second) = ("0x20".into(), "0x40".into());
+        assert!(draft.has_pair(0));
+        draft.fuse(&game, 0, Path::new("")).unwrap();
+        let one = &draft.characters[0];
+        assert_eq!((one.get(RANK), one.get(0x24), one.pose(), one.get(TYPE), one.is_fusion(), one.like), (4, 200, 0, 1, true, 0x20));
+        let worn: Vec<String> = [0, 1, HAIR_SLOT, FACE_SLOT].map(|slot| one.part(slot)).into();
+        // the better top, then of two as good the second one's bottom and hair, and always the first one's face
+        assert_eq!(worn, ["vbody_02_a0_m_a_0", "vleg_02_a0_m_a_0", "vhair_002a", "vface_001a"]);
+        // skin of the Saiyan (the second), then by the table
+        let colours: Vec<f32> = (0..COLOURS.len()).map(|index| one.colour(index)[0]).collect();
+        assert_eq!(colours, [2.0, 2.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 1.0, 1.0]);
+        assert_eq!(one.look[LOOK_SIZE_AT], 0);
+        assert_eq!(one.moves, [Move { id: 77, level: 1 }, Move { id: 79, level: 2 }, Move { id: 78, level: 9 }]);
+        assert!(one.is_untouched());
+        // two without a priority: the Metamoran vest of the first one's race
+        game.part_priorities.insert(top("vbody_02_a0_m_a_0"), 0);
+        draft.fuse(&game, 0, Path::new("")).unwrap();
+        assert_eq!(draft.characters[0].part(0), "vbody_52_a0_m_a_0");
+        // what the person changed isn't replaced by itself
+        draft.characters[0].set(0x24, 9);
+        assert!(!draft.characters[0].is_untouched());
+
+        // a fusion of somebody who is one already is fine, but not in a circle
+        draft.details.name = "Twice".into();
+        draft.add(&game, 0x40, "Double").unwrap();
+        draft.characters[1].set_fusion(&game, true);
+        (draft.characters[1].fusions[0].first, draft.characters[1].fusions[0].second) = ("0x20".into(), "@gokrillin".into());
+        assert!(!draft.characters.iter().any(|one| draft.needs_himself(one)));
+        draft.characters[0].fusions[0].first = "@double".into();
+        assert!(draft.characters.iter().all(|one| draft.needs_himself(one)));
+        assert!(draft.save(&game, &[], Path::new("never")).unwrap_err().contains("is needed to make"));
+    }
+
+    #[test]
     fn an_ex_fusion_has_its_pairs_and_the_mods_they_are_from() {
         let (folder, game) = (Scratch::new("fusion"), game());
         let other = Other { id: "other".into(), name: "Hair".into(), source: "a page".into(), ..Other::default() };
@@ -1467,6 +1806,37 @@ mod tests {
         assert_eq!(item(&again, "gokrillin_fusion")["rank"], "C");
 
         draft.characters[0].set_fusion(&game, false);
+        draft.save(&game, &[], &out).unwrap();
+        assert!(!draft.items().any(|item| item["type"] == "ex_fusion"));
+    }
+
+    #[test]
+    fn the_fusion_with_the_player_can_need_something() {
+        let (folder, mut game) = (Scratch::new("with_hero"), game());
+        let needs = vec![Condition { kind: 1, value: "30".into() }];
+        let like = Fusion { key: String::new(), first: HERO.into(), second: "0x40".into(), skill: Some(7), energy: Some([9; 5]), conditions: needs };
+        game.hero_fusions.insert(0x40, like);
+        let mut draft = Draft::new();
+        draft.details.name = "Tora".into();
+        draft.add(&game, 0x40, "Tora").unwrap();
+        let out = folder.0.join("a.zip");
+        draft.save(&game, &[], &out).unwrap();
+        assert!(!draft.items().any(|item| item["type"] == "ex_fusion"), "the loader makes that one");
+
+        draft.characters[0].set_with_hero(&game, true);
+        draft.save(&game, &[], &out).unwrap();
+        let own = item(&draft, "tora_with_hero");
+        assert_eq!((&own["result"], &own["first"], &own["second"]), (&json!("0x0"), &json!("0x0"), &json!("@tora")));
+        assert_eq!((&own["energy"]["red"], own.get("conditions")), (&json!(9), None), "not what the one it is like needs");
+
+        let mut again = Draft::open(&out, &game).unwrap();
+        again.characters[0].with_hero.as_mut().unwrap().conditions.push(Condition { kind: 0, value: "20".into() });
+        again.save(&game, &[], &out).unwrap();
+        let again = Draft::open(&out, &game).unwrap();
+        assert_eq!(item(&again, "tora_with_hero")["conditions"], json!([{"type": "first_level", "value": 20}]));
+        assert!(!again.characters[0].is_fusion());
+
+        draft.characters[0].set_with_hero(&game, false);
         draft.save(&game, &[], &out).unwrap();
         assert!(!draft.items().any(|item| item["type"] == "ex_fusion"));
     }

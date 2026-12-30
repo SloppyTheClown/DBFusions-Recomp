@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 20:03:08 -0500
+Subject: [PATCH] A switch in the search box for a page with two lists
+
+---
+ crates/zakuro/src/lib.rs   | 15 +++++++++++++++
+ crates/zakuro/src/menus.rs |  7 ++++++-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 7f9dd38..e0fabae 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -123,6 +123,9 @@ pub trait GameOverlay {
+     /// the text in the box changed, or the game's memory did by loading a state
+     fn set_search(&mut self, _text: &str) {}
+ 
++    /// the player chose the other one of SearchBox::kind
++    fn change_search_kind(&mut self) {}
++
+     /// called after frame: the colour panel to show while the game has a colour choice open
+     fn colours(&mut self) -> Option<ColourPanel> {
+         None
+@@ -155,6 +158,8 @@ pub struct SearchBox {
+     pub id: u32,
+     /// what it says while it's empty
+     pub hint: &'static str,
++    /// the page has two lists: which one the box is for, on a button that changes to the other
++    pub kind: Option<&'static str>,
+     /// how many were found, and of how many
+     pub found: u32,
+     pub total: u32,
+@@ -2293,6 +2298,9 @@ impl App {
+             if let Some(text) = self.menus.take_search(Instant::now()) {
+                 overlay.set_search(&text);
+             }
++            if std::mem::take(&mut self.menus.search_other_kind) {
++                overlay.change_search_kind();
++            }
+             self.menus.colours.show(overlay.colours().filter(|_| game.replay.is_none()));
+             for choice in self.menus.colours.take_choices() {
+                 overlay.set_colour(choice);
+@@ -2650,6 +2658,13 @@ impl App {
+             let line = top.height / 240.0 / points;
+             SearchPlace { x: top.x / points + place.x * line, y: top.y / points + place.y * line, width: place.width * line, above: place.above, waits: place.waits }
+         });
++        // a page with two lists has its heading where the box is otherwise: there it goes between the list and the bar under it, which
++        // begins at line 189 of the bottom screen, as wide as the list
++        let two_lists = bottom.filter(|_| self.menus.drawn_search().is_some_and(|search| search.kind.is_some())).map(|screen| {
++            let line = screen.height / 240.0 / points;
++            SearchPlace { x: screen.x / points + 44.0 * line, y: screen.y / points + 188.0 * line, width: 212.0 * line, above: true, waits: false }
++        });
++        let search_place = search_place.or(two_lists);
+         // twice its size with the picture at 6 points a line, a whole 1440 line screen, and never smaller than on the bottom screen
+         let search_scale = top.filter(|_| bottom.is_none()).map_or(1.0, |top| (top.height / 240.0 / points / 3.0).clamp(1.0, 2.0));
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index d016677..05fef8b 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -156,6 +156,8 @@ pub struct Menus {
+     pub search: Option<crate::SearchBox>,
+     pub search_text: String,
+     pub search_changed: Option<std::time::Instant>,
++    /// the button for the page's other list was pressed
++    pub search_other_kind: bool,
+     /// a key asked to type in it, and is it being typed in
+     pub search_focus: bool,
+     pub search_focused: bool,
+@@ -425,6 +427,9 @@ impl Menus {
+                         clear = ui.small_button("\u{2716}").clicked();
+                         ui.label(format!("{} of {}", search.found, search.total));
+                     }
++                    if let Some(kind) = search.kind {
++                        self.search_other_kind |= ui.small_button(format!("{kind} \u{1F501}")).on_hover_text("Search the other list of this page").clicked();
++                    }
+                     let field = egui::TextEdit::singleline(&mut self.search_text).id(id).hint_text(hint).char_limit(60);
+                     let field = ui.add(field.desired_width(f32::INFINITY));
+                     if std::mem::take(&mut self.search_focus) {
+@@ -1789,7 +1794,7 @@ mod tests {
+     fn a_search_box_tells_what_was_typed() {
+         let ctx = egui::Context::default();
+         let mut menus = Menus::default();
+-        let list = |id| Some(crate::SearchBox { id, hint: "Search", found: 1, total: 2, place: None });
++        let list = |id| Some(crate::SearchBox { id, hint: "Search", kind: None, found: 1, total: 2, place: None });
+         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 480.0));
+         let frame = |menus: &mut Menus, events: Vec<egui::Event>| {
+             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };

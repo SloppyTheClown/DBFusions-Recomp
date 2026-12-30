@@ -19,10 +19,16 @@ All addresses are v2.2.0's. Made 2026-12-23.
 * **Photo Fusions:** both characters are smaller and on the left, the choices on the right, Piccolo's text below. The title's star is small there,
   so it covers nobody (the game draws those characters before every flat picture, they can't be put in front of it).
 * **Multiplayer room and Change Title:** the character on the left in its own size, the profile on the right with the list below it.
+* **After an online battle:** the figure at the left edge in its own size, the profile in two columns at the top beside it, below that the points with "Next" at the lower right, then
+  the choices of the Rematch Menu in the same place (`AFTER_BATTLE`). The winner's profile is another layout than the loser's, mirrored; both look the same here.
+  The menu that comes up after it isn't drawn for its first picture, in which nothing has its place yet (`room_page_opens`).
+* **Players Met:** the players in a card on the left; on the right when the chosen one was met, name, values and figure, with "Favorites" below the figure.
 * **Changing Room:** like Character Creation, with the character in the middle of the free space.
 * **Clothing Shop:** heading and choices on the left, the character on the right with the star under them. "Buy Clothing" shows seven outfits instead of five, energy needed and
   current energy at the lower right, no second heading. The character stands in the same place on both pages.
 * **Every text box** on the top screen, of whatever page, has three quarters of its size and is in the lower corner of the side it has its tail on (`place_box`). The answers are beside or above it at the edge.
+* **The question about the moves** after an EX fusion has a long list beside it (`fusion.lua`). The game draws the box of a question stretched out to that height, which looked bad,
+  so `draws_list_card` draws a dark card with a gold frame instead, in both screen modes. A box counts as that one when it is far higher than wide (`DRAWN_OUT`, `DRAWN_OUT_HIGH`).
 * **The turning star** of a conversation that waits for a button without a text is in the lower right corner (`fusions_one_screen_waits`).
 * **Conversations and cutscenes:** the answers are beside the question's box, at the other edge of the screen; where a character stands there (creation, shop) above it at its own edge. Nothing else of a conversation's
   bottom screen comes along, whatever it is.
@@ -30,13 +36,17 @@ All addresses are v2.2.0's. Made 2026-12-23.
   sorting, Training List, Options, Save): the lists beside or below what the top screen shows of the selected line, both smaller, some on a card.
   The Character List is one row over the whole width. The search box is right above it, on Special Move Storage right below the list, on Special Move Learning beside "Teachable Characters". Special Move Storage asks its
   questions in the place of the card, and the search box is gray meanwhile. Warp's map is in the glass of the radar, which is black until the map is there; its heading is small in a corner of it.
+* **EX Fusion Machine:** the characters are one row along the bottom, the profile and the heading above it on the left, the model in the free
+  space on the right. Picking the second person has the first one, the requirements and the energy to the right of the row. The tree of a
+  first person who isn't the hero has a page of its own (376A86AC). The animation has nothing over it, and messages like "... learned!" lie on a
+  straight band instead of the game's slanted window.
 * **Battles:** everything of the bottom screen but its background. Your side's gauge and fighters are at the lower left, the enemies' at the lower right, both under
   the menu for the commands, which is smaller, as the order of turns is. The goal, its bar mirrored and drawn out to the edge, and the type triangle are at the top right with the battle's map in a
   radar below. In close-ups and under questions all of it is away, and a team's list while a notification of a passive skill is there. The map itself,
   small or large, shows nothing but the map.
 * **Radar and map:** the field's map is in the game's own Time-Space Radar, half folded, in the top right corner while you walk or fly around. It floats a little and its lid moves with it. A click on it, the Y key (Settings > Controls) or the
   right stick's click makes it the large map, with "Help" and "Change View" to touch; the same, the game's back button in the corner or a click beside
-  it bring the radar back. It is gone while the picture is dark, and in conversations, scenes and menus.
+  it bring the radar back. It is gone while the picture is dark, in conversations, scenes and menus, and from choosing a warp point until the new place is there.
 * Changing the arrangement works at any moment, also with a menu open.
 
 **All other pages** (Tips List, tournaments, 100-Man Fight, the quiz, Timespace Holes, Shenron's wishes, StreetPass, ...) follow one general rule: the top
@@ -62,7 +72,7 @@ menu and the list of things drawn at those pictures (`screen_dump.c`).
 | `place_answers` | finds the lowest answer shown and puts them all right above the box of the question, however many there are |
 | `fusions_one_screen_search_place` | tells the port where the search box goes: 1 = its upper edge is there, 2 = its lower one, 4 more = it waits, gray, 8 = not shown |
 | `fusions_one_screen_map_seen` | how much of Warp's map is there, 0 to 1, for the black glass |
-| `scale_depth` | a pane with a 3D model needs its depth made smaller too (bit 0x40 at pane +0x2BC). Without it the characters changed their shape as they turned |
+| `scale_depth` | a pane with a 3D model, in it or up to eight panes below it, needs its depth made smaller too (bit 0x40 at pane +0x2BC). Without it the characters changed their shape as they turned |
 | `NOT_BEGUN` in r12 | the host can stop the game at the first instruction of the function we call, whose address is also where our call returns to. With the mark still there it has not run yet. Without it the picture stayed black: the flicker of 2026-12-24 |
 | `fusions_one_screen_busy`, called by `skip_cutscene.c` in 0x37A028 and 0x499828 | a conversation or a scene is on, no map then |
 | 0x3711A0 (makes a menu) | remembers which menu is the title's |

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 05:24:13 -0500
+Subject: [PATCH] Scripts can ask the player
+
+---
+ crates/zakuro/src/lib.rs   | 14 ++++++++++++--
+ crates/zakuro/src/menus.rs | 10 ++++++++--
+ 2 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index aca9535..75d21ed 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2065,6 +2065,7 @@ impl App {
+         self.held_before = held;
+         if self.game.is_none() {
+             self.menus.skip_prompt = None;
++            self.menus.script_asks = false;
+             self.cutscene = None;
+             self.hurrying = false;
+             self.touches_top = false;
+@@ -2076,10 +2077,17 @@ impl App {
+             return;
+         }
+         let Some(yes) = self.menus.skip_prompt else {
+-            if let (Some(text), false, true) = (self.cutscene, self.paused, pressed.contains(PadState::START)) {
++            if let (Some(text), false) = (zakuro_core::cheats::scripts::question(), self.paused) {
+                 self.menus.skip_prompt = Some(true);
+                 self.menus.skip_text = text;
+                 self.menus.skip_answer = None;
++                self.menus.script_asks = true;
++                return;
++            }
++            if let (Some(text), false, true) = (self.cutscene, self.paused, pressed.contains(PadState::START)) {
++                self.menus.skip_prompt = Some(true);
++                self.menus.skip_text = text.to_owned();
++                self.menus.skip_answer = None;
+             }
+             return;
+         };
+@@ -2097,7 +2105,9 @@ impl App {
+             self.menus.skip_prompt = None;
+             // the press that answered isn't one for the game
+             self.withheld = held;
+-            if let (true, Some(overlay)) = (skip, &mut self.overlay) {
++            if std::mem::take(&mut self.menus.script_asks) {
++                zakuro_core::cheats::scripts::answer(skip);
++            } else if let (true, Some(overlay)) = (skip, &mut self.overlay) {
+                 overlay.skip_cutscene();
+             }
+         }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index a5103d9..cd14b4f 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -146,9 +146,11 @@ pub struct Menus {
+     /// the question whether to skip a cutscene while it's open, and if Yes is the choice
+     pub skip_prompt: Option<bool>,
+     /// what it says
+-    pub skip_text: &'static str,
++    pub skip_text: String,
+     /// what was clicked in it
+     pub skip_answer: Option<bool>,
++    /// it isn't about a cutscene but a script's question (cheats/lua/fusion.lua), its first line is the question
++    pub script_asks: bool,
+     /// the search box a GameOverlay shows over the game, what's typed in it, and since when that has been waiting to be searched for
+     pub search: Option<crate::SearchBox>,
+     pub search_text: String,
+@@ -316,7 +318,11 @@ impl Menus {
+             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+             .show(ctx, |ui| {
+                 ui.add_space(4.0);
+-                ui.label(egui::RichText::new(self.skip_text).size(26.0).strong());
++                let mut lines = self.skip_text.lines();
++                ui.label(egui::RichText::new(lines.next().unwrap_or_default()).size(26.0).strong());
++                for line in lines {
++                    ui.label(egui::RichText::new(line).size(19.0));
++                }
+                 ui.add_space(6.0);
+                 ui.horizontal(|ui| {
+                     for (text, answer) in [("Yes", true), ("No", false)] {

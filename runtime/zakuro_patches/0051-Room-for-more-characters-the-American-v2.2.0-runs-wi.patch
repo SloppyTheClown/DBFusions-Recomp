@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Mon, 28 Dec 2026 02:11:00 -0500
+Subject: [PATCH] Room for more characters: the American v2.2.0 runs with the
+ raised limit
+
+---
+ crates/zakuro-core/src/mods.rs | 26 +++++++++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-core/src/mods.rs b/crates/zakuro-core/src/mods.rs
+index 1d63a75..38cab77 100644
+--- a/crates/zakuro-core/src/mods.rs
++++ b/crates/zakuro-core/src/mods.rs
+@@ -72,6 +72,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+ type Patch = fn(&[u8], &[u8]) -> Result<Vec<u8>, FsError>;
+ 
+ /// the title's code w/ its mods' changes, a code.bin instead of it, then a code.ips or code.bps patch on top, plus whether there were any
++/// Dragon Ball Fusions gets room for more characters, the mods' changes go on top of that
+ pub fn code(title: &Title, data_dir: Option<&Path>) -> Result<(Vec<u8>, bool), FsError> {
+     let original = title.code()?;
+     let Some(data_dir) = data_dir else {
+@@ -99,8 +100,20 @@ pub fn code(title: &Title, data_dir: Option<&Path>) -> Result<(Vec<u8>, bool), F
+             Err(error) => log::warn!("mods: {}: {error}", path.display()),
+         }
+     }
+-    let modded = code != original;
+-    Ok((code, modded))
++    let Some(raised) = packages::character_limit::raised_code(title.program_id(), &original) else {
++        let modded = code != original;
++        return Ok((code, modded));
++    };
++    if code == original {
++        return Ok((raised, false));
++    }
++    match packages::character_limit::with_changes(&original, &raised, &code) {
++        Some(both) => Ok((both, true)),
++        None => {
++            log::warn!("mods: the changed code doesn't go together with room for more characters, the game keeps its own limit");
++            Ok((code, true))
++        }
++    }
+ }
+ 
+ /// a code.bin as the game runs it, most are kept decompressed, one too short for the exheader's segments is still compressed
+@@ -139,7 +152,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+     };
+     let dir = dir(data_dir, title.program_id());
+     // the update's files go before the game's own
+-    let read_game = |path: &str| {
++    let read_original = |path: &str| {
+         let titles = [title.update().map(|update| &update.title), Some(&*title)];
+         titles.into_iter().flatten().find_map(|title| {
+             title.cpk_file(&dir, path).unwrap_or_else(|error| {
+@@ -148,7 +161,13 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+             })
+         })
+     };
++    match code(title, Some(data_dir)) {
++        Ok((code, _)) => packages::character_limit::set_running(&code),
++        Err(error) => log::warn!("mods: the game's code can't be read: {error}"),
++    }
++    let read_game = packages::character_limit::reader(&read_original);
+     let mut files = packages::load(data_dir, title.program_id(), &read_game);
++    packages::character_limit::add_files(&mut files, &read_game);
+     // what the other regions censored can come from the Japanese game beside theirs
+     if [crate::version::AMERICAN, crate::version::EUROPEAN].contains(&title.program_id()) {
+         files.extend(packages::original_files::beside(title.image().path(), &files));
+@@ -166,6 +185,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+         found
+     };
+     packages::shared_content::begin(&files, &read_game);
++    drop(read_game);
+     packages::portraits::begin(data_dir, &files, &read_many);
+     packages::fonts::begin(&files, &read_many);
+     packages::artwork::begin(&files, &read_many);

@@ -18,12 +18,15 @@ result to this mod in `FUSIONS_NOT_SHARED`.
 
 | Function | What the mod does there |
 |---|---|
-| 0x3EA808 | the game's check of a team (cost, five members): also no when the team isn't shared |
+| 0x3EA808 | the game's check of a team (cost, five members): also no when the team isn't shared. Not when it asks for any team at all (-1), as "Multiplayer Battle" does before anybody was met |
 | 0x158EE0 | our text in the message that follows |
 | 0x503854 | a team arrived: the other install's numbers of added characters and parts become ours (`FUSIONS_THEIR_NUMBERS`) |
 | 0x588CC4, 0x588A28 | the number of a character's moves and the move at a place, only as the trade's pages ask for them |
 
 `mods/battle_forms` asks `fusions_form_shared` before it gives a transformation.
+
+On a 3DS `console/shared.c` does the comparing: the list of the build is put in by `build_code.py --content`, the other player's is read as it comes in.
+`console/lua_host.c` asks which teams (`shared.teams`), only while something differs. Test of the comparison: `tests/console_shared_test.py`.
 
 ## Known
 * An added character or part of a look is the same when the mod's id, its version and the key in the mod are. Its number may differ: each

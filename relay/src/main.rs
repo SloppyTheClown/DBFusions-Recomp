@@ -8,9 +8,10 @@ mod websocket;
 mod wire;
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,24 +20,59 @@ use passes::Passes;
 use websocket::Incoming;
 use wire::*;
 
-/// what a connection has to say within this
+/// a connection's whole request has to be there within this, and a write to it has to go on
 const PATIENCE: Duration = Duration::from_secs(10);
+/// what a player wants, and then their Hello, each have to be there within this. The program sends both at once
+const FIRST_WORDS: Duration = Duration::from_secs(20);
 /// Cloudflare closes a WebSocket nobody uses for 100 s, so each is pinged sooner
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// someone who answers no ping is gone
 const SILENT: Duration = Duration::from_secs(65);
 const MOST_CONNECTIONS: usize = 500;
 const MOST_FROM_ONE_ADDRESS: usize = 12;
+/// an IPv6 home has a network of 64 bits at least, many get a larger one: so many times as much is for all in the same 48 bits
+const LARGER_NETWORK: usize = 5;
+/// connections that haven't finished their request. A proxy in front sends each at once
+const MOST_UNFINISHED: usize = 200;
+/// players with a first StreetPass message from one address in a day. Replacing the own one isn't counted
+const NEW_PLAYERS_A_DAY: usize = 20;
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// addresses the day's count is kept for
+const MOST_COUNTED: usize = 20_000;
 const MOST_SEATS: usize = 8;
 /// a battle needs far less than 10 KB/s. More than this for longer isn't the game
 const BYTES_A_SECOND: f64 = 200_000.0;
 const BYTES_AT_ONCE: f64 = 2_000_000.0;
 /// messages that wait for one member. Someone this far behind is let go instead of holding up the others
 const QUEUE: usize = 2048;
+/// and what they may have together, in bytes
+const MOST_WAITING: usize = 512 * 1024;
 /// a member's list of content is told to everyone who joins
 const LARGEST_NAME: usize = 24;
 
-type Outgoing = SyncSender<(Instant, u8, Vec<u8>)>;
+/// the way to a member's writer
+#[derive(Clone)]
+struct Outgoing {
+    messages: SyncSender<(Instant, u8, Vec<u8>)>,
+    /// bytes that aren't written yet
+    waiting: Arc<AtomicUsize>,
+}
+
+/// what a waiting message takes besides its content, about
+const EACH_MESSAGE: usize = 64;
+
+impl Outgoing {
+    /// None when too much waits already, or nobody writes any more
+    fn send(&self, kind: u8, message: Vec<u8>) -> Option<()> {
+        let size = message.len() + EACH_MESSAGE;
+        let waiting = self.waiting.fetch_add(size, Ordering::Relaxed) + size;
+        if waiting > MOST_WAITING || self.messages.try_send((Instant::now(), kind, message)).is_err() {
+            self.waiting.fetch_sub(size, Ordering::Relaxed);
+            return None;
+        }
+        Some(())
+    }
+}
 
 struct Seat {
     member: Member,
@@ -59,7 +95,7 @@ impl Room {
     fn send(&self, message: &FromRoom, to: impl Fn(&Seat) -> bool) {
         let message = encode(message);
         for seat in self.seats.iter().filter(|seat| to(seat)) {
-            if seat.out.try_send((Instant::now(), websocket::BINARY, message.clone())).is_err() {
+            if seat.out.send(websocket::BINARY, message.clone()).is_none() {
                 let _ = seat.stream.shutdown(Shutdown::Both);
             }
         }
@@ -110,8 +146,10 @@ impl Network {
 struct Relay {
     rooms: Mutex<HashMap<RoomId, Room>>,
     passes: Mutex<Passes>,
-    /// connections by where they come from
+    /// connections by where they come from, see Counted
     from: Mutex<HashMap<String, usize>>,
+    /// new players with StreetPass messages by where they come from, since when. Only in memory, like `from`
+    new_players: Mutex<HashMap<String, (Instant, usize)>>,
     /// besides this computer, where the proxy is that says who a player is
     proxy: Option<Network>,
     /// for tests: everything to players waits this long
@@ -128,29 +166,54 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
-/// counts a connection of an address for as long as it's there
-struct Counted<'a>(&'a Relay, String);
+/// what counts together, and how many times what one address may have is for it
+fn networks(address: IpAddr) -> Vec<(String, usize)> {
+    match address.to_canonical() {
+        IpAddr::V4(address) => vec![(address.to_string(), 1)],
+        IpAddr::V6(address) => {
+            let bits = u128::from(address);
+            vec![(format!("{:x}/64", bits >> 64), 1), (format!("{:x}/48", bits >> 80), LARGER_NETWORK)]
+        }
+    }
+}
+
+/// counts a connection under some names for as long as it's there
+struct Counted<'a>(&'a Relay, Vec<String>);
 
 impl<'a> Counted<'a> {
-    fn new(relay: &'a Relay, address: String) -> Option<Counted<'a>> {
+    /// None when one of the names has as many as it may
+    fn new(relay: &'a Relay, names: Vec<(String, usize)>) -> Option<Counted<'a>> {
         let mut from = lock(&relay.from);
-        let all: usize = from.values().sum();
-        let own = from.entry(address.clone()).or_default();
-        if all >= MOST_CONNECTIONS || *own >= MOST_FROM_ONE_ADDRESS {
+        if names.iter().any(|(name, most)| from.get(name).is_some_and(|count| count >= most)) {
             return None;
         }
-        *own += 1;
-        Some(Counted(relay, address))
+        for (name, _) in &names {
+            *from.entry(name.clone()).or_default() += 1;
+        }
+        Some(Counted(relay, names.into_iter().map(|(name, _)| name).collect()))
+    }
+
+    /// a connection that hasn't finished its request; address: of whom, unless it's a proxy
+    fn unfinished(relay: &'a Relay, address: Option<IpAddr>) -> Option<Counted<'a>> {
+        let own = address.into_iter().flat_map(networks).map(|(name, times)| (format!("unfinished {name}"), times * MOST_FROM_ONE_ADDRESS));
+        Counted::new(relay, own.chain([("unfinished".to_owned(), MOST_UNFINISHED)]).collect())
+    }
+
+    fn player(relay: &'a Relay, address: IpAddr) -> Option<Counted<'a>> {
+        let own = networks(address).into_iter().map(|(name, times)| (name, times * MOST_FROM_ONE_ADDRESS));
+        Counted::new(relay, own.chain([("all".to_owned(), MOST_CONNECTIONS)]).collect())
     }
 }
 
 impl Drop for Counted<'_> {
     fn drop(&mut self) {
         let mut from = lock(&self.0.from);
-        if let Some(count) = from.get_mut(&self.1) {
-            *count -= 1;
-            if *count == 0 {
-                from.remove(&self.1);
+        for name in &self.1 {
+            if let Some(count) = from.get_mut(name) {
+                *count -= 1;
+                if *count == 0 {
+                    from.remove(name);
+                }
             }
         }
     }
@@ -175,14 +238,16 @@ impl Drop for Place<'_> {
 }
 
 /// the thread that writes to one member: messages, a ping when there are none, and the end
-fn write_all(mut stream: TcpStream, messages: Receiver<(Instant, u8, Vec<u8>)>, delay: Duration) {
+fn write_all(mut stream: TcpStream, messages: Receiver<(Instant, u8, Vec<u8>)>, waiting: &AtomicUsize, delay: Duration) {
     loop {
         let result = match messages.recv_timeout(PING_EVERY) {
             Ok((since, kind, message)) => {
                 if !delay.is_zero() {
                     std::thread::sleep((since + delay).saturating_duration_since(Instant::now()));
                 }
-                websocket::write_frame(&mut stream, kind, &message)
+                let result = websocket::write_frame(&mut stream, kind, &message);
+                waiting.fetch_sub(message.len() + EACH_MESSAGE, Ordering::Relaxed);
+                result
             }
             Err(RecvTimeoutError::Timeout) => websocket::write_frame(&mut stream, websocket::PING, b""),
             Err(RecvTimeoutError::Disconnected) => {
@@ -197,9 +262,28 @@ fn write_all(mut stream: TcpStream, messages: Receiver<(Instant, u8, Vec<u8>)>, 
     let _ = stream.shutdown(Shutdown::Both);
 }
 
+/// a stream whose reads end at a moment, however slowly something still comes
+struct Timed {
+    stream: TcpStream,
+    until: Option<Instant>,
+}
+
+impl Read for Timed {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(bytes)
+    }
+}
+
 /// what a player sends, no faster than the game would
 struct Reader {
-    stream: TcpStream,
+    stream: Timed,
     parts: Option<Vec<u8>>,
     out: Outgoing,
     left: f64,
@@ -217,7 +301,7 @@ impl Reader {
                     return (self.left >= 0.0).then_some(body);
                 }
                 // the same content back; a proxy on the way can ping too
-                Incoming::Ping(body) => self.out.try_send((Instant::now(), websocket::PONG, body)).ok()?,
+                Incoming::Ping(body) => self.out.send(websocket::PONG, body)?,
                 Incoming::Pong => {}
                 Incoming::Closed => return None,
             }
@@ -257,12 +341,17 @@ impl Relay {
     /// a member's stay in a room, Hello to leaving
     fn seat(&self, place: Place<'_>, reader: &mut Reader) {
         let id = place.id;
+        reader.stream.until = Some(Instant::now() + FIRST_WORDS);
         let Some(ToRoom::Hello { version, nickname, .. }) = reader.read() else { return };
-        if version != ROOM_VERSION {
-            let _ = reader.out.try_send((Instant::now(), websocket::BINARY, encode(&FromRoom::Refused("it needs the same version of the game's program".into()))));
+        reader.stream.until = None;
+        if reader.stream.stream.set_read_timeout(Some(SILENT)).is_err() {
             return;
         }
-        let Ok(stream) = reader.stream.try_clone() else { return };
+        if version != ROOM_VERSION {
+            let _ = reader.out.send(websocket::BINARY, encode(&FromRoom::Refused("it needs the same version of the game's program".into())));
+            return;
+        }
+        let Ok(stream) = reader.stream.stream.try_clone() else { return };
         let mac = {
             let mut rooms = lock(&self.rooms);
             let Some(room) = rooms.get_mut(&id) else { return };
@@ -274,7 +363,7 @@ impl Relay {
             let contents = room.seats.iter().filter(|seat| !seat.content.is_empty());
             first.extend(contents.map(|seat| encode(&FromRoom::Content { from: seat.member.mac, content: seat.content.clone() })));
             for message in first {
-                let _ = reader.out.try_send((Instant::now(), websocket::BINARY, message));
+                let _ = reader.out.send(websocket::BINARY, message);
             }
             let member = Member { nickname: room.free_name(&nickname), mac, game: String::new() };
             room.seats.push(Seat { member, out: reader.out.clone(), stream, content: Vec::new() });
@@ -312,9 +401,34 @@ impl Relay {
         }
     }
 
-    fn answer(&self, reader: &mut Reader) -> Option<()> {
+    /// may somebody new from there leave a StreetPass message
+    fn new_player(&self, address: IpAddr) -> bool {
+        let (names, now) = (networks(address), Instant::now());
+        let mut known = lock(&self.new_players);
+        if known.len() + names.len() > MOST_COUNTED {
+            known.retain(|_, (since, _)| now - *since < DAY);
+            if known.len() + names.len() > MOST_COUNTED {
+                return false;
+            }
+        }
+        for (name, _) in &names {
+            let entry = known.entry(name.clone()).or_insert((now, 0));
+            if now - entry.0 >= DAY {
+                *entry = (now, 0);
+            }
+        }
+        if names.iter().any(|(name, times)| known[name].1 >= times * NEW_PLAYERS_A_DAY) {
+            return false;
+        }
+        for (name, _) in &names {
+            known.entry(name.clone()).and_modify(|entry| entry.1 += 1);
+        }
+        true
+    }
+
+    fn answer(&self, reader: &mut Reader, address: IpAddr) -> Option<()> {
         let ask: Ask = reader.read()?;
-        let say = |reader: &Reader, answer: Answer| reader.out.try_send((Instant::now(), websocket::BINARY, encode(&answer))).ok();
+        let say = |reader: &Reader, answer: Answer| reader.out.send(websocket::BINARY, encode(&answer));
         if ask.version != RELAY_VERSION {
             return say(reader, Answer::Refused("the game's program is too old or too new for the server".into()));
         }
@@ -327,6 +441,12 @@ impl Relay {
             Want::Passes { player, newest, had } => {
                 if newest.as_ref().is_some_and(|pass| pass.len() > LARGEST_PASS) || had.len() > MOST_MARKS {
                     return say(reader, Answer::Refused("the StreetPass message is too large".into()));
+                }
+                if !passes::KNOWN_GAMES.contains(&ask.game.as_str()) {
+                    return say(reader, Answer::Refused("the server keeps no StreetPass messages for that game".into()));
+                }
+                if newest.is_some() && !lock(&self.passes).has(&ask.game, &player) && !self.new_player(address) {
+                    return say(reader, Answer::Refused("the server takes no more new players from your network today".into()));
                 }
                 let mut random = |below: usize| u64::from_le_bytes(random_bytes()) as usize % below;
                 let answer = lock(&self.passes).exchange(&ask.game, &player, newest, &had, SystemTime::now(), &mut random);
@@ -350,9 +470,13 @@ impl Relay {
 
     fn serve(&self, mut stream: TcpStream) -> std::io::Result<()> {
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
-        let head = websocket::Head::read(&mut stream)?;
+        let peer = stream.peer_addr()?.ip();
+        // behind a tunnel or a proxy everyone comes from there, and Cloudflare says from where. Others could write anything there
+        let believed = peer.is_loopback() || self.proxy.is_some_and(|proxy| proxy.has(peer));
+        let Some(unfinished) = Counted::unfinished(self, (!believed).then_some(peer)) else { return Ok(()) };
+        let head = websocket::Head::read(&mut Timed { stream: stream.try_clone()?, until: Some(Instant::now() + PATIENCE) })?;
+        drop(unfinished);
         let plain = |status: &str, text: &str| {
             format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
         };
@@ -361,19 +485,19 @@ impl Relay {
             let answer = if head.path == "/" { plain("200 OK", "The relay is running.\n") } else { plain("404 Not Found", "") };
             return stream.write_all(answer.as_bytes());
         };
-        // behind a tunnel or a proxy everyone comes from there, and Cloudflare says from where. Others could write anything there
-        let peer = stream.peer_addr()?.ip();
-        let told = head.header("cf-connecting-ip").filter(|_| peer.is_loopback() || self.proxy.is_some_and(|proxy| proxy.has(peer)));
-        let Some(_counted) = Counted::new(self, told.map_or_else(|| peer.to_string(), str::to_owned)) else {
+        let address = head.header("cf-connecting-ip").filter(|_| believed).and_then(|address| address.parse().ok()).unwrap_or(peer);
+        let Some(_counted) = Counted::player(self, address) else {
             return stream.write_all(plain("503 Service Unavailable", "").as_bytes());
         };
         websocket::write_accept(&mut stream, key)?;
-        stream.set_read_timeout(Some(SILENT))?;
-        let (out, messages) = sync_channel(QUEUE);
+        let (sender, messages) = sync_channel(QUEUE);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let out = Outgoing { messages: sender, waiting: waiting.clone() };
         let (writer, delay) = (stream.try_clone()?, self.delay);
-        let writer = std::thread::Builder::new().name("writer".into()).spawn(move || write_all(writer, messages, delay))?;
+        let writer = std::thread::Builder::new().name("writer".into()).spawn(move || write_all(writer, messages, &waiting, delay))?;
+        let stream = Timed { stream, until: Some(Instant::now() + FIRST_WORDS) };
         let mut reader = Reader { stream, parts: None, out, left: BYTES_AT_ONCE, since: Instant::now() };
-        self.answer(&mut reader);
+        self.answer(&mut reader, address);
         drop(reader);
         let _ = writer.join();
         Ok(())
@@ -423,6 +547,7 @@ fn main() {
         rooms: Mutex::default(),
         passes: Mutex::new(passes),
         from: Mutex::default(),
+        new_players: Mutex::default(),
         proxy,
         delay: Duration::from_millis(delay),
     });

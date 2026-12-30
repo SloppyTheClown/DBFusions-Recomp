@@ -14,6 +14,13 @@ enum {
     FIRST_CHILD = 8, NEXT_SIBLING = 0xC, VISIBLE = 0x170, SET_VISIBLE = 0x38, PICTURE_TABLE = 0x6DF4B4,
     LOGO_NAME = 0x4038A8, TEXT_NAME = 0x4038F4, COPYRIGHT_NAME = 0x4038B0, VERSION_NAME = 0x4038C0,
 };
+/* A character that a done mission gave and the save never met: Pinich No.003, main mission 52 (MISSION_REWARDS in library.lua) */
+enum {
+    SAVE_GAME = 0x578, EVENTS_FIELD = 0x768A76B7, MISSIONS = 0x100, MISSION_SIZE = 0xC, MISSION_FLAGS = 0x10, MISSION_ID = 0x18, MISSION_DONE = 2,
+    REWARD_CHARACTER = 0x4440,
+};
+#define NOBODY 0xFFFFFFFFu
+#define REWARD_MISSION 0xB944DD53u
 #define START_HASH 0xCCA336D1u
 #define REWARD_HASH 0x18CBF136u
 #define LOGO_LAYOUT 0x1ED91FCAu
@@ -81,21 +88,32 @@ static void show_title(uint32_t start) {
     hidden = 0;
 }
 
+static int mission_done(uint32_t manager) {
+    uint32_t field = find_field(manager + SAVE_GAME, EVENTS_FIELD, 0), events = field ? word(field + FIELD_DATA) : 0;
+    for (uint32_t i = 0; events && i < MISSIONS; i++, events += MISSION_SIZE)
+        if (word(events + MISSION_ID) == REWARD_MISSION) return byte(events + MISSION_FLAGS) & MISSION_DONE;
+    return 0;
+}
+
 void join_frame(void) {
     static int updates;
-    if (done || !console_joining[0] || ++updates % EVERY) return;
+    if (done || ++updates % EVERY) return;
     uint32_t start = start_page(), characters = word(CHARACTERS), manager = word(SAVE_MANAGER);
     if (!start || !characters || !manager) return;
     uint32_t field = find_field(manager + SAVE_CHARACTERS, OWNED_FIELD, 0), giving[MOST_REWARDS], count = 0;
     if (!field) return;
     show_title(start);
     uint32_t owned = word(field + FIELD_DATA), room = *(volatile uint16_t *)(field + FIELD_SIZE) / OWNED_ENTRY;
-    for (uint32_t i = 0; i < MOST_JOINING && console_joining[i] && count < MOST_REWARDS; i++) {
-        uint32_t index = index_of_id(characters, console_joining[i]);
+    uint32_t joining[MOST_JOINING], joins = 0;
+    joining[joins++] = mission_done(manager) ? REWARD_CHARACTER : NOBODY;   /* always the first, as `given` has a bit for each */
+    for (uint32_t i = 0; joins < MOST_JOINING && console_joining[i]; i++) joining[joins++] = console_joining[i];
+    for (uint32_t i = 0; i < joins && count < MOST_REWARDS; i++) {
+        if (joining[i] == NOBODY) continue;
+        uint32_t index = index_of_id(characters, joining[i]);
         /* never twice, even if one doesn't count as met afterwards */
         if (given >> i & 1 || index >= room || byte(owned + index * OWNED_ENTRY + OWNED_FLAGS) & MET) continue;
         given |= 1u << i;
-        giving[count++] = console_joining[i];
+        giving[count++] = joining[i];
     }
     if (!count) {
         done = 1;

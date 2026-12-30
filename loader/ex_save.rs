@@ -32,6 +32,8 @@ const JPRM_HEADER: usize = 12;
 const JPRM_ROW: usize = 16;
 /// the type of a row that is a block of bytes, its value is the offset in the data
 const JPRM_BLOCK: u16 = 5;
+/// the game starts every block at a multiple of this when it writes a file
+const JPRM_ALIGNMENT: usize = 8;
 
 // fields, the CRC32 of their unknown names
 /// system: milliseconds played, only grows
@@ -44,6 +46,8 @@ const CREATED: u32 = 0x04B8_EA06;
 const OWNED: u32 = 0x622B_6251;
 /// character: 8 teams
 const TEAMS: u32 = 0xAA0B_F71B;
+/// character: the stored special moves: a bit for each move ever owned, then how many are stored (u32) and their ids (u16)
+pub const MOVES: u32 = 0x792C_770E;
 /// game: one bit per thing seen, see SEEN_OTHERS
 const SEEN: u32 = 0x1C39_FE82;
 
@@ -51,7 +55,7 @@ pub const RETAIL_LIMIT: usize = 0x440;
 /// the size of a block of that many characters has to fit in a u16
 const HIGHEST_LIMIT: usize = 0xFFF;
 /// retail's characters 1034..1087 are fillers nobody uses, mods put their characters there and, w/ a raised limit, behind them
-/// their ids are 0x4580..0x5110 and 0x5200..0x8DF0, no other id in base_param.bin is between 0x4580 and 0x9000
+/// their ids are 0x4580..0x5110 and, by character_limit.rs, 0x5200..0x9000, no other id in base_param.bin is between 0x4580 and 0x9000
 const FIRST_FILLER: usize = 1034;
 const MOD_IDS: std::ops::Range<u32> = 0x4580..0x9000;
 /// 58FFF4 drops the other four bits before it looks an id up
@@ -64,6 +68,9 @@ type Entry = [u8; 0x10];
 const BLANK: Entry = [0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
 const ORDER_AT: usize = 0xA;
 const FLAGS_AT: usize = 0xC;
+/// always 0 in the unmodded game: which created characters fused with this one, those fusions its own marks have no room for
+/// (mods/ex_fusion_capacity)
+const FUSED_AT: usize = 0xD;
 const NO_ORDER: u16 = 0xFFFF;
 
 const TEAM_COUNT: usize = 8;
@@ -73,6 +80,18 @@ const TEAM_ROW: usize = TEAM_SIZE * 4;
 const TEAM_COUNTS_AT: usize = 0xA4;
 const TEAM_MEMBERS_AT: usize = 0xAC;
 const TEAM_SECOND_AT: usize = 0x14C;
+
+const MOVES_COUNT_AT: usize = 0x40;
+const MOVES_AT: usize = 0x44;
+const RETAIL_MOVES: usize = 30;
+pub const RETAIL_MOVES_SIZE: usize = MOVES_AT + RETAIL_MOVES * 2;
+/// with room for more characters there is room for that many moves too (mods/move_storage)
+const RAISED_MOVES: usize = 4000;
+pub const RAISED_MOVES_SIZE: usize = MOVES_AT + RAISED_MOVES * 2;
+
+fn moves_size(limit: usize) -> usize {
+    if limit == RETAIL_LIMIT { RETAIL_MOVES_SIZE } else { RAISED_MOVES_SIZE }
+}
 
 const CREATED_COUNT: usize = 3;
 pub const CREATED_SIZE: usize = 0x228;
@@ -97,6 +116,9 @@ const UNIT_TEAM: u16 = 2;
 const UNIT_CREATED: u16 = 3;
 const UNIT_PARTNER: u16 = 4;
 const UNIT_SEEN: u16 = 5;
+const UNIT_FUSED: u16 = 6;
+/// the ids of the stored moves behind the 30 the four files have room for
+const UNIT_MOVES: u16 = 7;
 
 fn unit_name(kind: u16) -> &'static str {
     match kind {
@@ -105,12 +127,14 @@ fn unit_name(kind: u16) -> &'static str {
         UNIT_CREATED => "created character",
         UNIT_PARTNER => "partner",
         UNIT_SEEN => "seen marks",
+        UNIT_FUSED => "fusion marks",
+        UNIT_MOVES => "stored moves",
         _ => "unknown",
     }
 }
 
 fn known_unit(kind: u16) -> bool {
-    (UNIT_ADDED..=UNIT_SEEN).contains(&kind)
+    (UNIT_ADDED..=UNIT_MOVES).contains(&kind)
 }
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
@@ -202,18 +226,27 @@ impl Jprm {
         Ok(&self.data[start..start + row.size])
     }
 
-    /// puts `content` in, if the size changes the blocks behind it move
+    /// puts `content` in, if the size changes the blocks behind it move, to where the game puts them
     fn set_block(&mut self, field: u32, content: &[u8]) -> Result<()> {
         let row = self.row(field)?;
         self.block(field)?;
         let size = u16::try_from(content.len()).map_err(|_| format!("{}: field {field:08X} gets too large", self.name))?;
         let start = self.base + row.value as usize;
-        self.data.splice(start..start + row.size, content.iter().copied());
+        let blocks = || self.rows.values().filter(|other| other.kind == JPRM_BLOCK && other.value > row.value);
+        // up to the next block: with what the game left free behind this one
+        let next = blocks().map(|other| self.base + other.value as usize).min().unwrap_or(self.data.len());
+        let (room, needed) = if content.len() == row.size {
+            (row.size, row.size)
+        } else {
+            (next.max(start + row.size) - start, content.len().next_multiple_of(JPRM_ALIGNMENT))
+        };
+        let moved: Vec<(usize, u32)> = blocks().map(|other| (other.at, (other.value as usize + needed - room) as u32)).collect();
+        let padding = std::iter::repeat_n(0, needed - content.len());
+        self.data.splice(start..start + room, content.iter().copied().chain(padding));
         self.data[row.at + 6..row.at + 8].copy_from_slice(&size.to_le_bytes());
         if content.len() != row.size {
-            for other in self.rows.values().filter(|other| other.kind == JPRM_BLOCK && other.value > row.value) {
-                let moved = (other.value as usize + content.len() - row.size) as u32;
-                self.data[other.at + 8..other.at + 12].copy_from_slice(&moved.to_le_bytes());
+            for (at, value) in moved {
+                self.data[at + 8..at + 12].copy_from_slice(&value.to_le_bytes());
             }
             let total = self.data.len() as u32;
             self.data[4..8].copy_from_slice(&total.to_le_bytes());
@@ -295,6 +328,9 @@ impl Save {
                 return Err(format!("character.jprm: field {field:08X} is too small"));
             }
         }
+        if files[CHARACTER].block(MOVES)?.len() < RETAIL_MOVES_SIZE {
+            return Err(format!("character.jprm: field {MOVES:08X} is too small"));
+        }
         files[GAME_FILE].value(PARTNER)?;
         let playtime = files[SYSTEM].value(PLAYTIME)?;
         Ok(Save { files, entries, seen, playtime })
@@ -310,6 +346,35 @@ impl Save {
         let length = self.files[GAME_FILE].block(SEEN)?.len();
         let marks = seen_block(&self.seen, self.entries.len(), length)?;
         self.files[GAME_FILE].set_block(SEEN, &marks)
+    }
+
+    /// takes the stored moves out that the unmodded game has no room for, and the room for them
+    fn take_moves(&mut self) -> Result<Vec<u8>> {
+        let mut block = self.files[CHARACTER].block(MOVES)?.to_vec();
+        if block.len() == RETAIL_MOVES_SIZE {
+            return Ok(Vec::new());
+        }
+        let count = u32_at(&block, MOVES_COUNT_AT) as usize;
+        let behind = block[RETAIL_MOVES_SIZE..].to_vec();
+        block.truncate(RETAIL_MOVES_SIZE);
+        block[MOVES_COUNT_AT..MOVES_AT].copy_from_slice(&(count.min(RETAIL_MOVES) as u32).to_le_bytes());
+        self.files[CHARACTER].set_block(MOVES, &block)?;
+        Ok(behind[..(count.saturating_sub(RETAIL_MOVES) * 2).min(behind.len())].to_vec())
+    }
+
+    /// room for as many moves as a game with that limit has, and those that were taken out behind the others
+    fn put_moves(&mut self, limit: usize, more: &[u8]) -> Result<()> {
+        let mut block = self.files[CHARACTER].block(MOVES)?.to_vec();
+        if moves_size(limit) == RETAIL_MOVES_SIZE {
+            return Ok(());
+        }
+        let count = (u32_at(&block, MOVES_COUNT_AT) as usize).min(RETAIL_MOVES);
+        let more = &more[..more.len().min((RAISED_MOVES - count) * 2)];
+        block[MOVES_COUNT_AT..MOVES_AT].copy_from_slice(&((count + more.len() / 2) as u32).to_le_bytes());
+        // what the game left behind the last one stays, for the same file again
+        block.resize(moves_size(limit), 0);
+        block[MOVES_AT + count * 2..][..more.len()].copy_from_slice(more);
+        self.files[CHARACTER].set_block(MOVES, &block)
     }
 
     /// character number: order in which it was obtained
@@ -359,6 +424,11 @@ impl Save {
         }
         for number in (0..self.entries.len()).filter(|&number| is_added(number, &self.entries[number])) {
             found.push(format!("character {number} is not in the unmodded game"));
+        }
+        for number in 0..self.entries.len().min(RETAIL_LIMIT) {
+            if self.entries[number][FUSED_AT] != 0 && !is_added(number, &self.entries[number]) {
+                found.push(format!("character {number} has marks of mods' fusions"));
+            }
         }
         for (kind, position) in all_units() {
             if self.unit(kind, position).is_ok_and(|content| uses_mod(kind, &content)) {
@@ -576,9 +646,28 @@ impl Extra {
         let last = |record: &Record| match record.kind {
             UNIT_ADDED => record.position + 1,
             UNIT_SEEN => marked(&record.real).last().map_or(0, |number| number + 1),
+            UNIT_MOVES => RETAIL_LIMIT + 1,
             _ => 0,
         };
         self.records.iter().map(last).max().unwrap_or(0)
+    }
+
+    /// the ids of the stored moves the four files have no room for
+    fn moves(&self) -> &[u8] {
+        self.records.iter().find(|record| record.kind == UNIT_MOVES && record.real.len() % 2 == 0).map_or(&[], |record| &record.real)
+    }
+
+    /// only what a game without characters from mods can use too
+    fn without_mods(&self) -> Extra {
+        let records = self.records.iter().filter(|record| record.kind == UNIT_MOVES).cloned().collect();
+        Extra { limit: self.limit, playtime: self.playtime, orders: self.orders.clone(), records }
+    }
+
+    /// everything a game without characters from mods left alone, with what that game has now
+    fn with_moves_of(mut self, now: Option<&Extra>) -> Option<Extra> {
+        self.records.retain(|record| record.kind != UNIT_MOVES);
+        self.records.extend(now.into_iter().flat_map(|now| &now.records).filter(|record| record.kind == UNIT_MOVES).cloned());
+        (!self.records.is_empty()).then_some(self)
     }
 
     fn is_of(&self, save: &Save) -> Option<&'static str> {
@@ -622,6 +711,18 @@ pub fn split(save: &mut Save, previous: Option<&Save>, previous_extra: Option<&E
         }
     }
 
+    for number in (0..RETAIL_LIMIT).filter(|number| !added.contains(number)) {
+        let marks = std::mem::take(&mut save.entries[number][FUSED_AT]);
+        if marks != 0 {
+            records.push(Record { kind: UNIT_FUSED, position: number, retail: vec![0], real: vec![marks] });
+        }
+    }
+
+    let moves = save.take_moves()?;
+    if !moves.is_empty() {
+        records.push(Record { kind: UNIT_MOVES, position: 0, retail: Vec::new(), real: moves });
+    }
+
     // 42D678 gives a new character the number of characters as its order, so a gap would lead to the same order twice
     let added_orders: Vec<u16> = added.iter().filter_map(|number| real_orders.get(number).copied()).collect();
     for &number in &added {
@@ -657,6 +758,7 @@ pub fn join(save: &mut Save, extra: Option<&Extra>, limit: usize) -> Result<bool
         None => true,
     });
     save.entries.resize(limit, BLANK);
+    save.put_moves(limit, extra.map_or(&[], Extra::moves))?;
     if let Some(extra) = extra {
         lay_over(save, extra, limit)?;
     }
@@ -690,6 +792,16 @@ fn lay_over(save: &mut Save, extra: &Extra, limit: usize) -> Result<()> {
                 section.resize(section.len().max(number + 1), false);
                 section[number] = true;
             }
+        } else if kind == UNIT_FUSED {
+            let [marks] = real[..] else { return Err(format!("{EX_NAME}: the fusion marks are not valid")) };
+            let entry = save.entries.get_mut(position).filter(|_| position < RETAIL_LIMIT);
+            let entry = entry.ok_or_else(|| format!("{EX_NAME}: the fusion marks are not valid"))?;
+            // one that is all zeros stays so, see orders
+            if entry.iter().any(|&byte| byte != 0) {
+                entry[FUSED_AT] |= marks;
+            }
+        } else if kind == UNIT_MOVES {
+            // join has put them behind those of the four files, whatever the unmodded game did with these
         } else if !all_units().any(|unit| unit == (kind, position)) {
             return Err(format!("{EX_NAME}: there is no {name} {}", position + 1));
         } else if save.unit(kind, position)? != *retail {
@@ -846,7 +958,8 @@ impl Active {
             let new = extra.map_or(NewExtra::Leave, |extra| NewExtra::Replace(extra.bytes()));
             self.joined = false;
             self.write_visible(&save.files(), new, false)?;
-            if self.modded && real.entries.len() == self.limit {
+            let has_room = real.entries.len() == self.limit && real.files[CHARACTER].block(MOVES)?.len() == moves_size(self.limit);
+            if self.modded && has_room {
                 // that is what join would give, but for records it would have to check
                 self.joined = self.visible.join(EX_NAME).is_file();
                 return Ok(real.files());
@@ -856,13 +969,17 @@ impl Active {
             Ok(data) => Extra::parse(&data).map_err(|reason| log::warn!("save: {reason}, not used")).ok(),
             Err(_) => None,
         };
-        let extra = extra.filter(|extra| {
-            if !self.modded {
-                log::info!("save: the game runs without characters from mods, {EX_NAME} is left alone");
-            } else if extra.needed_limit() > self.limit {
+        let extra = extra.and_then(|extra| {
+            let extra = if self.modded {
+                extra
+            } else {
+                log::info!("save: the game runs without characters from mods, those in {EX_NAME} are left alone");
+                extra.without_mods()
+            };
+            if extra.needed_limit() > self.limit {
                 log::warn!("save: {EX_NAME} needs room for {} characters, this game has {}, it is left alone", extra.needed_limit(), self.limit);
             }
-            self.modded && extra.needed_limit() <= self.limit
+            (extra.needed_limit() <= self.limit).then_some(extra)
         });
         let mut joined = save.clone();
         match join(&mut joined, extra.as_ref(), self.limit) {
@@ -915,9 +1032,17 @@ impl Active {
             Ok(data) if self.joined && !other => Extra::parse(&data).ok(),
             _ => None,
         };
+        let mut fits = true;
         let parted = split(&mut save, previous.as_ref(), old_extra.as_ref()).and_then(|extra| check(&save).map(|()| extra));
         match parted {
-            Ok(extra) => {
+            Ok(mut extra) => {
+                if !self.modded {
+                    // what it didn't use stays as it was, with the orders that belong to it
+                    extra = match old_extra {
+                        Some(old) => old.with_moves_of(extra.as_ref()),
+                        None => extra,
+                    };
+                }
                 let new = match extra {
                     Some(extra) => NewExtra::Replace(extra.bytes()),
                     None if self.joined && !other => NewExtra::Delete,
@@ -928,10 +1053,16 @@ impl Active {
             Err(reason) => {
                 log::error!("save: it can't be split ({reason}), so the unmodded game may not be able to read it");
                 self.write_visible(&now, NewExtra::Leave, true)?;
+                fits = false;
             }
         }
         self.published = files;
-        log::info!("save: written, {}", if self.joined { "with ex.jprm" } else { "all of it fits the unmodded game" });
+        let how = match (fits, self.joined) {
+            (false, _) => "as the modded game has it",
+            (true, true) => "with ex.jprm",
+            (true, false) => "all of it fits the unmodded game",
+        };
+        log::info!("save: written, {how}");
         Ok(())
     }
 

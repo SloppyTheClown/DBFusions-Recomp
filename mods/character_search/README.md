@@ -11,9 +11,10 @@ with an empty box. Nothing found: the game's own "There are no characters to sor
 
 * Every word typed has to fit the character **or one of the two characters it is a fusion of**: "gotenks", "goku piccolo".
 * A word fits as a part of the name (no matter the case) or, if it is a number, as the number on the card: `5`, `#5`, `No.5`, `005`.
-* A fusion made of fusions is searched one level deep.
+* Of a fusion made of a fusion only its own two members are looked at, not theirs.
 * The game's Sort window still works, the search comes on top of it.
 * Characters that are still dark cards are found too, so a search can give them away.
+* Special Move Storage (`../move_storage`) has two boxes, one under the moves and one under the Teachable Characters, each with words of its own. Ctrl+F goes round them; the left stick goes from one to the next and then back to the game.
 * EX fusions of the hero are left out: they change the hero for a time and have no card.
 
 The game started with `FUSIONS_OVERRIDE=original` does not have it.

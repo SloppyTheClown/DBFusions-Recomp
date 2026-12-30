@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 15:30:00 -0500
+Subject: [PATCH] A newer serde_json for the mods' files
+
+---
+ crates/zakuro-core/Cargo.toml | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro-core/Cargo.toml b/crates/zakuro-core/Cargo.toml
+index 52ddaf6..9224bfc 100644
+--- a/crates/zakuro-core/Cargo.toml
++++ b/crates/zakuro-core/Cargo.toml
+@@ -27,7 +27,8 @@ ab_glyph = "0.2"
+ mlua = { version = "=0.11.6", features = ["lua54", "vendored"] }
+ zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2"] }
+ flate2 = "1"
+-serde_json = "1"
++# older ones overflow the stack with JSON made for it, and mods bring theirs (RUSTSEC-2026-0650)
++serde_json = "1.0.157"
+ 
+ [dev-dependencies]
+ env_logger = "0.11"

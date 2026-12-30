@@ -17,11 +17,11 @@ from ex_save_test import (ID_A, ID_FILLER, MOD_A, MOD_FILLER, SAVES, TITLE, cont
                           verdict, write)
 import ex_save  # noqa: E402
 import port_paths  # noqa: E402
-from ex_save import (BLANK, EX_NAME, PLAYTIME, RETAIL_LIMIT, UNIT_CREATED, UNIT_PARTNER, UNIT_TEAM, Save,  # noqa: E402
+from ex_save import (BLANK, EX_NAME, FUSED_AT, PLAYTIME, RETAIL_LIMIT, UNIT_CREATED, UNIT_PARTNER, UNIT_TEAM, Save,  # noqa: E402
                      SaveError)
 
 TOOL = port_paths.WORK / 't_zakuro_port/release/examples/ex_save_tool.exe'
-RAISED = 0x800
+RAISED = 0x9C0
 results = {'refused': 0, 'compared': 0}              # by Python, in the random saves
 
 
@@ -70,7 +70,7 @@ def same(expected, *arguments, output):
 
 def random_changes(save, chance, limit):
     """What playing with mods may do to a save."""
-    ids = [0, ex_save.NO_ID, ID_A, ID_FILLER, 0x8DF0, 0x100, ID_A | 0x03000000]
+    ids = [0, ex_save.NO_ID, ID_A, ID_FILLER, 0x8DF0, 0x6BF8, 0x100, ID_A | 0x03000000]
     for _ in range(chance.randrange(8)):
         number = chance.choice([chance.randrange(1, limit), chance.randrange(ex_save.FIRST_FILLER, limit)])
         owned = save.orders()
@@ -80,6 +80,10 @@ def random_changes(save, chance, limit):
     if chance.random() < .25:
         for number in chance.sample(owned, min(len(owned), chance.randrange(1, 4))):
             save.entries[number] = BLANK
+    if chance.random() < .5:            # fusions of mods; seldom, somebody who isn't owned has marks
+        fused = chance.choices(sorted(save.orders()) or [1], k=3) + ([chance.randrange(limit)] if chance.random() < .1 else [])
+        for number in fused:
+            save.entries[number] = save.entries[number][:FUSED_AT] + bytes([chance.randrange(1, 4)]) + save.entries[number][FUSED_AT + 1:]
     for position in range(8):
         if chance.random() < .3:
             save.set_unit(UNIT_TEAM, position, team(*chance.choices(ids, k=chance.randrange(1, 6))))
@@ -93,6 +97,12 @@ def random_changes(save, chance, limit):
     for section in range(3):
         for _ in range(chance.randrange(5)):
             save.seen[section] |= 1 << chance.randrange(limit)
+    if chance.random() < .5:
+        block = save.character.block(ex_save.MOVES)
+        room = (len(block) - ex_save.MOVES_AT) // 2
+        ids = [chance.randrange(3658) for _ in range(chance.choice([0, 7, 30, 31, 200, 4000, 4001]))][:room]
+        block = block[:ex_save.MOVES_COUNT_AT] + struct.pack(f'<I{len(ids)}H', len(ids), *ids)
+        save.character.set_block(ex_save.MOVES, block.ljust(ex_save.MOVES_AT + room * 2, b'\0'))
     save.system.set_value(PLAYTIME, save.playtime + chance.choice([0, 1, 60000, 1 << 33]))
     save.store_entries()
     save.store_seen()
@@ -224,6 +234,35 @@ def folders(work, saves):
     aside = player.visible / 'ex_unused.jprm'
     verdict('mods with too little room that need an ex.jprm: the other one is kept under another name',
             aside.is_file() and aside.read_bytes() == split[EX_NAME] and EX_NAME in player.files())
+
+    def hoarder(save):
+        ids = list(range(1, 101))
+        block = save.character.block(ex_save.MOVES)
+        block = block[:ex_save.MOVES_COUNT_AT] + struct.pack(f'<I{len(ids)}H', len(ids), *ids)
+        save.character.set_block(ex_save.MOVES, block.ljust(ex_save.moves_size(RAISED), b'\0'))
+
+    def stored(folder):
+        block = Save(folder).character.block(ex_save.MOVES)
+        count, = struct.unpack_from('<I', block, ex_save.MOVES_COUNT_AT)
+        return list(struct.unpack_from(f'<{count}H', block, ex_save.MOVES_AT))
+
+    player = Player(work / 'moves', plain)
+    player.run(RAISED, True, later)
+    before = ex_save.read_extra(player.visible)
+    four = make(RAISED, hoarder, base=only_four(player.visible, work / 'four3'), minutes=3)
+    player.run(RAISED, False, four)
+    safe('100 moves without mods, but with an ex.jprm of mods', player, True)
+    verdict('100 moves: the four files have 30', stored(player.visible) == list(range(1, 31)))
+    after = ex_save.read_extra(player.visible)
+    verdict('100 moves: everything of the mods stayed', (after.records[:-1], after.orders, after.limit, after.playtime)
+            == (before.records, before.orders, before.limit, before.playtime))
+    for with_mods in (False, True):
+        player.run(RAISED, with_mods)
+        found = Save(player.user / 'opened')
+        verdict(f'100 moves: all there again, mods {"on" if with_mods else "off"}', stored(player.user / 'opened') == list(range(1, 101))
+                and (found.entries[MOD_A] != BLANK) == with_mods)
+    player.run(RETAIL_LIMIT, False)
+    finds_four('100 moves: a game with room for 30 finds the four files', player)
 
     def removed(save):
         save.entries[MOD_A] = save.entries[MOD_FILLER] = BLANK

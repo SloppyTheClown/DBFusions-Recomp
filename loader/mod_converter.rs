@@ -1042,13 +1042,15 @@ fn url_of(path: &Path) -> Option<String> {
 /// none when the page can't be read. Only the page the download's own shortcut points at is asked for.
 pub fn author_from_page(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return None;
-    }
+    // The address comes with a download, so it could be one in the player's own network. Those have no certificate curl takes
+    let url = match lower.split_once("://") {
+        Some(("http" | "https", _)) => format!("https{}", &url[url.find("://")?..]),
+        _ => return None,
+    };
     let system_curl = Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("curl.exe");
     let mut command = std::process::Command::new(if system_curl.is_file() { system_curl } else { PathBuf::from("curl") });
     // 15 s and 4 MB at most: a mod page is ~100 KB (videogamemods.com, 2026-12)
-    command.args(["-sL", "--max-time", "15", "--max-filesize", "4000000", "--proto", "=http,https", "-A", "Mozilla/5.0", "--"]).arg(url);
+    command.args(["-sL", "--max-time", "15", "--max-filesize", "4000000", "--proto", "=https", "-A", "Mozilla/5.0", "--"]).arg(url);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
     let done = command.output().ok()?;

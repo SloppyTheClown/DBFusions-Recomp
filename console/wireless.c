@@ -751,12 +751,15 @@ static void request(volatile uint32_t *words) {
     answer(words, command, result);             /* the rest are settings of the radio */
 }
 
+int online_chosen;                              /* "Online Multiplayer" was chosen in the game: mods/online_multiplayer */
+static int plays_online(void) { return !settings.nearby || online_chosen; }
+
 /* 1: it was answered here. "Play online" counts from the game's next Initialize on */
 static int served(void) {
     volatile uint32_t *words = fs_buffer();
     uint32_t command = words[0] >> 16;
     if (command == 0x01 || command == 0x1B) {
-        if (!settings.online || !online_start()) return 0;
+        if (!plays_online() || !online_start()) return 0;
         if (!status_event && kernel_event(&status_event) < 0) return 0;
     } else if (!ours) return 0;
     online_lock();
@@ -798,6 +801,6 @@ RECOMP_OVERRIDE(0x0033E130) { ANSWERED(0x0033E130, 0x33E134); }     /* StartScan
  * leaves the access point. Online it asks for the mode that keeps the internet; leaving either mode is the same call. */
 RECOMP_OVERRIDE(0x001798A4) {
     enum { INFRASTRUCTURE = 1, LOCAL_COMMUNICATIONS = 2 };  /* libctru ndm.h */
-    if (settings.online && ctx->r[0] == LOCAL_COMMUNICATIONS) ctx->r[0] = INFRASTRUCTURE;
+    if (plays_online() && ctx->r[0] == LOCAL_COMMUNICATIONS) ctx->r[0] = INFRASTRUCTURE;
     TAIL_CALL(RECOMP_ORIGINAL(0x001798A4));
 }

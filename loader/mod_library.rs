@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::character_editor::Other;
 use super::parts::{write_json, Slots, Value};
-use super::{avatars, features, instructions, placed, read, read_order, textures, turns, zips, Entry, Instructions, Item, LastStart, Order, Package, Place, FORMAT};
+use super::{avatars, character_limit, features, instructions, placed, read, read_order, textures, turns, zips, Entry, Instructions, Item, LastStart, Order, Package, Place, FORMAT};
 
 /// the table the fields of a character item are in
 const BASE_TABLE: &str = "chara/param/base_param.bin";
@@ -511,15 +511,13 @@ fn count(number: usize, what: &str) -> String {
 }
 
 /// the Character List number of a new character, from the filler it got: the game's count in tens (their digits are decimal),
-/// those of a raised character limit in sixteens (mods/character_limit)
+/// those of the raised character limit are in character_limit.rs
 fn list_number(id: &str) -> Option<u32> {
-    const FIRST_RAISED: u32 = 0x5200;
     let digits = id.strip_prefix("0x")?;
     let number = u32::from_str_radix(digits, 16).ok()?;
-    if number < FIRST_RAISED {
-        Some(digits.parse::<u32>().ok()? / 10 + 566)
-    } else {
-        Some(1078 + (number - FIRST_RAISED) / 16)
+    match character_limit::number_of(number) {
+        Some(number) => Some(1078 + number as u32),
+        None => Some(digits.parse::<u32>().ok()? / 10 + 566),
     }
 }
 
@@ -861,6 +859,7 @@ mod tests {
     fn numbers_new_characters_as_the_list_does() {
         // the same rule as character_number in modkit/modpack.py
         assert_eq!(list_number("0x5200"), Some(1078));
+        assert_eq!((list_number("0x8FF0"), list_number("0x5208"), list_number("0x6BF8")), (Some(2069), Some(2070), Some(2485)));
         assert_eq!(list_number("0x5210"), Some(1079));
         assert_eq!(list_number("body"), None);
     }

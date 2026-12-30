@@ -47,6 +47,26 @@ void screen_box(int x, int y, int width, int height, uint32_t colour) {
     for (int i = 0; i < width; i++) column(x + i, y, height, colour);
 }
 
+void screen_blend(int x, int y, uint32_t colour, int opacity) {
+    if (x < 0 || x >= screen.width || y < 0 || y >= SCREEN_HEIGHT || opacity <= 0) return;
+    if (opacity < 255) {
+        volatile uint8_t *at = screen.picture + (uint32_t)x * screen.line + (uint32_t)(SCREEN_HEIGHT - y - 1) * screen.bytes;
+        uint32_t r, g, b;
+        if (screen.bytes == 2) {
+            uint32_t dot = *(volatile uint16_t *)at;
+            r = dot >> 11 << 3;
+            g = screen.format == GL_RGB565 ? (dot >> 5 & 63) << 2 : (dot >> 6 & 31) << 3;
+            b = screen.format == GL_RGB565 ? (dot & 31) << 3 : (dot >> 1 & 31) << 3;
+        } else {
+            if (screen.bytes == 4) at++;
+            b = at[0], g = at[1], r = at[2];
+        }
+        uint32_t left = 255 - (uint32_t)opacity, part = (uint32_t)opacity;
+        colour = RGB((r * left + (colour >> 16 & 255) * part) / 255, (g * left + (colour >> 8 & 255) * part) / 255, (b * left + (colour & 255) * part) / 255);
+    }
+    screen_box(x, y, 1, 1, colour);
+}
+
 int screen_text(int x, int y, int scale, uint32_t colour, const char *text) {
     for (; *text; text++, x += LETTER * scale) {
         const char *rows = font8x8_basic[*text & 127];

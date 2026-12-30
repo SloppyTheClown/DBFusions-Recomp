@@ -41,6 +41,9 @@ enum {
     DIRTY = 0x3801A,                /* byte: 0x3FF2C4 builds the model again; every confirm in 0x3FDD18 sets it */
     DIRTY_CLEAR = 0x3801C,          /* byte: 0x3FDD18 clears it next to DIRTY */
     ACTIVE = 0x3801D,               /* byte: 0x3FF2C4 does nothing while it is 0 */
+    PICKS = 0x444,                  /* what is picked in the 15 lists, and */
+    OPENED_WITH = 0x37FDC,          /* what was picked when the page opened (0x3FE33C). The Changing Room's back button (0x368FDC) compares the two */
+    PICKS_COUNT = 15,
     PLACED = 0x3801E,               /* byte: 0x3FFF30 puts the cursors once, while it is 0 */
     BUILT_MODE = 0x37F98,           /* int: 0x3FF2C4 skips the build while it equals +0x404 and the indices didn't change */
     PART_TABLE_TOP = 0x33D4,        /* 0x3FDD18 case 10: part entry (stride 0xC) of the top, by the index at +0x464 */
@@ -413,6 +416,9 @@ static void restore_look(Context *ctx, uint32_t maker, uint32_t look) {
         }
     }
     memset(state.wanted_set, 0, sizeof state.wanted_set);
+    /* these colours are the character's own, nothing the player changed: without this the Changing Room asked "This will undo your current settings"
+     * every time a hero with such a colour left it (user, 2026-12-28) */
+    for (int i = 0; i < PICKS_COUNT; i++) mem_write32(ctx, maker + OPENED_WITH + 4 * i, mem_read32(ctx, maker + PICKS + 4 * i));
 }
 
 /* what the panel shows */

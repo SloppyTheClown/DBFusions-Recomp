@@ -24,6 +24,10 @@ enum {
     MENU_CLASS = 0x6D8834,
     MENU_FIRST_PAGE = 0x30,         /* hash of the page it was opened with */
     MENU_DEPTH = 0x508,
+    MENU_PAGE = 0x448,              /* the first page's object; the hash is behind it */
+    PAGE_STATE = 0x2C,              /* a byte: 3 to 5 it ends, 7 to 9 another page covers it */
+    PAGE_IS_SHOWN = 2,
+    WARP_STAYS_AFTER = 3,
     MENU_MOST_PAGES = 8,
     MENU_PAGE_HASH = 0x44C,         /* of the lowest entry */
     MENU_PAGE_SIZE = 0x18,
@@ -121,6 +125,7 @@ static struct {
     uint32_t below;                 /* the page below the texts and questions, or the same one */
     uint32_t kept_from, kept_to;    /* orders of the page below a question that are drawn all the same */
     int warps;                      /* that page is "Warp" */
+    int warp_asked;                 /* pictures left in which "Warp" stays out of sight after its question */
     float map_seen;                 /* how much of its map is to be seen, 0 to 1: it is loaded, and comes slowly */
     int changing;                   /* the menu being placed is the changing room's */
     int busy;                       /* and for a conversation or a story scene */
@@ -303,13 +308,28 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define RACE_PAGE 0x5586C692u
 #define GENDER_PAGE 0xCC8F9728u
 #define WARP_ASKS 2u                 /* not the game's either: the page "Warp" while it asks "Warp to this point?" */
+#define WARP_LEAVES 5u               /* and right after that question, until it is certain that the page stays */
 #define MOVES_ASKS 3u                /* and "Special Move Storage" while it asks what to do with one */
 #define EMPTY_WAIT 4u                /* a conversation that waits for a button without a text, see fusions_one_screen_waits */
 #define CHANGING_ROOM 1u             /* not the game's: the same menu for clothes and the like, it has no line for the race */
 #define CREATION_MENU 0x56DB2348u   /* the first page of the character's creation; every choice has a page of its own above it */
 #define PHOTO_FUSION_PAGE 0x94D94220u
 #define ROOM_PAGE 0xE0B19D16u       /* the Multiplayer room */
+#define ROOM_PAGES 6u                /* not the game's: the room and the pages of choices after it, see is_room_page */
+#define LOCAL_PAGE 0xEAB27167u      /* "Local Multiplayer": battle or trade, */
+#define ONLINE_PAGE 0x7B486264u     /* the other two of the table 0x5E3A4C, */
+#define RANKING_PAGE 0x7BC2EA95u
+#define FIND_OPPONENT_PAGE 0xC38A745Du /* "Select Opponent": those who wait, and "Wait for opponent." */
+#define FIND_PARTNER_PAGE 0x4ADD79BAu  /* "Trading Partner", the same for a trade */
 #define OPPONENT_PAGE 0xFEE94331u   /* "Opponent Name": who waits for whom, above the room */
+#define PARTNER_PAGE 0x7ACF44A8u    /* "Trading Partners", the same for a trade */
+#define STAGE_PAGE 0x846139C4u      /* "Stage Select" before a multiplayer battle */
+#define BATTLE_TEAM_PAGE 0x8D4B083Au /* and "Select team!", with the title "Team Edit" */
+#define TEAMS_PAGE 0xC2C3A4A8u      /* "Team Edit" of the machine in the base: which team, */
+#define SWITCH_PAGE 0xE28027B6u     /* and "Switch Characters", who is in it */
+#define TRADE_PAGE 0x7CB147F6u      /* "Special Move Trading": whose move to give */
+#define TRADE_MOVE_PAGE 0xB26C9162u /* which of its moves, with the layouts of forgetting one in LEARN_PAGE, */
+#define TRADE_CHECK_PAGE 0xA0109652u /* and both moves: "Trade if it looks good!" */
 #define TITLES_PAGE 0x9D1F9FF0u     /* "Change Title", which takes the room's place */
 #define OPTIONS_PAGE 0x0DDEC888u
 #define CONVERSATION_PAGE 0x1236D4C4u /* its text is on the top screen, the bottom one is black; its answers are a MESSAGE_PAGE above it */
@@ -321,12 +341,22 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define LEARN_PAGE 0xA2A9DE06u      /* "Special Move Learning": who, and which move to forget */
 #define WARP_PAGE 0xDF61B09Bu
 #define CHARACTERS_PAGE 0x75AD07CFu
+#define FUSION_FIRST_PAGE 0xB6E1C2BBu   /* the EX Fusion machine: "Pick 1st person!", */
+#define FUSION_SECOND_PAGE 0xD8EA73B5u  /* "Pick 2nd person!" with the first one, the requirements and the energy, */
+#define FUSION_PARTNER_PAGE 0x376A86ACu /* the second person when the first one is not the hero: a tree of fusions, cards side by side, */
+#define FUSION_UNDO_PAGE 0xCD22A387u    /* and "Pick who to revert!" */
+#define FUSING_PAGE 0x0C7D948Fu         /* the animation of a fusion, then "A mighty new warrior named ... is born!" */
+#define LEARNED_PAGE 0x00F1C3F6u        /* "Acquired Special Moves", after learning one */
 #define SORT_PAGE 0x75BEB734u       /* "Sort Refine", above the one before */
 #define TRAINING_PAGE 0xC6E07822u   /* what it brought, */
 #define TRAININGS_PAGE 0x7CEC35C1u  /* and the list of all */
 #define GAME_OPTIONS_PAGE 0xD859F6DDu
 #define SHOP_PAGE 0x486438B1u       /* "Clothing Shop": buy or change clothes */
 #define BUY_PAGE 0x688D994Bu        /* "Pick an outfit to buy!" */
+
+#define BATTLE_RESULT_PAGE 0xBF9DA386u  /* after an online battle: a profile, "Melee Power Level" and what it is made of, */
+#define REMATCH_PAGE 0xE0E646F0u        /* then "Rematch Menu" with the same profile */
+#define PLAYERS_MET_PAGE 0xC014A5ACu    /* everyone met online, with their profiles */
 
 #define LOGOS_PAGE 0x7AE797C4u      /* the makers' logos, nothing to choose there */
 
@@ -342,9 +372,14 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define PHOTO_TOP 0x8819E989u
 #define ROOM_CARD 0x1ED91FCAu       /* top screen: the player's profile */
 #define OPPONENT_CARD 0x1375EF6Fu   /* the same of the one who came, the other way round: the values on the left */
+#define OWN_CARD 0x3ED53C7Cu        /* the player's profile after an online battle; ROOM_CARD's panes in a layout of another name */
 #define ROOM_CIRCLE 0xE027238Eu
 #define ROOM_HEAD 0x9C923779u       /* the title, and what the selected line does */
 #define ROOM_LIST 0x895F72A4u
+#define BATTLE_TEAM_BACKGROUND 0xFE67D53Cu
+#define BATTLE_TEAMS 0x1C29B1A2u
+#define TRADE_CHECK_HELP 0x015C2C06u
+#define TRADE_CHECK 0x98557DBCu
 /* the pause menu's; what a page has on a screen is often under the names of the room's */
 #define TOP_PAGE ROOM_CARD
 #define CIRCLE ROOM_CIRCLE          /* bottom screen: the yellow circle on green */
@@ -367,6 +402,7 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define TRAINING_HEADING 0x11669F43u
 #define TRAINING_LIST 0x886FCEF9u
 
+#define SWITCH_SIZE 0.86f           /* of the cards on SWITCH_PAGE */
 #define DIALOGUE 0.75f              /* the size of texts and questions */
 #define STAR_X 67
 struct place { float x, y, scale, wider; }; /* wider: how much more it is scaled across than down, 0 = the same */
@@ -375,8 +411,9 @@ struct change {
     int top;                        /* the layout is one of the top screen */
     const char *pane;               /* names from the root down, "" for the root, "?<name>" for a root that has a child of that name */
     struct place game, ours;
-    float game_width, our_width;    /* zero, or how wide a bar is: see set_bar_width */
+    float game_width, our_width;    /* zero, or how wide a bar or a scissor is: see set_bar_width. FROM_LEFT: see there */
 };
+#define FROM_LEFT (-1)              /* as game_width: both x are of the left edge, for a text whose box the game makes wider or narrower */
 
 #define OPPONENT "PartRoot_0/Part_profile01/"
 /* The player's profile: the figure is in the middle between the left edge and the values, those are in the upper right corner beside the
@@ -396,6 +433,48 @@ struct change {
     { page, ROOM_HEAD, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} }, \
     { page, ROOM_CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} }
 
+/* the same of the one who came, see OPPONENT_CARD */
+#define OPPONENT_PROFILE(page) \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d", {0, 0, 1}, {72, -60, 0.58f} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_midasi", {0, -99, 1}, {0, -99, 0} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/HorizontalBar_charaname", {-90, -60, 1}, {90, -60, 1} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/List_playinfo", {-90, -13, 1}, {90, -19, 1} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_netinfo", {-56, 44, 1}, {58, 31, 1} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_model/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back02", {0, 0, 1}, {0, 0, 0} }, \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_model", {0, 0, 1}, {-190, 5, 1} }
+
+/* After an online battle (user, 2026-12-30): the figure at the left edge, the profile in two columns at the top beside it, below that the points or
+ * what there is to choose. The winner sees OPPONENT_CARD, the other one OWN_CARD, whose figures and values are at opposite sides. */
+#define AFTER_BATTLE_CARD(page, card, parts, bar_x, info_x, info_y, net_x, figure_x) \
+    { page, card, 1, parts "Null_2d/Null_midasi", {0, -99, 1}, {0, -99, 0} }, \
+    { page, card, 1, parts "Null_2d/HorizontalBar_charaname", {bar_x, -60, 1}, {-27, -99, 0.6f} }, \
+    { page, card, 1, parts "Null_2d/List_playinfo", {bar_x, -13, 1}, {-27, -74, 0.62f} }, \
+    { page, card, 1, parts "Null_2d/Null_netinfo", {info_x, info_y, 1}, {net_x, -97, 0.55f} }, \
+    { page, card, 1, parts "Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} }, \
+    { page, card, 1, parts "Null_model/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, card, 1, parts "Null_model/Null_color_back01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, card, 1, parts "Null_model/Null_color_back02", {0, 0, 1}, {0, 0, 0} }, \
+    { page, card, 1, parts "Null_model", {0, 0, 1}, {figure_x, 0, 1} }
+#define AFTER_BATTLE(page) \
+    { page, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} }, \
+    { page, ROOM_CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} }, \
+    AFTER_BATTLE_CARD(page, OWN_CARD, "Part_profile_card_parts01/", 90, 58, 44, 123, -27), \
+    AFTER_BATTLE_CARD(page, OPPONENT_CARD, OPPONENT, -90, -56, 44, 123, -268), \
+    { page, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_netinfo/Window_status01_window01", {-10, 32, 1, -1}, {14, 32, 1, -1} } /* it is mirrored */
+
+/* The trade: the character and its moves on the left. The moves' window ends where the cards begin, at 215. */
+#define TRADE_STATUS(page) CHARACTER_STATUS(page, -23, -32)
+#define CHARACTER_STATUS(page, x, y) \
+    { page, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} }, \
+    { page, STATUS, 1, "Part_status01/Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} }, \
+    { page, STATUS, 1, "Part_status01/Model_char", {0, 0, 1}, {x, y, 0.65f} }, \
+    { page, STATUS, 1, "Part_status01/Model_status_char_bottom01", {0, 0, 1}, {x, y, 0.65f} }, \
+    { page, STATUS, 1, "Part_status01/HorizontalBar_charaname", {-75, -61, 1}, {-103, -69, 0.7f} }, \
+    { page, STATUS, 1, "Part_status01/Null_status", {-72, 43, 1}, {-133, 14, 0.53f} }
+
 /* "Event" is one of six layouts of the top screen at a time: a text, a map, a picture... */
 #define EVENT_CARD(layout) { EVENTS_PAGE, layout, 1, "", {200, 120, 1}, {107, 122, 0.53f} }
 
@@ -408,7 +487,31 @@ struct change {
     { page, TOP_PAGE, 1, "PartRoot_0/Part_window_dra01", {0, 0, 1}, {0, 0, 0} }, \
     { page, TOP_PAGE, 1, "PartRoot_0/Null_model_char", {0, 0, 1}, {SHOP_CHARACTER_X, 0, 1} }, \
     { page, TOP_PAGE, 1, "PartRoot_0/Null_model_char/Model_status_char_bottom01", {0, 0, 1}, {SHOP_STAR_X, 0, 1} }
+/* The EX fusion's three lists of characters, like the Character List (user, 2026-12-28): name and values on the left, one row of cards along the
+ * lower edge, the character in the space at the upper right. Until then the cards were in front of the character. */
+#define FUSION_LIST(page, x) \
+    /* "Pick 1st person!" is the heading in place of "Status" */ \
+    { page, STATUS, 1, "Part_status01/Part_midasi01/Null_0/Text_midaisi_0", {8, 0, 1}, {8, 0, 0} }, \
+    { page, LISTS, 0, "Part_button_shortcut_set01/Text_short_help01", {-158, -105.5f, 1}, {-142, -104, 1.25f}, FROM_LEFT }, \
+    { page, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} }, \
+    { page, STATUS, 1, "Part_status01/Model_char", {0, 0, 1}, {x, -32, 0.65f} }, \
+    /* the star on the floor lies under the list and showed for a moment whenever that faded */ \
+    { page, STATUS, 1, "Part_status01/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, STATUS, 1, "Part_status01/HorizontalBar_charaname", {-75, -61, 1}, {-103, -69, 0.7f} }, \
+    { page, STATUS, 1, "Part_status01/Null_status", {-72, 43, 1}, {-108, 8, 0.7f} }, \
+    { page, LISTS, 0, "Part_button_shortcut_set01", {0, 0, 1}, {-29, -28, 0.72f} }
+/* "Fusion Target 2" and the like, and "EX Fused": in one row right under the feet, line 140, above the search box, which begins at 148 and covered
+ * them (user, 2026-12-29). They are at 129, 70 and 128, 100 in the pane; x1 and x2 are the middles of the two, right of the screen's */
+#define FUSION_LABELS(page, x1, x2, size) \
+    { page, STATUS, 1, "Part_status01/Null_fusion", {0, 0, 1}, {0, 0, size} }, \
+    { page, STATUS, 1, "Part_status01/Null_fusion/Null_fusion_info01", {0, 0, 1}, {(x1) / size - 129, 20 / size - 70, 1} }, \
+    { page, STATUS, 1, "Part_status01/Null_fusion/Null_fusion_now01", {0, 0, 1}, {(x2) / size - 128, 20 / size - 100, 1} }
+/* the second page's column at the right edge, from the heading "First-Person" down */
+#define FUSION_COLUMN(page, pane, y, our_y) { page, LISTS, 0, "Part_fusion01_joken_parts01/" pane, {108, y, 1}, {207, our_y, 0.62f} }
 #define BUY_LIST_SCALE 0.72f
+#define ROOM_LIST_X 161
+#define ROOM_LIST_Y 47
+#define ROOM_LIST_SCALE 0.68f
 #define SHOP_CHARACTER_X 68
 #define SHOP_STAR_X 62              /* right below the feet, see STAR_X */
 
@@ -443,20 +546,99 @@ static const struct change PLACES[] = {
      * put in between them in the list isn't drawn (tried 2026-12-23). So it is small here and ends above the character. */
     { PHOTO_FUSION_PAGE, PHOTO_TOP, 1, "PartRoot_0/Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
 
-    PROFILE(ROOM_PAGE),
-    { ROOM_PAGE, ROOM_HEAD, 0, "Part_help01", {0, 0, 1}, {40, 40, 0.84f} },
-    { ROOM_PAGE, ROOM_LIST, 0, "List_0", {-14, -7, 1}, {161, 47, 0.68f} },
+    /* one place for the choices of all these pages (user, 2026-12-30), see also place_room_list */
+    PROFILE(ROOM_PAGES),
+    { ROOM_PAGES, ROOM_HEAD, 0, "Part_help01", {0, 0, 1}, {40, 40, 0.84f} },
+    { ROOM_PAGES, ROOM_LIST, 0, "List_0", {-14, -7, 1}, {ROOM_LIST_X, ROOM_LIST_Y, ROOM_LIST_SCALE} },
     /* the opponent's profile takes the place of the player's own, as small as that; it was behind the names at its full size */
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d", {0, 0, 1}, {72, -60, 0.58f} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_midasi", {0, -99, 1}, {0, -99, 0} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/HorizontalBar_charaname", {-90, -60, 1}, {90, -60, 1} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/List_playinfo", {-90, -13, 1}, {90, -19, 1} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Null_netinfo", {-56, 44, 1}, {58, 31, 1} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back01", {0, 0, 1}, {0, 0, 0} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model/Null_color_back02", {0, 0, 1}, {0, 0, 0} },
-    { OPPONENT_PAGE, OPPONENT_CARD, 1, OPPONENT "Null_model", {0, 0, 1}, {-190, 5, 1} },
+#define SMALL_STAR(page) { page, ROOM_HEAD, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} }
+    SMALL_STAR(OPPONENT_PAGE), SMALL_STAR(PARTNER_PAGE),
+    OPPONENT_PROFILE(OPPONENT_PAGE), OPPONENT_PROFILE(PARTNER_PAGE),
+    AFTER_BATTLE(BATTLE_RESULT_PAGE),
+    { BATTLE_RESULT_PAGE, ROOM_HEAD, 0, "", {160, 120, 1}, {160, 120, 0} }, /* a star without a text */
+    { BATTLE_RESULT_PAGE, ROOM_LIST, 0, "Part_btl_result_parts/HorizontalBar_obi02", {-23, -92, 1}, {53, -37, 0.96f} },
+    { BATTLE_RESULT_PAGE, ROOM_LIST, 0, "Part_btl_result_parts/List_0", {-14, 6, 1}, {53, 41, 0.96f} },
+    { BATTLE_RESULT_PAGE, ROOM_LIST, 0, "Part_btl_result_parts/Part_button_shortcut_a01", {0, 0, 1}, {80, 0, 1} },
+    AFTER_BATTLE(REMATCH_PAGE),
+    { REMATCH_PAGE, ROOM_HEAD, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-16, -34, 0.95f} },
+    { REMATCH_PAGE, ROOM_HEAD, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { REMATCH_PAGE, ROOM_HEAD, 0, "Part_help01", {0, 0, 1}, {40, 40, 0.84f} },
+    { REMATCH_PAGE, ROOM_LIST, 0, "List_0", {-10, -12, 1}, {90, 43, 1} },
+    /* the players on the left in a card (BACKDROPS), the profile of the chosen one on the right, "Favorites" below its figure (user, 2026-12-30) */
+    { PLAYERS_MET_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { PLAYERS_MET_PAGE, CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/Null_midasi", {0, -99, 1}, {97, -109, 0.52f} }, /* when they were met */
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/HorizontalBar_charaname", {-90, -60, 1}, {97, -80, 0.76f} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/List_playinfo", {-90, -13, 1}, {136, -45, 0.62f} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/Null_netinfo", {-56, 44, 1}, {131, 4, 0.52f} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/Null_netinfo/Window_status01_window01", {-10, 32, 1, -1}, {14, 32, 1, -1} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_model/Model_status_char_bottom01", {0, 0, 1}, {0, 0, 0} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_model/Null_color_back01", {0, 0, 1}, {0, 0, 0} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_model/Null_color_back02", {0, 0, 1}, {0, 0, 0} },
+    { PLAYERS_MET_PAGE, TOP_PAGE, 1, OPPONENT "Null_model", {0, 0, 1}, {-89, 9, 1} },
+    { PLAYERS_MET_PAGE, HEADING, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { PLAYERS_MET_PAGE, LISTS, 0, "List_0", {-14, 4, 1}, {-70, 4, 0.74f} },
+    { PLAYERS_MET_PAGE, LISTS, 0, "Null_deside01/Part_button_shortcut_a01", {0, 0, 1}, {-44, 0, 1} },
+    /* The multiplayer battle's two pages (2026-12-30): the bottom screen's yellow circle covered the stage and the team. The stages are where the
+     * room's choices are (their list has 5 lines and begins higher), the map and the name at the left of them. */
+    { STAGE_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { STAGE_PAGE, ROOM_CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { STAGE_PAGE, ROOM_CARD, 1, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { STAGE_PAGE, ROOM_CARD, 1, "Null_map", {0, 0, 1}, {-218, 14, 1} },
+    { STAGE_PAGE, ROOM_CARD, 1, "HorizontalBar_stagename", {40, 97, 1}, {-141, 97, 1} },
+    { STAGE_PAGE, ROOM_HEAD, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-146, -77, 0.8f} },
+    { STAGE_PAGE, ROOM_HEAD, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { STAGE_PAGE, ROOM_LIST, 0, "List_0", {-8, 10, 1}, {150, 55, ROOM_LIST_SCALE} },
+    /* the teams above the band with the characters of the chosen one */
+    { BATTLE_TEAM_PAGE, BATTLE_TEAM_BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { BATTLE_TEAM_PAGE, ROOM_CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { BATTLE_TEAM_PAGE, ROOM_CARD, 1, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { BATTLE_TEAM_PAGE, BACKGROUND, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-146, -77, 0.8f} },
+    { BATTLE_TEAM_PAGE, BACKGROUND, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { BATTLE_TEAM_PAGE, BATTLE_TEAMS, 0, "List_adventure", {0, -33, 1}, {145, -77, 0.6f} },
+    { BATTLE_TEAM_PAGE, BATTLE_TEAMS, 0, "List_network", {0, 56, 1}, {145, -23.6f, 0.6f} },
+    { BATTLE_TEAM_PAGE, BATTLE_TEAMS, 0, "Null_0", {0, -33, 1}, {145, -77, 0.6f} }, /* both headings */
+    /* the same teams at the machine in the base (user, 2026-12-30), with two more buttons */
+    { TEAMS_PAGE, TOP_BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { TEAMS_PAGE, TOP_PAGE, 1, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { TEAMS_PAGE, BACKGROUND, 0, "Part_window_dra01", {0, 0, 1}, {0, 0, 0} },
+    { TEAMS_PAGE, BACKGROUND, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-146, -77, 0.8f} },
+    { TEAMS_PAGE, BACKGROUND, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { TEAMS_PAGE, BATTLE_TEAMS, 0, "List_adventure", {0, -33, 1}, {145, -77, 0.6f} },
+    { TEAMS_PAGE, BATTLE_TEAMS, 0, "List_network", {0, 56, 1}, {145, -23.6f, 0.6f} },
+    { TEAMS_PAGE, BATTLE_TEAMS, 0, "Null_0", {0, -33, 1}, {145, -77, 0.6f} },
+    { TEAMS_PAGE, BATTLE_TEAMS, 0, "Part_button_shortcut_set01/Part_button_shortcut_x01", {116, -111, 1}, {12, -106, 0.75f} },
+    { TEAMS_PAGE, BATTLE_TEAMS, 0, "Part_button_shortcut_set01/Part_button_shortcut_y01", {24, -111, 1}, {12, -76, 0.75f} },
+    /* who is in it: the values on the left, the figure beside the name, the team below it and everybody else along the lower edge */
+    CHARACTER_STATUS(SWITCH_PAGE, -78, -55),
+    /* the page as a whole is smaller: the game makes the row of cards larger while it is the one to choose from, by its own scale */
+    { SWITCH_PAGE, LISTS, 0, "", {160, 120, 1}, {160, 120, SWITCH_SIZE} },
+    { SWITCH_PAGE, LISTS, 0, "list_nakama01", {0, 32, 0.9f}, {95 / SWITCH_SIZE, 82 / SWITCH_SIZE, 0.9f} },
+    { SWITCH_PAGE, LISTS, 0, "Part_team01", {0, -45, 1}, {145 / SWITCH_SIZE, 15 / SWITCH_SIZE, 0.7f / SWITCH_SIZE} },
+    { SWITCH_PAGE, LISTS, 0, "Part_team01/Part_window_obi01/Null_obi", {0, 0, 1}, {0, 0, 0} }, /* the band covered the moves on the left */
+    { SWITCH_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_y01", {116, -111, 1}, {172 / SWITCH_SIZE, -107 / SWITCH_SIZE, 0.8f / SWITCH_SIZE} },
+    { SWITCH_PAGE, LISTS, 0, "Part_button_decide01", {-106, 0, 1}, {132.5f / SWITCH_SIZE, -141 / SWITCH_SIZE, 0.6f / SWITCH_SIZE} },
+    { SWITCH_PAGE, LISTS, 0, "Null_deside01", {0, 0, 1}, {102 / SWITCH_SIZE, -135.6f / SWITCH_SIZE, 0.8f / SWITCH_SIZE} },
+    /* the trade: the character and its moves like the Character List, the cards in the lower right corner */
+    /* only the two moves count at the end: large enough to read in place of the ones that the character keeps */
+    { TRADE_CHECK_PAGE, STATUS, 1, "Part_status01/Null_status", {-72, 43, 1}, {-72, 43, 0} },
+    TRADE_STATUS(TRADE_PAGE), TRADE_STATUS(TRADE_MOVE_PAGE), TRADE_STATUS(TRADE_CHECK_PAGE),
+    { TRADE_PAGE, LISTS, 0, "List_0", {1, -9, 1}, {146, 65, 0.56f} },
+    { TRADE_PAGE, LISTS, 0, "Part_button_shortcut_set01", {0, 0, 1}, {71, -28, 0.72f} },
+    { TRADE_MOVE_PAGE, FORGET_HELP, 0, "Part_window_dra01", {0, 0, 1}, {0, 0, 0} },
+    { TRADE_MOVE_PAGE, FORGET_HELP, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-140, -40, 0.7f} },
+    { TRADE_MOVE_PAGE, FORGET_HELP, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { TRADE_MOVE_PAGE, FORGET_LIST, 0, "Null_window", {-160, -7, 1}, {-160, 28, 0.62f} },
+    /* both moves at the left of the character; the buttons are in the same layout, so their places are reckoned from its root */
+    { TRADE_CHECK_PAGE, LISTS, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK_HELP, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {-146, -48, 0.7f} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK_HELP, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK_HELP, 0, "Part_finisher_strength01_help01", {0, -26, 1}, {0, 0, 1} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK_HELP, 0, "Part_help01", {0, -22, 1}, {0, 0, 1} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK, 0, "", {160, 120, 1}, {125, 146, 0.72f} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK, 0, "Part_button_decide01", {-70, 0, 1}, {201, -16, 1.11f} },
+    { TRADE_CHECK_PAGE, TRADE_CHECK, 0, "Part_button_shortcut_set01", {0, 0, 1}, {164, -68, 1.04f} },
     PROFILE(TITLES_PAGE),
     { TITLES_PAGE, HEADING, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
     { TITLES_PAGE, ROOM_LIST, 0, "List_0", {-14, 4, 1}, {151, 62, 0.66f} },
@@ -525,6 +707,8 @@ static const struct change PLACES[] = {
      * its middle at 283, 152). The map's own middle is 28 to the right in its layouts. Under the question both are away. */
     { WARP_ASKS, TOP_BACKGROUND, 1, "", {200, 120, 1}, {OUT_OF_PICTURE, 152, 0.35f} },
     { WARP_ASKS, WARP_FRAME, 1, "", {200, 120, 1}, {OUT_OF_PICTURE, 152, 0.35f} },
+    { WARP_LEAVES, WARP_LISTS, 0, "", {160, 120, 1}, {OUT_OF_PICTURE, 120, 1} },
+    { WARP_PAGE, WARP_LISTS, 0, "", {160, 120, 1}, {160, 120, 1} },
     { WARP_PAGE, TOP_BACKGROUND, 1, "", {200, 120, 1}, {273.2f, 152, 0.35f} },
     { WARP_PAGE, WARP_FRAME, 1, "", {200, 120, 1}, {273.2f, 152, 0.35f} },
     { WARP_PAGE, WARP_FRAME, 1, "Null_0/Null_map_waku", {0, 0, 1}, {0, 0, 0} },
@@ -548,18 +732,56 @@ static const struct change PLACES[] = {
     { CHARACTERS_PAGE, LISTS, 0, "List_0/Part_scrollbar02", {0, 87, 1}, {0, 44, 1} },
     { CHARACTERS_PAGE, LISTS, 0, "Part_button_shortcut_set01", {0, 0, 1}, {-29, -28, 0.72f} },
 
+    FUSION_LIST(FUSION_FIRST_PAGE, -23),
+    FUSION_LABELS(FUSION_FIRST_PAGE, 77, 77, 0.65f),
+    { FUSION_FIRST_PAGE, LISTS, 0, "List_0", {1, -9, 1}, {57, 87, 0.58f} },
+    { FUSION_FIRST_PAGE, LISTS, 0, "List_0/Part_scrollbar02", {0, 87, 1}, {0, 44, 1} },
+    FUSION_LIST(FUSION_UNDO_PAGE, -23),
+    FUSION_LABELS(FUSION_UNDO_PAGE, 40, 128, 0.65f),
+    { FUSION_UNDO_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_y01", {24, -111, 1}, {116, -111, 1} }, /* room for the heading */
+    { FUSION_UNDO_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_x01", {116, -111, 1}, {208, -111, 1} },
+    { FUSION_UNDO_PAGE, LISTS, 0, "List_0", {1, -9, 1}, {57, 87, 0.58f} },
+    { FUSION_UNDO_PAGE, LISTS, 0, "List_0/Part_scrollbar02", {0, 87, 1}, {0, 44, 1} },
+    FUSION_LIST(FUSION_SECOND_PAGE, -48),
+    FUSION_LABELS(FUSION_SECOND_PAGE, 32, 104, 0.54f),
+    { FUSION_SECOND_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_y01", {24, -111, 1}, {116, -111, 1} }, /* room for the heading */
+    { FUSION_SECOND_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_x01", {116, -111, 1}, {208, -111, 1} },
+    { FUSION_SECOND_PAGE, LISTS, 0, "List_0", {-49, -9, 1}, {23, 87, 0.58f} },
+    { FUSION_SECOND_PAGE, LISTS, 0, "List_0/Part_scrollbar02", {0, 74, 1}, {0, 44, 1} },
+    FUSION_COLUMN(FUSION_SECOND_PAGE, "Null_button_char_base01", -50, -2),
+    FUSION_COLUMN(FUSION_SECOND_PAGE, "Null_jouken", 3, 38),
+    FUSION_COLUMN(FUSION_SECOND_PAGE, "Null_energy", 73, 88),
+    FUSION_LIST(FUSION_PARTNER_PAGE, -48),
+    FUSION_LABELS(FUSION_PARTNER_PAGE, 32, 104, 0.54f),
+    { FUSION_PARTNER_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_y01", {24, -111, 1}, {116, -111, 1} },
+    { FUSION_PARTNER_PAGE, LISTS, 0, "Part_button_shortcut_set01/Part_button_shortcut_x01", {116, -111, 1}, {208, -111, 1} },
+    { FUSION_PARTNER_PAGE, LISTS, 0, "Scissor_0", {-53, 0, 1}, {21, 73, 0.58f}, 224, 516 }, /* what is seen of the tree, as wide as the card */
+    FUSION_COLUMN(FUSION_PARTNER_PAGE, "Null_button_char_base01", -50, -2),
+    FUSION_COLUMN(FUSION_PARTNER_PAGE, "Null_jouken", 3, 38),
+    FUSION_COLUMN(FUSION_PARTNER_PAGE, "Null_energy", 73, 88),
+    /* the black of the bottom screen, which was a box in front of the animation (user, 2026-12-28) */
+    { FUSING_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { FUSING_PAGE, LISTS, 0, "Null_0/Part_msg_back01", {0, 0, 1}, {0, 0, 0} },
+    { FUSING_PAGE, LISTS, 0, "Null_0/Part_cursor02", {143, 105, 1}, {223, 105, 1} },
+    { FUSING_PAGE, MESSAGE, 0, "?Button_0", {160, 120, 1}, {200, 216, 0.55f} }, /* small and at the bottom: more of the new fighter is seen (user, 2026-12-28) */
+
+    /* the same black: it covered half of the move that was learned, and the whole picture when the page came up (tests/dark_pictures_test.py) */
+    { LEARNED_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { LEARNED_PAGE, LISTS, 0, "Null_0/Part_msg_back01", {0, 0, 1}, {0, 0, 0} },
+    { LEARNED_PAGE, LISTS, 0, "Null_0/Part_cursor02", {143, 105, 1}, {223, 105, 1} },
+
     /* "Reset" beside the type triangle of the page below */
     { SORT_PAGE, LISTS, 0, "List_0", {-15, -3, 1}, {-30, -3, 1} },
     { SORT_PAGE, LISTS, 0, "Part_button_decide01", {-51, 0, 1}, {77, 0, 1} },
     { SORT_PAGE, LISTS, 0, "Part_button_shortcut_set01", {0, 0, 1}, {42, 0, 1} },
 
     { TRAINING_PAGE, CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} },
-    /* the results in the middle, their box as wide as they are and without the round end it has at the left edge, the button at the right one */
+    /* the results in the middle, their box as wide as they are and without the round end it has at the left edge, the button centered under it (user, 2026-12-29) */
     { TRAINING_PAGE, TOP_PAGE, 1, "PartRoot_0/Null_status", {-72, 43, 1}, {-4, 13, 0.82f} },
     { TRAINING_PAGE, TOP_PAGE, 1, "PartRoot_0/Null_status/Null_window/Window_status01_window01", {51, 0, 1}, {132, 0, 1, 0.62f} },
     { TRAINING_PAGE, TOP_PAGE, 1, "PartRoot_0/Null_status/Null_window/Picture_status01_kirikae_ba*", {20, 0, 1}, {20, 0, 0} },
     { TRAINING_PAGE, TRAINING_HEADING, 0, "", {160, 120, 1}, {160, 120, 0} },
-    { TRAINING_PAGE, TRAINING_LIST, 0, "List_0", {-14, -17, 1}, {155, 95, 0.75f} },
+    { TRAINING_PAGE, TRAINING_LIST, 0, "List_0", {-14, -17, 1}, {41, 95, 0.75f} },
 
     { TRAININGS_PAGE, CIRCLE, 0, "", {160, 120, 1}, {160, 120, 0} },
     { TRAININGS_PAGE, TOP_PAGE, 1, "", {200, 120, 1}, {293, 116, 0.53f} },
@@ -601,6 +823,10 @@ static const struct change PLACES[] = {
     { ANY_PAGE, SPEECH_RIGHT, 1, "", {200, 120, 1}, {250, 150, DIALOGUE} },
     /* a text over everything goes to the middle; one in a box stays at the left edge, which cuts off the box's circle */
     { ANY_PAGE, MESSAGE, 1, "Button_0/Null_message", {0, 0, 1}, {0, 0, DIALOGUE} }, /* the news after loading, over a dark picture of their own */
+    /* Its window is a slanted one, larger than the bottom screen, whose edges cut it off so that only two corners are seen. The top screen is
+     * wider and showed most of it: "the entire screen is rotated" (user, 2026-12-28). A straight band takes its place, see add_band */
+    { ANY_PAGE, MESSAGE, 0, "Button_0/Window_0", {0, 0, 1}, {0, 0, 0} },
+    { ANY_PAGE, MESSAGE, 0, "Button_0/Null_cursor", {0, 0, 1}, {94, -81, 1} },
     /* boxes with a tail on the top screen: see place_box */
     { ANY_PAGE, MESSAGE, 0, "?Button_0", {160, 120, 1}, {200, 120, DIALOGUE} },
     { ANY_PAGE, MESSAGE, 0, "?PartRoot_0", {160, 120, 1}, {120, 150, DIALOGUE} },
@@ -622,13 +848,16 @@ enum { PLACE_COUNT = sizeof PLACES / sizeof *PLACES };
  * (user, 2026-12-24): right above the row of the page "Character List", below the characters who can learn a special move. */
 enum { SEARCH_WAITS = 4,            /* added to the edge: a question is up, the box stays where it is, gray, and takes nothing */
        SEARCH_HIDDEN = 8 };         /* there is no list to search at the moment */
-int fusions_one_screen_search_place(float at[3]) {
+int fusions_one_screen_search_place(int of_moves, float at[3]) {
     if (!menus_on_top()) return 0;
     if (screen.page == CHARACTERS_PAGE) return at[0] = 196, at[1] = 178, at[2] = 168, 2;
     int waits = screen.page != screen.below ? SEARCH_WAITS : 0;
     /* between the headings "Teachable Characters", which ends at 130, and "Special Move to Learn", which begins at 211 */
     if (screen.below == LEARN_PAGE) return screen.forgets ? SEARCH_HIDDEN : (at[0] = 143, at[1] = 179, at[2] = 65, 2 | waits);
-    if (screen.below == MOVES_PAGE) return at[0] = 225, at[1] = 165, at[2] = 158, 1 | waits;
+    if (screen.below == FUSION_FIRST_PAGE || screen.below == FUSION_UNDO_PAGE) return at[0] = 196, at[1] = 178, at[2] = 168, 2 | waits;
+    if (screen.below == FUSION_SECOND_PAGE) return at[0] = 196, at[1] = 178, at[2] = 134, 2 | waits;
+    /* both in one line and as wide as each other, each under its list, above the bar (user, 2026-12-29) */
+    if (screen.below == MOVES_PAGE) return at[0] = of_moves ? 13 : 215, at[1] = 175, at[2] = 172, 1 | waits;
     return 0;
 }
 
@@ -659,12 +888,22 @@ static uint32_t pane_at(Context *ctx, uint32_t pane, const char *path) {
     return pane;
 }
 
+static int is_room_page(uint32_t page) {
+    return page == ROOM_PAGE || page == LOCAL_PAGE || page == ONLINE_PAGE || page == RANKING_PAGE || page == FIND_OPPONENT_PAGE || page == FIND_PARTNER_PAGE;
+}
+
 /* is this entry about a layout of this page, in a menu that starts with that one */
 static int is_for(const struct change *change, uint32_t page, uint32_t first_page) {
-    if (change->page == WARP_ASKS) return page == WARP_PAGE && screen.asks;
-    if (change->page == MOVES_ASKS) return page == MOVES_PAGE && screen.asks;
-    if (change->page == EMPTY_WAIT) return screen.waits > 0;
-    if (change->page == CHANGING_ROOM) return first_page == CREATION_MENU && screen.changing;
+    /* a switch, so that two of our own numbers that are the same don't compile: WARP_LEAVES had EMPTY_WAIT's for a while, and a conversation
+     * that waits without a text had no star (user, 2026-12-29) */
+    switch (change->page) {
+    case WARP_ASKS: return page == WARP_PAGE && (screen.asks || screen.warp_asked);
+    case WARP_LEAVES: return page == WARP_PAGE && !screen.asks && screen.warp_asked;
+    case MOVES_ASKS: return page == MOVES_PAGE && screen.asks;
+    case EMPTY_WAIT: return screen.waits > 0;
+    case CHANGING_ROOM: return first_page == CREATION_MENU && screen.changing;
+    case ROOM_PAGES: return is_room_page(page);
+    }
     return change->page == ANY_PAGE || change->page == page || (change->page == CREATION_MENU && first_page == CREATION_MENU);
 }
 
@@ -672,6 +911,11 @@ static int is_for(const struct change *change, uint32_t page, uint32_t first_pag
  * from the bar's width; the middle is made narrower and the ends come closer. (Seen in memory, 2026-12-23.) */
 enum { BAR_CLASS = 0x6DFBD0, BAR_LEFT = 0x2E0, BAR_MIDDLE = 0x570, BAR_RIGHT = 0x800 };
 static void set_bar_width(Context *ctx, uint32_t bar, float game, float width) {
+    enum { SCISSOR_CLASS = 0x6DF54C };  /* what is outside of it isn't drawn: its own size counts */
+    if (mem_read32(ctx, bar) == SCISSOR_CLASS) {
+        write_float(ctx, bar + PANE_WIDTH, width);
+        return;
+    }
     if (mem_read32(ctx, bar) != BAR_CLASS) return;
     float end = read_float(ctx, bar + BAR_LEFT + PANE_WIDTH), middle = game - 2 * end;
     if (middle <= 0) return;
@@ -681,8 +925,10 @@ static void set_bar_width(Context *ctx, uint32_t bar, float game, float width) {
 }
 
 /* A model that is smaller only across and down keeps its whole depth, which comes to the side when it turns: a head as long as a loaf (user,
- * 2026-12-25). The game can scale the depth too, by a bit of the pane. The model is in this pane or in one right below. */
-static void scale_depth(Context *ctx, uint32_t pane, int ours) {
+ * 2026-12-25). The game can scale the depth too, by a bit of the pane. The model is in this pane or somewhere below: a page that is made smaller as a
+ * whole has it several panes down (user, 2026-12-30: the team's page was still stretched). */
+enum { MODEL_DEEPEST = 8 };
+static void scale_depth_below(Context *ctx, uint32_t pane, int ours, int deep) {
     if (mem_read32(ctx, pane) == MODEL_CLASS) {
         uint8_t bits = mem_read8(ctx, pane + MODEL_SCALING);
         mem_write8(ctx, pane + MODEL_SCALING, (uint8_t)(ours ? bits | SCALE_DEPTH_TOO : bits & ~SCALE_DEPTH_TOO));
@@ -690,15 +936,18 @@ static void scale_depth(Context *ctx, uint32_t pane, int ours) {
     }
     uint32_t node = mem_read32(ctx, pane + PANE_FIRST_CHILD);
     for (int i = 0; node && i < PANE_MOST_CHILDREN; i++) {
-        if (mem_read32(ctx, node - 4) == MODEL_CLASS) scale_depth(ctx, node - 4, ours);
+        if (deep < MODEL_DEEPEST) scale_depth_below(ctx, node - 4, ours, deep + 1);
         node = mem_read32(ctx, node - 4 + PANE_NEXT);
     }
 }
+static void scale_depth(Context *ctx, uint32_t pane, int ours) { scale_depth_below(ctx, pane, ours, 0); }
 
 /* Writes our place, or the game's where ours is still written. Hiding leaves the place alone: the game may have more than one for it,
  * like the circle behind two answers or three. */
 static void move_pane(Context *ctx, uint32_t pane, const struct change *change, int ours) {
-    const struct place *own = &change->ours, *to = ours ? own : &change->game;
+    struct place left[2] = { change->game, change->ours };
+    if (change->game_width == FROM_LEFT) for (int i = 0; i < 2; i++) left[i].x += read_float(ctx, pane + PANE_WIDTH) / 2 * left[i].scale;
+    const struct place *own = &left[1], *to = &left[ours != 0];
     int hides = own->scale == 0;
     if (!ours) {
         if (read_float(ctx, pane + PANE_SCALE_Y) != own->scale) return;
@@ -715,9 +964,19 @@ static void move_pane(Context *ctx, uint32_t pane, const struct change *change, 
     }
 }
 
+/* The room's list begins at its upper end (-52), a list of who waits is centered: its only line was a line and a half lower than the choices before
+ * it. The first line is always at the same place, so the player's finger or eyes stay there. A list that scrolls has its first line above the end. */
+static float room_list_y(Context *ctx, uint32_t list) {
+    enum { FIRST_LINE = -52 };
+    uint32_t node = mem_read32(ctx, list + PANE_FIRST_CHILD);
+    float first = node ? read_float(ctx, node - 4 + PANE_Y) : FIRST_LINE;
+    return ROOM_LIST_Y + (first > FIRST_LINE && first <= 0 ? (FIRST_LINE - first) * ROOM_LIST_SCALE : 0);
+}
+
 /* Is this a menu to show whole on one screen, in any scene: its upper page (messages aside) or its first one has places here. */
 static int has_places(Context *ctx, uint32_t menu, uint32_t depth) {
     uint32_t page = page_below_messages(ctx, menu, depth - 1), first = page_at(ctx, menu, 0);
+    if (is_room_page(page) || is_room_page(first)) return 1;
     for (int i = 0; i < PLACE_COUNT; i++) if (PLACES[i].page != ANY_PAGE && (PLACES[i].page == page || PLACES[i].page == first)) return 1;
     return 0;
 }
@@ -856,9 +1115,22 @@ static void place_back_button(Context *ctx, uint32_t root, int above_box, int ou
     place(ctx, pane, (BACK_X - read_float(ctx, root + PANE_X) - BACK_GAME_X) / scale, ((above_box ? BACK_ABOVE_BOX : BACK_Y) - read_float(ctx, root + PANE_Y) - BACK_GAME_Y) / scale, 1 / scale);
 }
 
+/* After "Yes" to "Warp to this point?" the page comes back only to leave: its list and the radar were there again for a moment (user,
+ * 2026-12-28). It counts as asked until it has been shown as it is for some updates in a row, as after "No". */
+static void note_warp_question(Context *ctx, uint32_t menu, uint32_t depth) {
+    if (page_below_messages(ctx, menu, depth - 1) != WARP_PAGE) screen.warp_asked = 0;
+    else if (screen.asks) screen.warp_asked = WARP_STAYS_AFTER;
+    else if (screen.warp_asked) {
+        uint32_t page = mem_read32(ctx, menu + MENU_PAGE + MENU_PAGE_SIZE * (depth - 1)), state = page ? mem_read8(ctx, page + PAGE_STATE) : 0;
+        LOG("picture %d: \"Warp\" after its question, state %u\n", screen.pictures, state);
+        screen.warp_asked = state == PAGE_IS_SHOWN ? screen.warp_asked - 1 : WARP_STAYS_AFTER;
+    }
+}
+
 static void place_menu(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
     screen.changing = is_changing_room(ctx, menu);
     screen.asks = page_at(ctx, menu, depth - 1) == MESSAGE_PAGE;
+    note_warp_question(ctx, menu, depth);
     screen.forgets = 0;
     int left_box = 0;
     for (int i = 0; i < MENU_LAYOUT_COUNT; i++) {
@@ -890,7 +1162,11 @@ static void place_menu(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
             if (earlier) continue;
             uint32_t pane = pane_at(ctx, root, change->pane);
             if (!pane) continue;
+            int room_list = name == ROOM_LIST && change->page == ROOM_PAGES;
+            /* back to the place that move_pane knows, so that it finds ours again */
+            if (room_list && !ours && read_float(ctx, pane + PANE_X) == ROOM_LIST_X) write_float(ctx, pane + PANE_Y, ROOM_LIST_Y);
             move_pane(ctx, pane, change, ours);
+            if (room_list && ours) write_float(ctx, pane + PANE_Y, room_list_y(ctx, pane));
             if (name == LISTS && page == BUY_PAGE && !strcmp(change->pane, "List_0")) {
                 int more = mem_read32(ctx, pane + SEEN_ROWS) == BUY_OUR_ROWS;
                 set_scroll_height(ctx, pane, more ? BUY_OUR_ROWS - BUY_GAME_ROWS : 0);
@@ -951,7 +1227,6 @@ static const struct place REST_TOP = { 100, 124, 0.49f, 0 }, REST_BOTTOM = { 299
 #define STREETPASS_PAGE 0x9257695Fu
 #define STREETPASS_LIST_PAGE 0x23EA170Du /* "StreetPass Character List" */
 #define WISH_PAGE 0xE6443857u           /* "Choose your wish!" */
-#define PLAYERS_MET_PAGE 0xC014A5ACu
 #define ARENA_TEXTS 0xB4DE68ABu         /* the arena's pages, bottom screen: headings, rules, */
 #define ARENA_LISTS 0x2DD73911u         /* and what there is to pick or press */
 static const struct { uint32_t page, layout; struct place place; } REST_KEEPS_TOP[] = {
@@ -981,7 +1256,6 @@ static const struct change REST_PANES[] = { /* the first one that fits a pane co
     { STREETPASS_LIST_PAGE, 0, 0, "Part_button_shortcut_a01", {0, 0, 1}, {-34, -2, 1} },
     { ANY_PAGE, 0, 0, CIRCLE_PANE, {0, 0, 1}, {0, 0, 0} },
     { ANY_PAGE, 0, 1, CIRCLE_PANE, {0, 0, 1}, {0, 0, 0} },
-    { PLAYERS_MET_PAGE, 0, 1, "PartRoot_0/Part_profile01/Null_2d/Window_frame_black", {0, 0, 1}, {0, 0, 0} }, /* round corners for a whole screen */
     /* the tip's text below the title, the list below that */
     { TIPS_PAGE, 0, 1, "Part_window_obi01", {0, 10, 1}, {15, -46, 0.72f} },
     { TIPS_PAGE, 0, 1, "Null_window", {0, 10, 1}, {15, -46, 0.72f} },
@@ -1067,6 +1341,7 @@ static int rest_layouts(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
             for (int k = OWN_COUNT - 1; !is_top && k >= 0; k--) /* the line for this layout stands before the one for all */
                 if (REST_KEEPS_TOP[k].page == page && (!REST_KEEPS_TOP[k].layout || REST_KEEPS_TOP[k].layout == found[i].name)) change.ours = REST_KEEPS_TOP[k].place;
             if (is_at(ctx, root, ours ? &change.game : &change.ours)) move_pane(ctx, root, &change, ours);
+            else if (ours && is_at(ctx, root, &change.ours)) scale_depth(ctx, root, 1); /* a model that came later */
         }
     }
     moved_menu = ours ? menu : 0;
@@ -1142,7 +1417,7 @@ void fusions_one_screen_menu(Context *ctx, uint32_t menu) {
     place_menu(ctx, menu, depth, wanted());
     screen.page = page_at(ctx, menu, depth - 1);
     screen.below = page_below_messages(ctx, menu, depth - 1);
-    screen.warps = screen.page == WARP_PAGE;
+    screen.warps = screen.page == WARP_PAGE && !screen.warp_asked;
     screen.on = ON_FRAMES;
     screen.lowest_order = lowest_order(ctx, menu, depth);
     keep_below_question(ctx, menu);
@@ -1515,11 +1790,16 @@ static const struct backdrop {
     int kind;
     float left, top, right, bottom; /* and is here, in the top screen's pixels */
 } BACKDROPS[] = {
+    { PLAYERS_MET_PAGE, LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 4, 54, 188, 194 },
     { TEAM_PAGE, LISTS, "Part_team01/Part_window_obi01/List_char01", STRIP, 190, 0, 352, 42 }, /* between the title and the types' picture, 4 lines above the team and below it (half of before: user, 2026-12-25) */
     { EVENTS_PAGE, EVENTS_LIST, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 214, 56, 397, 200 },
     { MOVES_PAGE, LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 4, 58, 196, 172 },
     { WARP_PAGE, WARP_LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 3, 50, 160, 196 },
     { CHARACTERS_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
+    { FUSION_FIRST_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
+    { FUSION_UNDO_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
+    { FUSION_SECOND_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 334, 252 },
+    { FUSION_PARTNER_PAGE, LISTS, "Scissor_0/Null_tree_pos", CARD, 32, 180, 334, 252 },
 };
 enum { BACKDROP_COUNT = sizeof BACKDROPS / sizeof *BACKDROPS };
 /* like the box of an event: red, green, blue, alpha */
@@ -1583,6 +1863,36 @@ static float seen_alpha(Context *ctx, uint32_t menu, uint32_t name, const char *
     return 0;
 }
 
+/* The band behind a text over everything ("... learned!", "A mighty new warrior ... is born!"), as high as the text needs. A long one
+ * ("Three Special Moves from both characters may be transferred, ...") goes up with its band until all of it is on the screen */
+static void add_band(struct solids *solids) {
+    static const uint8_t DARK[4] = { 0, 0, 0, 205 };
+    const float BAND_LEAST = 34 / DIALOGUE, BAND_EDGE = 16 / DIALOGUE;      /* in the text's own size */
+    Context *ctx = solids->ctx;
+    uint32_t menu = screen.last_menu;
+    if (screen.below == ALLY_PAGE) return;      /* its text stands beside the new ally's values */
+    for (int i = 0; menu && i < MENU_LAYOUT_COUNT; i++) {
+        uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i);
+        if (!layout || mem_read32(ctx, layout + LAYOUT_HASH) != MESSAGE) continue;
+        if ((mem_read8(ctx, layout + LAYOUT_FLAGS) & (LAYOUT_IN_USE | LAYOUT_IS_TOP)) != LAYOUT_IN_USE) continue;
+        uint32_t root = mem_read32(ctx, layout + LAYOUT_ROOT), text = root ? pane_at(ctx, root, "Button_0/Null_message/Text_0") : 0;
+        if (!text || !pane_at(ctx, root, "Button_0/Window_0")) continue;
+        solids->alpha = read_float(ctx, text + PANE_SEEN_ALPHA);
+        if (!(solids->alpha > 0.01f && solids->alpha <= 1)) continue;
+        float size = read_float(ctx, root + PANE_SCALE_Y), middle = read_float(ctx, root + PANE_Y);
+        if (!(size > 0.1f && size <= 1)) continue;
+        float half = (read_float(ctx, text + PANE_HEIGHT) / 2 + BAND_EDGE) * size;
+        if (half < BAND_LEAST * size) half = BAND_LEAST * size;
+        float up = middle + half > BOTTOM_LINES ? middle + half - BOTTOM_LINES : 0;
+        middle -= up;
+        write_float(ctx, pane_at(ctx, root, "Button_0/Null_message") + PANE_Y, -up / size);     /* the game has 0 there */
+        add_strip(solids, 0, middle - half, TOP_COLUMNS, middle + half, DARK, 0);
+        add_strip(solids, 0, middle - half, TOP_COLUMNS, middle - half + 2.5f, CARD_TOP, 0);
+        add_strip(solids, 0, middle + half - 2.5f, TOP_COLUMNS, middle + half, CARD_TOP, 0);
+        return;
+    }
+}
+
 /* the last colour of a transformation's animation, "Potential Unleashed" (from pictures of it) */
 static const uint8_t FLASH_COLOR[4] = { 255, 254, 216, 255 };
 
@@ -1615,6 +1925,7 @@ static uint32_t prepare_backdrops(Context *ctx, int flash) {
             add_card(&solids, drop->left + 1.5f, drop->top + 1.5f, drop->right - 1.5f, drop->bottom - 1.5f, 6.5f, CARD_TOP, CARD_BOTTOM);
         }
     }
+    if (!flash) add_band(&solids);
     if (solids.count == first) return 0;
     mem_write32(ctx, FLAT_DRAWING + FLAT_SOLID_COUNT, (uint32_t)solids.count);
     mem_write32(ctx, material + MATERIAL_CHANGED, SOLID_CHANGED);
@@ -1693,34 +2004,49 @@ static uint32_t draw_on(Context *ctx) {
  * 400 columns with small cards; one row with 12 of them can, as many as the two rows have.
  * character_search.c calls these three where the list is made, when it is known how many characters are in it, and to see if it has to be made anew. */
 enum {
-    CHARACTERS_CLASS = 0x6DC6F0, CHARACTERS_LIST = 0x6D4, LIST_ARRANGED = 0x0C, LIST_PANE = 0x18,
+    CHARACTERS_LIST = 0x6D4, LIST_ARRANGED = 0x0C, LIST_PANE = 0x18,
     ARRANGED_ONE_ROW = 0, SEEN_COLUMNS = 0x404,
-    GAME_COLUMNS = 6, GAME_ROWS = 2, OUR_COLUMNS = 12, FULL_ROW = 7, /* one row's length is a multiple of this */
+    GAME_ROWS = 2, FULL_ROW = 7,    /* one row's length is a multiple of this */
 };
-static uint32_t characters_arranged = 1; /* the game's own, written down when it is seen */
+static struct row_page {
+    uint32_t class, game_columns, our_columns;
+    uint32_t arranged;              /* the game's own, written down when it is seen */
+} ROW_PAGES[] = {
+    { 0x6DC6F0, 6, 12, 1 },         /* CHARACTERS_PAGE */
+    { 0x6DB344, 6, 12, 1 },         /* FUSION_FIRST_PAGE */
+    { 0x6DAB60, 6, 12, 1 },         /* FUSION_UNDO_PAGE */
+    { 0x6DC19C, 5, 9, 2 },          /* FUSION_SECOND_PAGE: the first person and the energy are to the right of the row */
+};
+static struct row_page *row_page(Context *ctx, uint32_t list) {
+    uint32_t class = enabled() ? mem_read32(ctx, list - CHARACTERS_LIST) : 0;
+    for (unsigned i = 0; class && i < sizeof ROW_PAGES / sizeof *ROW_PAGES; i++) if (ROW_PAGES[i].class == class) return &ROW_PAGES[i];
+    return 0;
+}
 
 void fusions_one_screen_character_list(Context *ctx, uint32_t list) {
-    if (!enabled() || mem_read32(ctx, list - CHARACTERS_LIST) != CHARACTERS_CLASS) return;
+    struct row_page *page = row_page(ctx, list);
+    if (!page) return;
     uint32_t pane = mem_read32(ctx, list + LIST_PANE), arranged = mem_read32(ctx, list + LIST_ARRANGED);
     if (!pane) return;
     if (arranged != ARRANGED_ONE_ROW) {
         if (!wanted()) return;
-        characters_arranged = arranged;
+        page->arranged = arranged;
         LOG("character list: arranged %u, %u columns and %u rows seen\n", arranged, mem_read32(ctx, pane + SEEN_COLUMNS), mem_read32(ctx, pane + SEEN_ROWS));
     }
-    mem_write32(ctx, list + LIST_ARRANGED, wanted() ? ARRANGED_ONE_ROW : characters_arranged);
-    mem_write32(ctx, pane + SEEN_COLUMNS, wanted() ? OUR_COLUMNS : GAME_COLUMNS);
+    mem_write32(ctx, list + LIST_ARRANGED, wanted() ? ARRANGED_ONE_ROW : page->arranged);
+    mem_write32(ctx, pane + SEEN_COLUMNS, wanted() ? page->our_columns : page->game_columns);
     mem_write32(ctx, pane + SEEN_ROWS, wanted() ? 1 : GAME_ROWS);
 }
 
 void fusions_one_screen_character_count(Context *ctx, uint32_t list, int count) {
-    if (!enabled() || mem_read32(ctx, list - CHARACTERS_LIST) != CHARACTERS_CLASS || mem_read32(ctx, list + LIST_ARRANGED) != ARRANGED_ONE_ROW) return;
+    struct row_page *page = row_page(ctx, list);
+    if (!page || mem_read32(ctx, list + LIST_ARRANGED) != ARRANGED_ONE_ROW) return;
     uint32_t pane = mem_read32(ctx, list + LIST_PANE);
-    if (pane) mem_write32(ctx, pane + SEEN_COLUMNS, count > FULL_ROW ? OUR_COLUMNS : FULL_ROW);
+    if (pane) mem_write32(ctx, pane + SEEN_COLUMNS, count > FULL_ROW ? page->our_columns : FULL_ROW);
 }
 
 int fusions_one_screen_character_list_differs(Context *ctx, uint32_t list) {
-    return enabled() && mem_read32(ctx, list - CHARACTERS_LIST) == CHARACTERS_CLASS && (mem_read32(ctx, list + LIST_ARRANGED) == ARRANGED_ONE_ROW) != wanted();
+    return row_page(ctx, list) && (mem_read32(ctx, list + LIST_ARRANGED) == ARRANGED_ONE_ROW) != wanted();
 }
 
 /* The shop's outfits: the list goes from the title to the lower edge, so more of them are seen at once. Its panes are made for as many rows as
@@ -1732,6 +2058,24 @@ RECOMP_OVERRIDE(0x003EA0E0) {
     if (enabled() && page >= 0x30000000u && page < 0x40000000u && !(page & 3) && mem_read32(ctx, page) == BUY_CLASS)
         mem_write32(ctx, ctx->r[1] + SEEN_ROWS, wanted() ? BUY_OUR_ROWS : BUY_GAME_ROWS);
     TAIL_CALL(RECOMP_ORIGINAL(0x003EA0E0));
+}
+
+/* Has a page come up whose bottom screen is all black? The menu opens it in its update, it gets its places before the next one, so it would be in front of
+ * everything for one picture ("Acquired Special Moves", tests/dark_pictures_test.py, 2026-12-28). */
+static int black_page_opens(Context *ctx) {
+    uint32_t menu = screen.last_menu;
+    if (screen.menu <= 0 || !menu || mem_read32(ctx, menu) != MENU_CLASS) return 0;
+    uint32_t depth = mem_read32(ctx, menu + MENU_DEPTH), page = depth && depth <= MENU_MOST_PAGES ? page_at(ctx, menu, depth - 1) : 0;
+    return page != screen.page && (page == LEARNED_PAGE || page == FUSING_PAGE);
+}
+
+/* The same after an online battle: out of the black a menu comes up with a page that has no places yet, so the profile was there for one picture as
+ * large as the top screen has it, with its yellow back (seen 2026-12-30). Nothing is drawn then, it is black for that picture more. */
+static int room_page_opens(Context *ctx) {
+    uint32_t menu = screen.last_menu;
+    if (!wanted() || screen.on > 0 || screen.menu <= 0 || !menu || mem_read32(ctx, menu) != MENU_CLASS) return 0;
+    uint32_t depth = mem_read32(ctx, menu + MENU_DEPTH), page = depth && depth <= MENU_MOST_PAGES ? page_at(ctx, menu, depth - 1) : 0;
+    return page == FIND_OPPONENT_PAGE || page == STAGE_PAGE || page == BATTLE_RESULT_PAGE;
 }
 
 /* draws a screen: r0 what draws, r1 0 for the top one */
@@ -1751,6 +2095,12 @@ RECOMP_OVERRIDE(0x004F6C18) {
         RETURN_TO(ctx->r[14]);
     }
     int top = !ctx->r[1], draws;
+    if (top && room_page_opens(ctx)) {
+        screen.pictures++;
+        screen.menu--;
+        screen.drew_menus = 1;      /* nothing on the bottom screen either */
+        RETURN_TO(ctx->r[14]);
+    }
     if (top && list && mem_read32(ctx, list + LIST_SHOWN)) mem_write32(ctx, list + LIST_SHOWN, mem_read32(ctx, list + LIST_SHOWN) | ON_TOP_ONLY);
     if (!top && list && wanted() && screen.battle) leave_out_of_map(ctx, list);
     if (top) screen.pictures++;
@@ -1762,7 +2112,10 @@ RECOMP_OVERRIDE(0x004F6C18) {
     if (top) screen.no_scene = 0;
     if (top) screen.faded = !list || is_faded(ctx, list);
     if (top && list) look_for_battle(ctx, list);
-    draws = top && list && (menus_on_top() || battle_on_top());
+    /* When the page "Warp" is taken away after a Yes, its faded parts are back at full strength for its last picture or two: heading, card and
+     * back button flashed up right before the picture goes dark (user, 2026-12-29). Nothing of it is drawn from the question's end on */
+    int warp_leaves = screen.page == WARP_PAGE && screen.warp_asked && !screen.asks;
+    draws = top && list && (menus_on_top() || battle_on_top()) && !black_page_opens(ctx) && !warp_leaves;
     /* a battle's bottom screen is drawn too: the port takes the radar's picture from it. It has far fewer pictures (about 150) */
     if (top) screen.drew_menus = draws && !battle_on_top();
     if (top) fusions_cutscene_test_picture();
@@ -1816,11 +2169,58 @@ static void widen_ki_strip(Context *ctx, uint32_t corners) {
     }
 }
 
+/* ---- the box of the moves question (cheats/lua/fusion.lua) ----
+ * The script makes the game's text box as high as the screen. Its picture is made for two lines: drawn out, its edges were wide blurs and its left
+ * end was cut off (user, 2026-12-29). A card with the border of the game's yellow ones and a dark middle for the white text comes instead, on either
+ * screen. The box is three pictures in one item; the item is drawn without texture once its own (+0x34) is 0, with the rectangles it was given
+ * (0x5464DC reads that after this). It is told by its shape: nothing else draws a text box out in one direction only. */
+enum {
+    ITEM_PANE_OF_PARTS = 0x2C,      /* instead of ITEM_PANE when several pictures are drawn at once */
+    ITEM_TEXTURE = 0x34, ITEM_FIRST = 0x40, ITEM_COUNT = 0x44,  /* the first of its rectangles in the table, -1 for none yet */
+    BAR_WIDTH = 338, BAR_DISC = 80, BAR_ABOVE = 30, BAR_BELOW = 44, /* the box around its middle, BOX in fusion.lua */
+};
+#define SCREEN_PLACE_X 0x174            /* of a pane: where it is on the screen, then y and the two scales */
+#define DRAWN_OUT 2                     /* times as high as wide */
+#define DRAWN_OUT_HIGH 1.5f             /* and larger than the game's own: a gauge that is nearly empty is narrow too, but no higher than 1 */
+#define CARD_AIR 4.0f                   /* to the screen's edge */
+#define CARD_FRAME 3.0f
+static const uint8_t LIST_TOP[4] = { 38, 40, 52, 244 }, LIST_BOTTOM[4] = { 14, 14, 20, 244 };
+static int draws_list_card(Context *ctx) {
+    static struct { uint32_t item, texture; } taken;    /* a texture that was taken out, for when the box is a text box again */
+    uint32_t item = ctx->r[0], bar = mem_read32(ctx, item + ITEM_PANE_OF_PARTS);
+    if (!bar || mem_read32(ctx, bar) != BAR_CLASS) return 0;
+    float x = read_float(ctx, bar + SCREEN_PLACE_X), y = read_float(ctx, bar + SCREEN_PLACE_X + 4);
+    float wide = read_float(ctx, bar + SCREEN_PLACE_X + 8), high = read_float(ctx, bar + SCREEN_PLACE_X + 12);
+    if (!(high > DRAWN_OUT * wide && high > DRAWN_OUT_HIGH) || !enabled()) {
+        if (taken.item == item && !mem_read32(ctx, item + ITEM_TEXTURE)) mem_write32(ctx, item + ITEM_TEXTURE, taken.texture);
+        return 0;
+    }
+    uint32_t material = mem_read32(ctx, FLAT_DRAWING + FLAT_SOLID), texture = mem_read32(ctx, item + ITEM_TEXTURE);
+    int first = (int)mem_read32(ctx, FLAT_DRAWING + FLAT_SOLID_COUNT);
+    if (!material || first < 0 || first >= SOLID_MOST) return 0;
+    if (texture) taken.item = item, taken.texture = texture;
+    mem_write32(ctx, item + ITEM_TEXTURE, 0);
+    if (mem_read32(ctx, item + ITEM_COUNT)) return 1;   /* all of it comes with the first of the three */
+    struct solids solids = { ctx, mem_read32(ctx, material + MATERIAL_CORNERS), mem_read32(ctx, material + MATERIAL_COLORS), first, read_float(ctx, bar + PANE_SEEN_ALPHA) };
+    float right = x + BAR_WIDTH / 2.0f * wide, left = right - (BAR_WIDTH - BAR_DISC) * wide + CARD_AIR, top = y - BAR_ABOVE * high, bottom = y + BAR_BELOW * high;
+    if (!(solids.alpha >= 0 && solids.alpha <= 1)) solids.alpha = 1;
+    add_card(&solids, left, top, right, bottom, 9, CARD_BORDER, CARD_BORDER);
+    add_card(&solids, left + 1, top + 1, right - 1, bottom - 1, 8, CARD_TOP, CARD_BOTTOM);
+    add_card(&solids, left + CARD_FRAME + 1, top + CARD_FRAME + 1, right - CARD_FRAME - 1, bottom - CARD_FRAME - 1, 6, LIST_TOP, LIST_BOTTOM);
+    if (mem_read32(ctx, item + ITEM_FIRST) == 0xFFFFFFFFu) mem_write32(ctx, item + ITEM_FIRST, (uint32_t)first);
+    mem_write32(ctx, item + ITEM_COUNT, mem_read32(ctx, item + ITEM_COUNT) + (uint32_t)(solids.count - first));
+    mem_write32(ctx, FLAT_DRAWING + FLAT_SOLID_COUNT, (uint32_t)solids.count);
+    mem_write32(ctx, material + MATERIAL_CHANGED, SOLID_CHANGED);
+    mem_write32(ctx, material + MATERIAL_COUNT, (uint32_t)solids.count * CORNERS);
+    return 1;
+}
+
 /* These two add a picture to the table of a frame's flat pictures, one with a texture and one without. r0 its material, r1 its four corners, and in
  * sp[0] or r3: put them on whole pixels. That keeps the console's own menus sharp. In ours a picture is often a few pixels high, and each corner
  * went to a side of its own: the slots of the Ki were beside their holes, by another part of a pixel for each move of a list (user, 2026-12-25).
  * Here every picture is where its pane is. The places that call them (in 0x547144 and 0x547D78) have the pane in r4. */
 RECOMP_OVERRIDE(0x00546824) {
+    if (draws_list_card(ctx)) RETURN_TO(ctx->r[14]);
     if (menus_on_top() || battle_on_top()) mem_write32(ctx, ctx->r[13], 0);
     TAIL_CALL(RECOMP_ORIGINAL(0x00546824));
 }

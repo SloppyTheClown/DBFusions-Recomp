@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 06:18:33 -0500
+Subject: [PATCH] Keys by RecompLauncher's names, and a button can have none
+
+---
+ crates/zakuro/src/menus.rs    |   3 +
+ crates/zakuro/src/settings.rs | 113 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 116 insertions(+)
+
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 5750617..984e457 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1726,6 +1726,9 @@ fn progress(ui: &mut egui::Ui, job: &Job) {
+ 
+ /// a key as a person would call it
+ pub fn key_name(key: KeyCode) -> String {
++    if key == crate::settings::NO_KEY {
++        return "no key".into();
++    }
+     let name = format!("{key:?}");
+     for prefix in ["Key", "Digit", "Arrow"] {
+         if let Some(rest) = name.strip_prefix(prefix) {
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 33b4c7c..7899ea0 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -368,27 +368,49 @@ impl MicrophoneSource {
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Keys {
++    #[serde(with = "key_names")]
+     pub a: KeyCode,
++    #[serde(with = "key_names")]
+     pub b: KeyCode,
++    #[serde(with = "key_names")]
+     pub x: KeyCode,
++    #[serde(with = "key_names")]
+     pub y: KeyCode,
++    #[serde(with = "key_names")]
+     pub l: KeyCode,
++    #[serde(with = "key_names")]
+     pub r: KeyCode,
++    #[serde(with = "key_names")]
+     pub start: KeyCode,
++    #[serde(with = "key_names")]
+     pub select: KeyCode,
++    #[serde(with = "key_names")]
+     pub up: KeyCode,
++    #[serde(with = "key_names")]
+     pub down: KeyCode,
++    #[serde(with = "key_names")]
+     pub left: KeyCode,
++    #[serde(with = "key_names")]
+     pub right: KeyCode,
++    #[serde(with = "key_names")]
+     pub circle_up: KeyCode,
++    #[serde(with = "key_names")]
+     pub circle_down: KeyCode,
++    #[serde(with = "key_names")]
+     pub circle_left: KeyCode,
++    #[serde(with = "key_names")]
+     pub circle_right: KeyCode,
++    #[serde(with = "key_names")]
+     pub zl: KeyCode,
++    #[serde(with = "key_names")]
+     pub zr: KeyCode,
++    #[serde(with = "key_names")]
+     pub c_up: KeyCode,
++    #[serde(with = "key_names")]
+     pub c_down: KeyCode,
++    #[serde(with = "key_names")]
+     pub c_left: KeyCode,
++    #[serde(with = "key_names")]
+     pub c_right: KeyCode,
+ }
+ 
+@@ -456,20 +478,94 @@ impl Keys {
+     }
+ }
+ 
++/// a button that is on no key. No keyboard has this one, and Keys and Hotkeys always hold a key
++pub const NO_KEY: KeyCode = KeyCode::F35;
++
++/// The keys in settings.toml, by the names RecompLauncher has for them, as its page shows what is in the file: "X", "1", "Up", "Return".
++/// Keys it has no name for keep winit's, which are the same as the ones it takes then. Files from before 0.4.0 have winit's for all
++/// ("KeyX"), they are read too. "" is no key, which is what the launcher writes when the player clears one.
++mod key_names {
++    use serde::de::value::{Error, StrDeserializer};
++    use serde::de::{Error as _, IntoDeserializer};
++    use serde::{Deserialize, Deserializer, Serializer};
++    use winit::keyboard::KeyCode;
++
++    /// the launcher's name, others for the same key, ours. The launcher's ui/app.js has them in KEY_CODES
++    const NAMES: [(&str, &[&str], KeyCode); 13] = [
++        ("", &[], super::NO_KEY),
++        ("Return", &["Enter"], KeyCode::Enter),
++        ("Escape", &["Esc"], KeyCode::Escape),
++        ("Shift", &[], KeyCode::ShiftLeft),
++        ("Ctrl", &["Control"], KeyCode::ControlLeft),
++        ("Alt", &[], KeyCode::AltLeft),
++        ("Up", &[], KeyCode::ArrowUp),
++        ("Down", &[], KeyCode::ArrowDown),
++        ("Left", &[], KeyCode::ArrowLeft),
++        ("Right", &[], KeyCode::ArrowRight),
++        ("Page Up", &[], KeyCode::PageUp),
++        ("Page Down", &[], KeyCode::PageDown),
++        ("Caps Lock", &[], KeyCode::CapsLock),
++    ];
++
++    pub fn name(key: KeyCode) -> String {
++        if let Some((name, ..)) = NAMES.iter().find(|(.., of)| *of == key) {
++            return (*name).into();
++        }
++        let own = format!("{key:?}");
++        let short = own.strip_prefix("Key").or_else(|| own.strip_prefix("Digit")).filter(|rest| rest.len() == 1);
++        let numpad = own.strip_prefix("Numpad").filter(|rest| rest.len() == 1).map(|digit| format!("Numpad {digit}"));
++        numpad.unwrap_or_else(|| short.unwrap_or(&own).to_owned())
++    }
++
++    pub fn key(name: &str) -> Option<KeyCode> {
++        let name = name.trim();
++        let is = |other: &str| other.eq_ignore_ascii_case(name);
++        if let Some((.., key)) = NAMES.iter().find(|(first, others, _)| is(first) || others.iter().any(|other| is(other))) {
++            return Some(*key);
++        }
++        let own = match name.as_bytes() {
++            [letter] if letter.is_ascii_alphabetic() => format!("Key{}", name.to_uppercase()),
++            [digit] if digit.is_ascii_digit() => format!("Digit{name}"),
++            _ => name.replace("Numpad ", "Numpad"),
++        };
++        let own: StrDeserializer<Error> = own.as_str().into_deserializer();
++        KeyCode::deserialize(own).ok()
++    }
++
++    pub fn serialize<S: Serializer>(key: &KeyCode, to: S) -> Result<S::Ok, S::Error> {
++        to.serialize_str(&name(*key))
++    }
++
++    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<KeyCode, D::Error> {
++        let name = String::deserialize(from)?;
++        key(&name).ok_or_else(|| D::Error::custom(format!("there is no key {name}")))
++    }
++}
++
+ /// What the program's own keys are on. A key that is on a button of the console too is only that. Escape for the menu and Ctrl+F for the
+ /// search box stay where they are
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Hotkeys {
++    #[serde(with = "key_names")]
+     pub pause: KeyCode,
++    #[serde(with = "key_names")]
+     pub switch_screens: KeyCode,
++    #[serde(with = "key_names")]
+     pub map: KeyCode,
++    #[serde(with = "key_names")]
+     pub fast_forward: KeyCode,
++    #[serde(with = "key_names")]
+     pub save_state: KeyCode,
++    #[serde(with = "key_names")]
+     pub load_state: KeyCode,
++    #[serde(with = "key_names")]
+     pub next_layout: KeyCode,
++    #[serde(with = "key_names")]
+     pub other_screen: KeyCode,
++    #[serde(with = "key_names")]
+     pub fullscreen: KeyCode,
++    #[serde(with = "key_names")]
+     pub blow: KeyCode,
+ }
+ 
+@@ -1037,6 +1133,23 @@ fn usual_path() -> Option<PathBuf> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn keys_have_the_launchers_names_and_the_old_ones_are_read() {
++        let mut settings = Settings::default();
++        for (_, key) in settings.keys.all_mut().into_iter().chain(settings.hotkeys.all_mut()) {
++            assert_eq!(key_names::key(&key_names::name(*key)), Some(*key));
++        }
++        let old: Keys = toml::from_str("a = \"KeyV\"\nb = \"Digit3\"\nup = \"ArrowUp\"\nstart = \"Enter\"").unwrap();
++        let new: Keys = toml::from_str("a = \"V\"\nb = \"3\"\nup = \"Up\"\nstart = \"Return\"\nzl = \"Numpad 4\"\nzr = \"\"\nl = \"Shift\"\nr = \"Comma\"").unwrap();
++        assert_eq!((old.a, old.b, old.up, old.start), (new.a, new.b, new.up, new.start));
++        assert_eq!((new.zl, new.zr, new.l, new.r), (KeyCode::Numpad4, NO_KEY, KeyCode::ShiftLeft, KeyCode::Comma));
++        let written = toml::to_string(&new).unwrap();
++        for line in ["a = \"V\"", "b = \"3\"", "up = \"Up\"", "start = \"Return\"", "zl = \"Numpad 4\"", "zr = \"\"", "r = \"Comma\""] {
++            assert!(written.lines().any(|written| written == line), "{line} in {written}");
++        }
++        assert!(toml::from_str::<Keys>("a = \"Mouse Left\"").is_err());
++    }
++
+     #[test]
+     fn hotkeys_are_bound_behind_the_buttons() {
+         let mut settings = Settings::default();

@@ -15,13 +15,21 @@ import tempfile
 from pathlib import Path
 
 PORT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PORT))
+import port_paths  # noqa: E402
+
 PATCHES = PORT / "runtime/zakuro_patches"
 # where it goes in Zakuro: our file
 OWN_FILES = {
     "crates/zakuro-core/src/scripts.rs": "runtime/scripts.rs",
+    "crates/zakuro-core/src/achievements.rs": "runtime/achievements.rs",
+    "crates/zakuro-core/src/port_version.txt": "VERSION",
     "crates/zakuro/src/cheat_window.rs": "runtime/cheat_window.rs",
     "crates/zakuro/src/save_editor_window.rs": "runtime/save_editor_window.rs",
     "crates/zakuro/src/side_window.rs": "runtime/side_window.rs",
+    "crates/zakuro/src/game_popup.rs": "runtime/game_popup.rs",
+    "crates/zakuro/src/popup_style.h": "runtime/popup/popup_style.h",
+    "crates/zakuro/src/popup_letters.ttf": "runtime/popup/popup_letters.ttf",
     "crates/zakuro/src/save_editor_levels.txt": "runtime/save_editor_levels.txt",
     "crates/zakuro/src/mod_window.rs": "runtime/mod_window.rs",
     "crates/zakuro/src/mod_loader.rs": "runtime/mod_loader.rs",
@@ -47,6 +55,8 @@ OWN_FILES = {
     "crates/zakuro-core/src/save_slots.rs": "loader/save_slots.rs",
     "crates/zakuro-core/src/version.rs": "loader/version.rs",
     "crates/zakuro/src/setup_screen.rs": "runtime/setup_screen.rs",
+    "crates/zakuro/src/file_browser.rs": "runtime/file_browser.rs",
+    "crates/zakuro/src/pad_menu.rs": "runtime/pad_menu.rs",
     "crates/zakuro/src/updater.rs": "runtime/updater.rs",
     "crates/zakuro/src/version.txt": "VERSION",
     "crates/zakuro/src/console_sync.rs": "runtime/console_sync.rs",
@@ -69,10 +79,16 @@ OWN_FILES = {
     "crates/zakuro-core/src/portraits.rs": "loader/portraits.rs",
     "crates/zakuro-core/src/fonts.rs": "loader/fonts.rs",
     "crates/zakuro-core/src/artwork.rs": "loader/artwork.rs",
+    "crates/zakuro-core/src/button_files.rs": "loader/button_files.rs",
+    "crates/zakuro-gpu/src/buttons.rs": "loader/buttons.rs",
+    "crates/zakuro-gpu/src/glyphs.png": "runtime/buttons/glyphs.png",
+    "crates/zakuro-gpu/src/glyphs.txt": "runtime/buttons/glyphs.txt",
+    "crates/zakuro/src/button_pictures.rs": "runtime/button_pictures.rs",
     "crates/zakuro-gpu/src/letters.rs": "loader/letters.rs",
     "crates/zakuro-gpu/src/murecho.ttf": "runtime/fonts/Murecho-wght.ttf",
     "crates/zakuro-core/src/profiles.rs": "loader/profiles.rs",
     "crates/zakuro-core/src/recipes.rs": "loader/recipes.rs",
+    "crates/zakuro-core/src/character_limit.rs": "loader/character_limit.rs",
     "crates/zakuro-core/src/character_names.rs": "loader/character_names.rs",
     "crates/zakuro-core/src/character_editor.rs": "loader/character_editor.rs",
     "crates/zakuro-core/src/character_preview.rs": "loader/character_preview.rs",
@@ -127,6 +143,11 @@ def main():
     apply_patches(files)
     for name, own in OWN_FILES.items():
         files[name] = (PORT / own).read_bytes()
+    # made by mods/character_limit/build_code.py: the code the American v2.2.0 is compiled from, as a patch for the player's
+    limit = port_paths.WORK / "limit/code/code.ips"
+    if not limit.is_file():
+        sys.exit(f"fix_zakuro: {limit} is missing, make it with mods/character_limit/build_code.py")
+    files["crates/zakuro-core/src/character_limit.ips"] = limit.read_bytes()
     supplied = "/// the cheat scripts that come with the Dragon Ball Fusions port, for its update v2.2.0\nconst SUPPLIED: &[(&str, &str)] = &[\n"
     for script in sorted(scripts.glob("*.lua")):
         files["crates/zakuro-core/src/lua/" + script.name] = script.read_bytes()

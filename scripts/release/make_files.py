@@ -68,6 +68,8 @@ With one screen, the Y key or the right stick's click makes the radar a large ma
 All these keys can be changed: Escape, Settings, Controls. The first start has one screen, later the layout you used last.
 On a controller the left stick moves and the right one turns the camera, on foot and in flight.
 Controller: the triggers (LT/RT) do the same as the bumpers (LB/RB), the 3DS's L and R.
+The pictures of buttons in the game's texts and menus are those of what you used last: an Xbox or PlayStation controller or
+the keyboard, Nintendo's own otherwise. If yours is taken for another one: Settings > Graphics > Button pictures.
 
 Searching the character list: click the search box at the top of the bottom screen, press Ctrl+F, or press the left
 stick of a controller in, and type a name, a number, or who a fusion is made of. Enter or the stick again goes back to the
@@ -113,7 +115,7 @@ The cheats are rewritten after the codes by ThisisCanada98, iSharingan, jmapjp a
 turning it off, and stays for good once you save: copy the save folder first if you care about your save.
 
 Made with: Zakuro and 3dsrecomp by fearkov (MIT), gilrs for controllers, and the Rust libraries listed in
-licenses\rust-crates.txt. The icon is by Kaishin (Wikimedia Commons, public domain). The Save Editor follows the
+licenses\rust-crates.txt. The signs of Xbox buttons and keys are by Kenney (kenney.nl, CC0). The icon is by Kaishin (Wikimedia Commons, public domain). The Save Editor follows the
 Dragon Ball Fusion Save Editor 1.5 by Tinifan. NecroRex's FusionStudio helped to understand the game's code.
 This project was made with the help of AI tools (Claude).
 A fan project, not connected to or endorsed by the owners of Dragon Ball Fusions. Please buy the game.

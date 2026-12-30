@@ -14,5 +14,5 @@ frames. The list is the same. Asked for on 2026-12-26. All addresses are v2.2.0'
 | +0x300, rows of 0xC | a move that two others make together. 0x410DB4 takes those two from the rows of a fusion's parents |
 
 * The hero and other ids with rules of their own (below 2, from 0x30000 on) are always asked.
-* Also in the console build since 0.4.0 (`console/README.md`): the same lists for nine moves, no standstill left in the emulator (4 to 6 frames before).
+* Also in the console build since 0.3.2 (`console/README.md`): the same lists for nine moves, no standstill left in the emulator (4 to 6 frames before).
 * `FUSIONS_LEARNERS=0` or `FUSIONS_OVERRIDE=original` keeps the mod out, `FUSIONS_LEARNERS_LOG=1` says how many are asked for each move.

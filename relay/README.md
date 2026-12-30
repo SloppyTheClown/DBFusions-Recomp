@@ -22,19 +22,29 @@ target/release/fusions-relay --data D:/relay_data
 This is how the players' relay runs: on an Unraid server, behind Caddy, behind Cloudflare. `docker build -t fusions-relay .` in this folder
 builds it and runs the tests; the image has 9 MB, runs as nobody:users (99:100) and writes only to `/data`.
 ```
-docker run -d --name fusions-relay --init --read-only --cap-drop=ALL -p 24874:24874 -v <folder>:/data fusions-relay --proxy 172.16.0.0/12
+docker network create --subnet 172.30.24.0/29 --gateway 172.30.24.1 fusions
+docker run -d --name fusions-relay --network fusions --init --read-only --cap-drop=ALL -p 24874:24874 -v <folder>:/data fusions-relay --proxy 172.30.24.1
 ```
+* A network of its own: the relay is open to strangers and has nothing to do with the server's other containers.
 * `<folder>` has to belong to 99:100.
-* `--proxy` names the network the proxy in front connects from, here Docker's own. Without it all players count as one address, and the
+* `--proxy` names the network the proxy in front connects from, here the gateway of the relay's network, which is what a proxy that goes over the server's own address looks like. Without it all players count as one address, and the
   seventh match is turned away (12 connections an address).
 * Unraid: `unraid/my-fusions-relay.xml` goes into `/boot/config/plugins/dockerMan/templates-user/`, then Docker > Add Container > the
-  template. Turn Autostart on.
+  template. Turn Autostart on. The network `fusions` has to be there first (above).
 * Caddy: `unraid/caddy.txt` goes into the block of the domain (`*.example.com`), with your own host name. It takes the players' addresses
   only from Cloudflare, whose networks it lists, and lets matches go on for an hour when Caddy reads a changed config.
 * The router needs no port for the relay itself, only the proxy's 443.
 
 A new version: build again, then in Unraid click the container > Edit > Apply (it is made anew from the image; the messages stay).
 Matches that are running end.
+
+## Limits
+For all of them the numbers and reasons are at the top of `src/main.rs` and `src/passes.rs`.
+* 500 connections, 12 from one address. An IPv6 network (/64) counts as one address, and a larger one (/48) as five.
+* A request has to be complete within 10 seconds, and at most 200 are unfinished at a time. After it a player has 20 seconds to say what they want.
+* 200 KB/s from each player. Somebody who doesn't take what waits for them is let go when it's 512 KB.
+* StreetPass messages: only for the six versions of the game, 5000 players each, 32 MB together, and 20 new players a day from one address. The
+  oldest message goes first.
 
 ## Behind a domain with Cloudflare Tunnel
 Without a proxy or an open port: the tunnel's program connects outwards too, so the router stays as it is. The domain has to be on

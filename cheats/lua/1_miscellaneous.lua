@@ -7,6 +7,12 @@ local MOVE_FOR_EMPTY_SLOTS = 0x0967  -- Crusher Ball, change it to the id of the
 local ENERGIES, DRAGON_BALLS = 5, 7
 
 cheat {
+  name = FOLDER .. "Keep what cheats unlock",
+  notes = "Characters, clothing, training and Dragon Balls from cheats are normally left out when you save. With this on they are saved for good.",
+  run = function() unlocks.keep() end,
+}
+
+cheat {
   name = FOLDER .. "999 Energies",
   run = function()
     local totals = save.events() + EVENT.energy_totals
@@ -28,9 +34,9 @@ cheat {
 
 cheat {
   name = FOLDER .. "All DragonBalls",
+  notes = "Not saved",
   run = function()
-    local balls = save.events() + EVENT.dragon_balls
-    for ball = 0, DRAGON_BALLS - 1 do mem.write32(balls + ball * 4, 1) end
+    for ball = 1, DRAGON_BALLS do unlocks.dragon_ball(ball) end
   end,
 }
 
@@ -38,6 +44,7 @@ local all_clothes = {}
 for item = 0, CLOTHES - 1 do all_clothes[#all_clothes + 1] = item end
 cheat {
   name = FOLDER .. "Own all clothing",
+  notes = "Not saved",
   every = 10,
   run = function() save.own_clothing(table.unpack(all_clothes)) end,
 }
@@ -50,10 +57,8 @@ cheat {
 
 cheat {
   name = FOLDER .. "All Training Complete",
-  run = function()
-    local trainings = save.events() + EVENT.trainings
-    for word = 0, 3 do mem.write32(trainings + word * 4, 0xFFFFFFFF) end
-  end,
+  notes = "Not saved",
+  run = function() unlocks.trainings() end,
 }
 
 cheat {

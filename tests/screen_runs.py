@@ -4,7 +4,8 @@
 
 runs.json: {"all": {settings for every run}, "<name>": {settings}, ...}. Without names all runs are done, 4 at a time. Settings:
     frames, dll, load (state file), save ("frame:file"), input (ZAKURO_INPUT), mash (press buttons until this frame),
-    at (list of frames to keep pictures of, or "from:to:step"), mods (a data folder's mods folder), savedata (folder of the save's files),
+    at (list of frames to keep pictures of, or "from:to:step"), mods (a data folder's mods folder; the slots.json beside it comes along), savedata (folder of the save's files),
+    scripts (folder with .lua files and on.txt, they replace the program's own of the same name),
     env ({name: value}), limit (seconds, 170), show ("top", "bottom" or "both")
 Paths without a drive are inside <folder>. Output: <folder>/<name>/log.txt and the contact sheet <folder>/<name>.png."""
 import json
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import port_paths
 
 BOOT = port_paths.WORK / "t_zakuro_port/release/examples/boot.exe"
+GAME_ID = "00040000001AA900"  # the American version, port_paths.GAME
 AT_ONCE = 4  # the PC stays usable
 COLUMNS = 5
 
@@ -64,6 +66,11 @@ def run(root, name, settings):
     data.mkdir()
     if settings.get("mods"):
         shutil.copytree(place(settings["mods"]), data / "mods")
+        numbers = Path(place(settings["mods"])).with_name("slots.json")
+        if numbers.is_file():       # the save knows the new characters by these
+            shutil.copy(numbers, data)
+    if settings.get("scripts"):     # .lua files and on.txt, in place of the program's own of the same name
+        shutil.copytree(place(settings["scripts"]), data / "cheats" / GAME_ID)
     if settings.get("savedata"):
         shutil.copytree(place(settings["savedata"]), data / "user/savedata")
     env = dict(os.environ, TMP=str(folder / "t"), TEMP=str(folder / "t"), ZAKURO_UPDATE=str(port_paths.GAME_UPDATE), ZAKURO_DATA=str(data),

@@ -8,6 +8,6 @@ Why characters of mod packages are in the Character List without having them. Al
   0x3EAA64 (dark card), 0x3EBC04 (names in a list of conditions). Fusion rules and cheats use 0x591660, the code right behind it.
 * The mod answers yes there for ids 0x4580 to 0x8FFF whose record has a list number. Teams and other lists of characters the
   player has filter by owned (0x380D68), so an added character is not in those until it joins.
-* Not for the results of a fusion in battle (manager +0x2F0, rows of 0x8C, results at +8 and +0xC): the game lists none of its own
-  either. The save marks them as done after the fusion, so the answer is no even then. One the player owns is listed as always. Since 2026-12-24.
+* What a fusion makes is listed as well, dark until it was done, like the game's own (user, 2026-12-29; left out from 2026-12-24 to then). A fusion in battle (manager
+  +0x2F0, rows of 0x8C, results at +8 and +0xC) can have several results with one name, one for each version of the two: only the first is listed.
 * Nothing is written: a save made with it is the same as without.

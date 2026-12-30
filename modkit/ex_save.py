@@ -1,18 +1,18 @@
 """Splits a save into four files the unmodded game can read plus ex.jprm, and joins them again.
 
 Usage: python modkit/ex_save.py split <save folder> <new folder> [--previous <folder>]
-       python modkit/ex_save.py join  <save folder> <new folder> [--limit 0x800]
+       python modkit/ex_save.py join  <save folder> <new folder> [--limit 0x9C0]
        python modkit/ex_save.py check <save folder>
 
 split  system, game, character and network.jprm get the unmodded game's size and only values it knows; the rest goes to
        ex.jprm (not written when there is nothing to put in it). --previous is the last split save: a team, created
        character or partner that uses a mod then keeps its last unmodded value from there.
 join   puts ex.jprm back over the four files. Anything changed in the unmodded game meanwhile wins.
-       --limit is the character limit of the result (default: the one noted in ex.jprm, else 0x800).
+       --limit is the character limit of the result (default: the one noted in ex.jprm, else 0x9C0).
 check  is this folder safe to use in the unmodded game?
 
 Never changes the folders it reads, and never writes into a folder that has files. Handles characters, their seen
-marks, teams, created characters and the partner. Every other field is copied as it is, with a note if it seems to name a character from a mod.
+marks, teams, created characters, the partner and stored moves. Every other field is copied as it is, with a note if it seems to name a character from a mod.
 """
 import argparse
 import shutil
@@ -26,6 +26,7 @@ from pathlib import Path
 RETAIL_SIZES = {'system.jprm': 0x200, 'game.jprm': 0x5008, 'character.jprm': 0x5800, 'network.jprm': 0x1800}
 EX_NAME = 'ex.jprm'
 JPRM_HEADER, JPRM_ROW, JPRM_BLOCK = 12, 16, 5       # type 5 = block of bytes, its value is the offset in the data
+JPRM_ALIGNMENT = 8          # the game starts every block at a multiple of this when it writes a file
 
 # Fields (CRC32 of their unknown names).
 PLAYTIME = 0x72EC1764       # system: milliseconds played, only grows
@@ -33,11 +34,12 @@ PARTNER = 0x9C82D866        # game: one character id, written by 3E4CC0
 CREATED = 0x04B8EA06        # character: 3 created characters
 OWNED = 0x622B6251          # character: one entry per character number
 TEAMS = 0xAA0BF71B          # character: 8 teams
+MOVES = 0x792C770E          # character: the stored special moves, a bit for each one ever owned, then their count (u32) and ids (u16)
 SEEN = 0x1C39FE82           # game: one bit per thing seen, see SEEN_OTHERS
 
-RETAIL_LIMIT, RAISED_LIMIT = 0x440, 0x800
+RETAIL_LIMIT, RAISED_LIMIT = 0x440, 0x9C0      # loader/character_limit.rs
 # Retail's characters 1034..1087 are fillers nobody uses: a mod puts its characters there. Their ids are 0x4580..0x5110,
-# the raised limit adds 0x5200..0x8DF0, and no other id in base_param.bin is between 0x4580 and 0x9000.
+# the raised limit adds 0x5200..0x9000, and no other id in base_param.bin is between 0x4580 and 0x9000.
 FIRST_FILLER = 1034
 FIRST_MOD_ID, END_MOD_ID = 0x4580, 0x9000
 ID_MASK = 0xF0FFFFFF        # 58FFF4 drops these four bits before it looks an id up
@@ -47,12 +49,18 @@ NO_ID = 0xFFFFFFFF
 ENTRY = 0x10
 BLANK = struct.pack('<IIII', 0, NO_ID, NO_ID, 0)
 ORDER_AT, FLAGS_AT, NO_ORDER = 0xA, 0xC, 0xFFFF
+# Always 0 in the unmodded game: which created characters fused with this one, those fusions its own marks have no room for
+# (mods/ex_fusion_capacity).
+FUSED_AT = 0xD
 
 TEAM_COUNT, TEAM_SIZE = 8, 5
 TEAM_COUNTS_AT, TEAM_MEMBERS_AT, TEAM_SECOND_AT = 0xA4, 0xAC, 0x14C     # members: 42D3D4; the second table is not understood
 TEAM_ROW = TEAM_SIZE * 4
 # The hero (id 0) alone: what a new save has in every team.
 HERO_ALONE = struct.pack('<B5I5I', 1, 0, *[NO_ID] * 4, NO_ID, 0, 0, 0, 0)
+
+# With room for more characters there is room for more moves too (mods/move_storage).
+MOVES_COUNT_AT, MOVES_AT, RETAIL_MOVES, RAISED_MOVES = 0x40, 0x44, 30, 4000
 
 CREATED_COUNT, CREATED_SIZE = 3, 0x228
 PARENTS_AT = 4              # two ids, NO_ID = none (42CF94 writes that for a new one)
@@ -67,9 +75,10 @@ EX_HEADER = struct.Struct('<4sHHQII')       # magic, version, limit, playtime, o
 EX_MAGIC, EX_VERSION = b'exSV', 1
 EX_ORDER = struct.Struct('<HHH')
 EX_RECORD = struct.Struct('<HHHH')          # unit, position, bytes in the four files, real bytes; then both values
-UNIT_ADDED, UNIT_TEAM, UNIT_CREATED, UNIT_PARTNER, UNIT_SEEN = 1, 2, 3, 4, 5
+UNIT_ADDED, UNIT_TEAM, UNIT_CREATED, UNIT_PARTNER, UNIT_SEEN, UNIT_FUSED = 1, 2, 3, 4, 5, 6
+UNIT_MOVES = 7              # the ids of the stored moves behind the 30 the four files have room for
 UNITS = {UNIT_ADDED: 'character', UNIT_TEAM: 'team', UNIT_CREATED: 'created character', UNIT_PARTNER: 'partner',
-         UNIT_SEEN: 'seen marks'}
+         UNIT_SEEN: 'seen marks', UNIT_FUSED: 'fusion marks', UNIT_MOVES: 'stored moves'}
 
 
 class SaveError(Exception):
@@ -114,17 +123,21 @@ class Jprm:
         return bytes(self.data[self.base + value:self.base + value + size])
 
     def set_block(self, field, content):
-        """Put `content` in; if the size changes, the blocks behind it move."""
+        """Put `content` in; if the size changes, the blocks behind it move, to where the game puts them."""
         at, _, old_size, start, _ = self.row(field)
         self.block(field)
-        grown = len(content) - old_size
-        begin = self.base + start
-        self.data[begin:begin + old_size] = content
+        begin, room, needed = self.base + start, old_size, old_size
+        behind = [row for row in self.rows.values() if row[1] == JPRM_BLOCK and row[3] > start]
+        if len(content) != old_size:
+            # up to the next block: with what the game left free behind this one
+            room = max(old_size, min([row[3] for row in behind], default=len(self.data) - self.base) - start)
+            needed = -(-len(content) // JPRM_ALIGNMENT) * JPRM_ALIGNMENT
+        grown = needed - room
+        self.data[begin:begin + room] = content.ljust(needed, b'\0')
         struct.pack_into('<H', self.data, at + 6, len(content))
         if grown:
-            for row_at, kind, _, value, _ in self.rows.values():
-                if kind == JPRM_BLOCK and value > start:
-                    struct.pack_into('<I', self.data, row_at + 8, value + grown)
+            for row_at, _, _, value, _ in behind:
+                struct.pack_into('<I', self.data, row_at + 8, value + grown)
             struct.pack_into('<I', self.data, 4, len(self.data))
         self.__init__(self.name, self.bytes())
 
@@ -156,6 +169,8 @@ class Save:
         for field, least in ((TEAMS, TEAM_SECOND_AT + TEAM_COUNT * TEAM_ROW), (CREATED, CREATED_COUNT * CREATED_SIZE)):
             if len(self.character.block(field)) < least:
                 raise SaveError(f'character.jprm: field {field:08X} is too small')
+        if len(self.character.block(MOVES)) < moves_size(RETAIL_LIMIT):
+            raise SaveError(f'character.jprm: field {MOVES:08X} is too small')
 
     @property
     def playtime(self):
@@ -167,6 +182,29 @@ class Save:
     def store_seen(self):
         """Write the marks in the layout for the number of entries there is now."""
         self.game.set_block(SEEN, seen_block(self.seen, len(self.entries), len(self.game.block(SEEN))))
+
+    def take_moves(self):
+        """Takes the stored moves out that the unmodded game has no room for, and the room for them."""
+        block, size = self.character.block(MOVES), moves_size(RETAIL_LIMIT)
+        if len(block) == size:
+            return b''
+        count, = struct.unpack_from('<I', block, MOVES_COUNT_AT)
+        kept = struct.pack('<I', min(count, RETAIL_MOVES))
+        self.character.set_block(MOVES, block[:MOVES_COUNT_AT] + kept + block[MOVES_AT:size])
+        return block[size:][:max(count - RETAIL_MOVES, 0) * 2]
+
+    def put_moves(self, limit, more):
+        """Room for as many moves as a game with that limit has, and those that were taken out behind the others."""
+        if moves_size(limit) == moves_size(RETAIL_LIMIT):
+            return
+        block = self.character.block(MOVES)
+        count = min(struct.unpack_from('<I', block, MOVES_COUNT_AT)[0], RETAIL_MOVES)
+        more, at = more[:(RAISED_MOVES - count) * 2], MOVES_AT + count * 2
+        # what the game left behind the last one stays, for the same file again
+        block = bytearray(block.ljust(moves_size(limit), b'\0'))
+        struct.pack_into('<I', block, MOVES_COUNT_AT, count + len(more) // 2)
+        block[at:at + len(more)] = more
+        self.character.set_block(MOVES, bytes(block))
 
     def orders(self):
         """{character number: order in which it was obtained}"""
@@ -200,6 +238,10 @@ class Save:
             block[at:at + size] = content[taken:taken + size]
             taken += size
         self.character.set_block(field, bytes(block))
+
+
+def moves_size(limit):
+    return MOVES_AT + (RETAIL_MOVES if limit == RETAIL_LIMIT else RAISED_MOVES) * 2
 
 
 def team_pieces(team):
@@ -270,16 +312,21 @@ def is_added(number, entry):
     return number >= FIRST_FILLER and any(entry) and (entry[:FLAGS_AT] != BLANK[:FLAGS_AT] or entry[FLAGS_AT] & 1 == 1)
 
 
+def fusion_marks(save):
+    """[(number, marks)] of the unmodded game's characters that have some."""
+    return [(n, entry[FUSED_AT]) for n, entry in enumerate(save.entries[:RETAIL_LIMIT]) if entry[FUSED_AT] and not is_added(n, entry)]
+
+
 def suspicious(save):
     """Values that look like ids of added characters in blocks this tool does not understand."""
     found = []
     for name, file in save.files.items():
         for field, (_, kind, size, _, _) in file.rows.items():
-            if kind != JPRM_BLOCK or not size or field in (OWNED, TEAMS, CREATED, SEEN):
+            if kind != JPRM_BLOCK or not size or field in (OWNED, TEAMS, CREATED, SEEN, MOVES):
                 continue
             block = file.block(field)
             values = struct.unpack_from(f'<{size // 4}I', block)
-            hits = [i * 4 for i, value in enumerate(values) if is_mod_id(value) and value % 16 == 0]     # as all those ids are
+            hits = [i * 4 for i, value in enumerate(values) if is_mod_id(value) and value % 8 == 0]      # as all those ids are
             if hits:
                 found.append(f'{name} field {field:08X} at {hits[0]:X}')
     return found
@@ -371,6 +418,12 @@ def split(save, previous=None, previous_extra=None, say=print):
     records = [(UNIT_ADDED, n, b'', save.entries[n]) for n in added] + records
     for number in added:
         save.entries[number] = BLANK
+    for number, marks in fusion_marks(save):
+        records.append((UNIT_FUSED, number, b'\0', bytes([marks])))
+        save.entries[number] = save.entries[number][:FUSED_AT] + b'\0' + save.entries[number][FUSED_AT + 1:]
+    moves = save.take_moves()
+    if moves:
+        records.append((UNIT_MOVES, 0, b'', moves))
     # 42D678 gives a new character the number of characters as its order, so a gap would lead to the same order twice.
     added_orders = [real_orders[n] for n in added if n in real_orders]
     for number in save.orders():
@@ -399,6 +452,8 @@ def join(save, extra, limit, say=print):
             say(f'note: {EX_NAME} belongs to another save ({reason}); not used')
             extra = None
     save.entries += [BLANK] * (limit - RETAIL_LIMIT)
+    more = [real for kind, _, _, real in extra.records if kind == UNIT_MOVES and len(real) % 2 == 0] if extra else []
+    save.put_moves(limit, more[0] if more else b'')
     if extra:
         now = save.orders()
         lost = [n for n, _, _ in extra.orders if n not in now]
@@ -417,6 +472,15 @@ def join(save, extra, limit, say=print):
                 if position >= SEEN_CHARACTERS or marks != mod_marks(marks):
                     raise SaveError(f'{EX_NAME}: the seen marks are not valid')
                 save.seen[position] |= marks        # on top of what was seen in the unmodded game
+            elif kind == UNIT_FUSED:
+                if len(real) != 1 or position >= RETAIL_LIMIT:
+                    raise SaveError(f'{EX_NAME}: the fusion marks are not valid')
+                entry = bytearray(save.entries[position])
+                if any(entry):          # one that is all zeros stays so, see orders
+                    entry[FUSED_AT] |= real[0]
+                    save.entries[position] = bytes(entry)
+            elif kind == UNIT_MOVES:
+                pass                    # they are behind those of the four files, whatever the unmodded game did with these
             elif (kind, position) not in all_units():
                 raise SaveError(f'{EX_NAME}: there is no {UNITS[kind]} {position + 1}')
             elif save.unit(kind, position) != retail:
@@ -446,6 +510,7 @@ def problems(save):
     found = [f'{name} has {len(file.bytes())} bytes instead of {RETAIL_SIZES[name]}'
              for name, file in save.files.items() if len(file.bytes()) != RETAIL_SIZES[name]]
     found += [f'character {n} is not in the unmodded game' for n, entry in enumerate(save.entries) if is_added(n, entry)]
+    found += [f"character {n} has marks of mods' fusions" for n, _ in fusion_marks(save)]
     found += [f'{UNITS[kind]} {position + 1} uses a character from a mod'
               for kind, position in all_units() if uses_mod(kind, save.unit(kind, position))]
     if any(map(mod_marks, save.seen[:SEEN_CHARACTERS])):

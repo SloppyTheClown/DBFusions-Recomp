@@ -23,8 +23,16 @@ enum { WHITE = 0xFFFFFF, BLACK = 0, YELLOW = 0xFFD84A, GREY = 0x9A9AA8, PANEL = 
 void screen_begin(uint32_t picture, uint32_t line, uint32_t format, int width);
 void screen_box(int x, int y, int width, int height, uint32_t colour);
 int screen_text(int x, int y, int scale, uint32_t colour, const char *text); /* scale 1 = 8 dots a letter; gives where the next one would be */
+void screen_blend(int x, int y, uint32_t colour, int opacity); /* one dot mixed with what is there, 0 to 255: only for edges and letters */
 void screen_flash(float strength);
 uint32_t screen_drawn(uint32_t *start); /* size and start of the part drawn into, for the caches; 0 when nothing was drawn */
+
+/* popup.c: questions and notes that look like the game's own, on the bottom screen. Whatever comes up in the game uses them */
+enum { POPUP_NOTHING, POPUP_YES, POPUP_NO };
+void popup_question(const char *text, int yes); /* its lines end with \n; yes: that answer is chosen */
+int popup_touched(const char *text, int x, int y); /* the answer at that place */
+void popup_note(const char *text);
+int popup_text_width(const char *text);
 
 /* settings.c: /3ds/DBFusions_mods.bin on the SD card. New ones go to the end, an older file has 0 for them */
 enum { FEATURE_COUNT = 8, CHEATS_ON = 32, COLOURS_KEPT = 8, COLOUR_USED = 1 << 24 /* above 0xRRGGBB */ };
@@ -35,7 +43,8 @@ extern struct settings {
     uint32_t starts, saved[2];                  /* test_save.c's log: a number for what the save and the test save had in them last */
     uint32_t cheats[CHEATS_ON];                 /* CRC-32 of the names of those that are on, 0: nothing there */
     uint32_t colours[COLOURS_KEPT];
-    uint32_t online;                            /* wireless.c: Local Multiplayer goes over the internet */
+    uint32_t was_online;                        /* "Play online" when it was off by default, no longer read */
+    uint32_t nearby;                            /* wireless.c: Local Multiplayer is the console's own wireless, "Play online" is off */
 } settings;
 extern const struct feature { const char *name, *label; } features[FEATURE_COUNT];
 extern int settings_failed;             /* the SD card didn't take them */
@@ -58,6 +67,7 @@ enum { PAGE_MOVE = 1, PAGE_CHANGE, PAGE_OPEN, PAGE_BACK, PAGE_SEARCH, PAGE_TAP /
 struct lua_page {
     char title[40], note[80], typed[32];
     int count, first, line, typing, most_typed;
+    int asks;                           /* it is a question: line 1 is Yes and line 2 No */
     struct { char label[40], value[40]; } lines[PAGE_LINES];
 };
 void lua_frame(void);

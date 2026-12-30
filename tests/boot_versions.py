@@ -60,7 +60,8 @@ def boot(item):
     settings = data / 'appdata/zakuro/settings.toml'
     settings.parent.mkdir(parents=True)
     name = {'us': 'American', 'eu': 'European', 'jp': 'Japanese'}[region]
-    settings.write_text(f'without_update = ["{name}"]\n' if version.endswith('1.0.0') else '')
+    # nothing listens there: a test doesn't show up at the players' relay
+    settings.write_text('relay_address = "ws://127.0.0.1:9"\n' + (f'without_update = ["{name}"]\n' if version.endswith('1.0.0') else ''))
     if options.mods:
         shutil.copytree(options.mods, data / 'mods')
     rom = next((port_paths.WORK / 'play/game').glob('*.3ds')) if region == 'us' else options.folder / region / 'game.3ds'

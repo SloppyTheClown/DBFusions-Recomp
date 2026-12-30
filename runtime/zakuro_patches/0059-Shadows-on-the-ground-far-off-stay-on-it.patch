@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 03:44:47 -0500
+Subject: [PATCH] Shadows on the ground far off stay on it
+
+---
+ crates/zakuro-gpu/src/raster.rs      | 5 +++--
+ crates/zakuro-gpu/src/shader/glsl.rs | 5 ++++-
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro-gpu/src/raster.rs b/crates/zakuro-gpu/src/raster.rs
+index a35a4e7..6e1aa6a 100644
+--- a/crates/zakuro-gpu/src/raster.rs
++++ b/crates/zakuro-gpu/src/raster.rs
+@@ -1272,8 +1272,9 @@ fn to_screen(vertex: &Vertex, viewport: (f32, f32, f32, f32)) -> Option<Screen>
+     let ndc_y = vertex.clip[1] * inv_w;
+ 
+     // window coords, y points up, from the bottom of the buffer, like the PICA's viewport is defined,
+-    // it places vertices on a 16th of a pixel
+-    let snap = |c: f32| (c * 16.0).round() / 16.0;
++    // it places vertices on a 16th of a pixel, which only what's flat (w 1, menus and text) gets here, see EPILOGUE in glsl.rs,
++    // the rasterizer on the CPU does it itself, see fixed
++    let snap = |c: f32| if w == 1.0 { (c * 16.0).round() / 16.0 } else { c };
+     Some(Screen {
+         x: snap(vx + (ndc_x * 0.5 + 0.5) * vw),
+         y: snap(vy + (ndc_y * 0.5 + 0.5) * vh),
+diff --git a/crates/zakuro-gpu/src/shader/glsl.rs b/crates/zakuro-gpu/src/shader/glsl.rs
+index 6323301..9ed58dc 100644
+--- a/crates/zakuro-gpu/src/shader/glsl.rs
++++ b/crates/zakuro-gpu/src/shader/glsl.rs
+@@ -818,7 +818,10 @@ const BLOCK_ENDS: &str = r#"        while (blocks > 0) {
+ 
+ /// shade.vert's main from the position on, the PICA placing vertices on a 16th of a pixel,
+ /// halves to even as both round them, and clipping z to -w..0, which Vulkan has as 0..w
+-const EPILOGUE: &str = r#"    if (position.w > 1e-5) {
++/// only what's flat (w 1, menus and text) goes on those 16ths: moving a corner without its depth tilts what it belongs to,
++/// far off and seen at a low angle by more than what lies on the ground is above it. Dragon Ball Fusions' shadows
++/// around Kami's Lookout (7F) kept vanishing into the ground like that
++const EPILOGUE: &str = r#"    if (position.w == 1.0) {
+         vec2 window = viewport.xy + (position.xy / position.w * 0.5 + 0.5) * viewport.zw;
+         window = roundEven(window * 16.0) / 16.0;
+         vec2 placed = ((window - viewport.xy) / viewport.zw * 2.0 - 1.0) * position.w;

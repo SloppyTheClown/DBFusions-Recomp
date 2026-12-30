@@ -90,7 +90,7 @@ without these five bytes), its type (u8) and its content.
 | 8 NEED | 3DS | one bit for each piece that has to be sent, lowest bit first |
 | 9 DATA | PC | number u32, the piece; in order |
 | 10 STATUS | 3DS | 1 asking, 2 receiving, 3 installing, 4 making room (u8), done u64, total u64; from 1.1.2 on once a second at least, from the offer or the yes to the result |
-| 11 RESULT | 3DS | 0 installed, 1 was installed already, 2 refused, 3 failed (u8), text |
+| 11 RESULT | 3DS | 0 installed, 1 was installed already, 2 refused, 3 failed (u8), text; since 1.3.0 the text of 0 says how many seconds the SD card, the checks, the network and the install took, for the PC's log |
 | 12 UPDATER | PC | HMAC-SHA256(key, "updater" + both random values + the rest) 32, title version u16, name 64, size u32, SHA-256 of the file 32 |
 | 13 ANSWER | 3DS | u8: 1 install it, 0 not now |
 | 14 SAVES | PC | HMAC-SHA256(key, "saves" + both random values + the rest) 32, backups to keep u8, 1 before an install or 0 u8 |
@@ -106,6 +106,9 @@ the 3DS asks whether to go on without a backup it sends STATUS 1; after no it se
 
 The PC sends the pieces with one thread and reads STATUS with another: the 3DS takes nothing while it copies pieces it has, for minutes on a slow
 card. When the connection ends, the PC calls again by itself; the 3DS goes on behind the last piece that is right.
+
+Since 1.3.0 the SD card is read and written in whole blocks of 256 KB (`read_ahead`, `write_behind` in `store.c`). Before, each piece was read and written where it
+happened to begin. An update of 88 MB of which 3 MB were new took 23 minutes on a real 3DS that way, 21 of them to copy the old pieces from card to card; installing the same file took 82 seconds.
 
 A build's id is the SHA-256 of its list of pieces. The PC cuts where the content says so, not at fixed places, so a piece stays the same when
 something in front of it grows.

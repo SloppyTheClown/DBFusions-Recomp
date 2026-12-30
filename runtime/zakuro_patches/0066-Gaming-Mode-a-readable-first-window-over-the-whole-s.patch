@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 30 Dec 2026 02:28:17 -0500
+Subject: [PATCH] Gaming Mode: a readable first window, over the whole screen
+
+---
+ crates/zakuro/src/lib.rs     |  5 +++--
+ crates/zakuro/src/release.rs | 19 +++++++++++++++++++
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 792d78c..1b317ef 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -206,6 +206,7 @@ pub(crate) fn without_update(system: &System) -> bool {
+ /// runs the emulator like run does, w/ an overlay over the game. for_version is for a program w/ several versions of it
+ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut overlay: Option<Box<dyn GameOverlay>>) {
+     report::init();
++    release::prepare_environment();
+ 
+     let options = match cli::parse() {
+         Ok(options) => options,
+@@ -820,7 +821,7 @@ impl ApplicationHandler for App {
+                 self.gui = Some(Gui::new(&window));
+                 self.window = Some(window);
+                 self.backend = Some(backend);
+-                if self.options.fullscreen || release::big_picture() {
++                if self.options.fullscreen || release::big_picture() || release::gaming_mode() {
+                     self.toggle_fullscreen();
+                 }
+                 // the game the command line names starts on the device the presenter may lend the renderer, once there's one
+@@ -1897,7 +1898,7 @@ impl App {
+                 }
+             }
+             // the system's window for it can't be used with a controller, and doesn't show in the Steam Deck's Gaming Mode
+-            Action::AddFiles if self.pad_menu.in_use || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop == "gamescope") => self.setup.browse(),
++            Action::AddFiles if self.pad_menu.in_use || release::gaming_mode() => self.setup.browse(),
+             Action::AddFiles => {
+                 let picked = rfd::FileDialog::new()
+                     .set_title("Your copy of Dragon Ball Fusions and its update")
+diff --git a/crates/zakuro/src/release.rs b/crates/zakuro/src/release.rs
+index 462d7b7..457355a 100644
+--- a/crates/zakuro/src/release.rs
++++ b/crates/zakuro/src/release.rs
+@@ -57,6 +57,25 @@ pub fn big_picture() -> bool {
+     launcher() && std::env::var_os("RECOMPLAUNCHER_MODE").is_some_and(|mode| mode == "bigpicture")
+ }
+ 
++/// is it in the Steam Deck's Gaming Mode? gamescope draws the screen there, each program over all of it
++pub fn gaming_mode() -> bool {
++    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop == "gamescope")
++}
++
++/// Gaming Mode tells the size of the Deck's screen in millimetres, from which winit makes everything 2.08 times as large: only 400 x 264
++/// points were left, and nobody could read the first window (user 2026-12-30). With 1.25 there are 1024 x 640, all windows fit.
++/// Before the window is made
++pub fn prepare_environment() {
++    const NAME: &str = "WINIT_X11_SCALE_FACTOR";
++    if gaming_mode() && std::env::var_os(NAME).is_none() {
++        std::env::set_var(NAME, "1.25");
++    }
++    // Steam's Flatpak can't mount an AppImage. It was started with --appimage-extract-and-run there, a restart of ours needs it too
++    if std::path::Path::new("/.flatpak-info").exists() {
++        std::env::set_var("APPIMAGE_EXTRACT_AND_RUN", "1");
++    }
++}
++
+ /// the folder a launcher wants everything in, made when it isn't there. RecompLauncher's is always recompdata\ in the game's folder
+ /// (its docs/DEVELOPERS.md): a game it installed uses that one when it is started without it too, not the saves of another
+ /// copy of the game in Documents (user 2026-12-28)

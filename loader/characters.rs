@@ -11,7 +11,7 @@ use zakuro_fs::cpk_layer::{CpkFile, FileData};
 
 use super::parts::{crc32, put_word, set_fields, set_look_parts, whole, word, Field, Ids, Tables, Value, LOOKS, LOOK_SIZE, SYSTEM};
 use super::pictures::OwnPicture;
-use super::{jarc, messages, Made};
+use super::{character_limit, jarc, messages, Made};
 
 pub const BASE: &str = "chara/param/base_param.bin";
 pub const BASE_ROW: usize = 0x54;
@@ -102,9 +102,6 @@ const FUSION_CONDITIONS: usize = 0x1C;
 const MOST_CONDITIONS: usize = 6;
 /// the created hero
 const HERO: u32 = 0;
-/// the arrays 592590 has for the fusions of one character (592688) and of the hero (592684), nothing in the game checks them
-const MOST_FUSIONS: usize = 10;
-const MOST_HERO_FUSIONS: usize = 344;
 /// before a character's key, for the hero's fusion the loader makes; no key of a package has a colon
 const HERO_FUSION: &str = "hero:";
 
@@ -294,14 +291,14 @@ impl Tables {
         let given = slots.characters.iter().find(|slot| slot.owner == owner && slot.key == character.key);
         if let Some(id) = given.and_then(CharacterSlot::number) {
             let row = row_with(&base, BASE_ROW, 0, id);
-            let row = row.ok_or_else(|| format!("it is character {id:#X}, which only a game with a raised character limit has"))?;
+            let row = row.ok_or_else(|| format!("it is character {id:#X}, which only the American game with its update has"))?;
             // a whole root.jarc or CPK from a mod may have a character of its own there
             return if is_filler(row) { Ok(id) } else { Err(format!("its place, character {id:#X}, is used by another mod")) };
         }
         let taken: HashSet<u32> = slots.characters.iter().filter_map(CharacterSlot::number).chain([UNUSED_FILLER]).collect();
         let mut places = base.chunks_exact(BASE_ROW).skip(FIRST_FILLER).filter(|row| is_filler(row)).map(|row| word(row, 0));
         let free = places.find(|id| !taken.contains(id));
-        let id = free.ok_or("no place is left for a new character, a game with a raised character limit has more")?;
+        let id = free.ok_or("no place is left for a new character (the American game with its update has the most)")?;
         slots.characters.push(CharacterSlot { owner: owner.into(), key: character.key.clone(), name: title.into(), id: format!("{id:#X}") });
         Ok(id)
     }
@@ -426,6 +423,7 @@ impl Tables {
             return Err(format!("a look has {LOOK_SIZE:#X} bytes, not {:#X}", content.len()));
         }
         set_look_parts(&mut content, &look.parts, ids)?;
+        self.show_parts(&mut content)?;
         Ok(content)
     }
 
@@ -558,7 +556,16 @@ impl Tables {
                 log::info!("mods: {title}: {} changes a fusion of a mod above it", fusion.key);
                 place
             }
-            None => self.fusion_place(owner, title, &fusion.key, hero)?,
+            None => {
+                // a character that had the loader's fusion with the hero keeps its place, and w/ it the "done" mark in the save
+                let made = match &fusion.second {
+                    Value::Text(second) if hero => second.strip_prefix('@').map(|key| format!("{HERO_FUSION}{key}")),
+                    _ => None,
+                };
+                let is_given = |key: &String| self.slots.as_ref().is_ok_and(|slots| slots.fusions.iter().any(|slot| slot.owner == owner && slot.key == *key));
+                let key = made.filter(|made| !is_given(&fusion.key) && is_given(made)).unwrap_or_else(|| fusion.key.clone());
+                self.fusion_place(owner, title, &key, hero)?
+            }
         };
         self.made.fusions.insert(place, row);
         self.check_fusions_of(first)?;
@@ -567,7 +574,8 @@ impl Tables {
 
     /// an EX fusion of the created hero with a package's new character, unless the package has one: every character of the
     /// game's list has it, and without it neither the game nor the Save Editor can fuse the two (user 2026-12-23, Majin Kuu)
-    /// skill, rank, energy and the levels it needs are those of the character it is like; story events and the like are left out
+    /// skill, rank and energy are those of the character it is like. It needs no level or anything else: whoever makes a character
+    /// didn't choose what the other one needs (user 2026-12-28), and can say what it does need in an ex_fusion of their own
     pub fn hero_fusion(&mut self, owner: &str, title: &str, character: &Character, id: u32, like: u32) -> Result<(), String> {
         let table = self.rows(FUSIONS, FUSION_ROW)?;
         let of_hero = |row: &&[u8]| word(row, 0) == HERO && word(row, 4) == HERO;
@@ -578,19 +586,10 @@ impl Tables {
         let model = table.chunks_exact(FUSION_ROW).find(|row| of_hero(row) && word(row, 8) == like);
         let mut row = model.or_else(|| table.chunks_exact(FUSION_ROW).find(of_hero)).ok_or("the game has no fusion of the hero")?.to_vec();
         put_word(&mut row, 8, id);
-        let mut levels: Vec<(u32, u32)> = row[FUSION_CONDITIONS..]
-            .chunks_exact(8)
-            .map(|pair| (word(pair, 0), word(pair, 4)))
-            .filter(|(kind, _)| [ConditionKind::FirstLevel as u32, ConditionKind::SecondLevel as u32].contains(kind))
-            .collect();
-        if levels.is_empty() {
-            levels.push((ConditionKind::FirstLevel as u32, 1));
-        }
+        // always met, all of the game's have at least one
         row[FUSION_CONDITIONS..].fill(0);
-        for (index, (kind, level)) in levels.into_iter().enumerate() {
-            put_word(&mut row, FUSION_CONDITIONS + index * 8, kind);
-            put_word(&mut row, FUSION_CONDITIONS + index * 8 + 4, level);
-        }
+        put_word(&mut row, FUSION_CONDITIONS, ConditionKind::FirstLevel as u32);
+        put_word(&mut row, FUSION_CONDITIONS + 4, 1);
         let places = self.slots.as_ref().map_or(0, |slots| slots.fusions.len());
         let place = self.fusion_place(owner, title, &format!("{HERO_FUSION}{}", character.key), true)?;
         self.made.fusions.insert(place, row);
@@ -615,15 +614,15 @@ impl Tables {
         }))
     }
 
-    /// the game writes past its array when a character has too many
+    /// the game's arrays have room for so many (mods/ex_fusion_capacity)
     fn check_fusions_of(&mut self, id: u32) -> Result<(), String> {
         let takes_part = |row: &[u8]| word(row, 4) == id || word(row, 8) == id;
         let in_game = self.rows(FUSIONS, FUSION_ROW)?.chunks_exact(FUSION_ROW).filter(|row| takes_part(row)).count();
         let (added, most) = if id == HERO {
             // the dead ones count too
-            (self.slots.as_ref().map_or(0, |slots| slots.fusions.iter().filter(|slot| slot.hero).count()), MOST_HERO_FUSIONS)
+            (self.slots.as_ref().map_or(0, |slots| slots.fusions.iter().filter(|slot| slot.hero).count()), character_limit::hero_fusions())
         } else {
-            (self.made.fusions.values().filter(|row| takes_part(row)).count(), MOST_FUSIONS)
+            (self.made.fusions.values().filter(|row| takes_part(row)).count(), character_limit::FUSIONS)
         };
         if in_game + added > most {
             return Err(format!("the game has room for {most} fusions of character {id:#X}, this is one more"));
@@ -631,8 +630,45 @@ impl Tables {
         Ok(())
     }
 
+    /// Fusions may have the result of another EX fusion as a member (mods/ex_fusion_release lets the game keep him while he is inside), but
+    /// not in a circle: somebody who is made of himself could never be made
+    fn leave_out_circles(&mut self) -> Result<(), String> {
+        if self.made.fusions.is_empty() {
+            return Ok(());
+        }
+        let table = self.rows(FUSIONS, FUSION_ROW)?;
+        let members = |row: &[u8]| (word(row, 0), [word(row, 4), word(row, 8)]);
+        let mut made_of: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (result, both) in table.chunks_exact(FUSION_ROW).map(members).filter(|(result, _)| *result != HERO) {
+            made_of.entry(result).or_default().extend(both);
+        }
+        let names = &self.made.names;
+        let name = |id: u32| names.get(&id).map_or_else(|| format!("character {id:#X}"), |(_, name)| name.clone());
+        self.made.fusions.retain(|_, row| {
+            let (result, both) = members(row);
+            if result == HERO {
+                return true;
+            }
+            let (mut inside, mut seen) = (both.to_vec(), HashSet::new());
+            while let Some(id) = inside.pop() {
+                if id == result {
+                    let [first, second] = both.map(name);
+                    log::warn!("mods: the EX fusion of {first} and {second} into {result} is left out: {result} is needed for it", result = name(result));
+                    return false;
+                }
+                if seen.insert(id) {
+                    inside.extend(made_of.get(&id).into_iter().flatten());
+                }
+            }
+            made_of.entry(result).or_default().extend(both);
+            true
+        });
+        Ok(())
+    }
+
     /// the fusion table w/ the mods' fusions at the end; no row is needed after the last one in use
     pub fn finish_fusions(&mut self) -> Result<(), String> {
+        self.leave_out_circles()?;
         let Some(last) = self.made.fusions.keys().next_back().copied() else { return Ok(()) };
         let slots = self.slots.as_ref().map_err(Clone::clone)?;
         let mut rows = Vec::new();

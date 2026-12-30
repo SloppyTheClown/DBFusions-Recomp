@@ -14,6 +14,18 @@ use crate::wire::{Pass, LARGEST_PASS, PASSES_AT_ONCE};
 const KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// players of one game. The one who hasn't come for the longest time goes first
 const MOST_PLAYERS: usize = 5000;
+/// what the messages of all games may have together: all of them are in memory. The program's have 1032 bytes, so 5000 for each game fit
+const MOST_BYTES: usize = 32 * 1024 * 1024;
+/// the games messages are kept for: the three regions' title ids, each with the update and without it, as online.rs's game_key names
+/// them. With any name allowed, somebody who makes up names could fill the server
+pub const KNOWN_GAMES: [&str; 6] = [
+    "00040000001AA900-2.2.0",
+    "00040000001AA900-1.0.0",
+    "00040000001AAA00-eu-2.2.0",
+    "00040000001AAA00-eu-1.0.0",
+    "0004000000196D00-jp-2.2.0",
+    "0004000000196D00-jp-1.0.0",
+];
 
 struct Kept {
     path: PathBuf,
@@ -35,7 +47,7 @@ fn mark(message: &[u8]) -> u64 {
     u64::from_le_bytes(Sha1::digest(message)[..8].try_into().unwrap())
 }
 
-/// a game's name becomes a folder's: only letters, digits, - . _ and not a dot first
+/// a game's name as a room may have it, harmless as a folder's too: only letters, digits, - . _ and not a dot first
 pub fn good_game(game: &str) -> bool {
     let good = |letter: u8| letter.is_ascii_alphanumeric() || b"-._".contains(&letter);
     (1..=64).contains(&game.len()) && !game.starts_with('.') && game.bytes().all(good)
@@ -48,7 +60,7 @@ impl Passes {
         for game in std::fs::read_dir(folder)? {
             let game = game?;
             let name = game.file_name().to_string_lossy().into_owned();
-            if !game.file_type()?.is_dir() || !good_game(&name) {
+            if !game.file_type()?.is_dir() || !KNOWN_GAMES.contains(&name.as_str()) {
                 continue;
             }
             let mut kept = Vec::new();
@@ -62,7 +74,27 @@ impl Passes {
             }
             games.push((name, kept));
         }
-        Ok(Passes { folder: folder.to_owned(), games })
+        let mut passes = Passes { folder: folder.to_owned(), games };
+        passes.make_room(MOST_BYTES);
+        Ok(passes)
+    }
+
+    /// is a message of the player here
+    pub fn has(&self, game: &str, player: &[u8; 16]) -> bool {
+        let path = self.path(game, player);
+        self.games.iter().any(|(known, kept)| known == game && kept.iter().any(|kept| kept.path == path))
+    }
+
+    /// deletes the oldest messages of all games until the rest has no more than so many bytes
+    fn make_room(&mut self, most: usize) {
+        let mut bytes: usize = self.games.iter().flat_map(|(_, kept)| kept).map(|kept| kept.pass.message.len()).sum();
+        while bytes > most {
+            let all = self.games.iter().enumerate().flat_map(|(game, (_, kept))| kept.iter().enumerate().map(move |(index, kept)| (kept.when, game, index)));
+            let Some((_, game, index)) = all.min() else { return };
+            let old = self.games[game].1.remove(index);
+            bytes -= old.pass.message.len();
+            let _ = std::fs::remove_file(&old.path);
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -118,7 +150,9 @@ impl Passes {
                 let oldest = (0..kept.len()).min_by_key(|&index| kept[index].when).unwrap();
                 let _ = std::fs::remove_file(&kept.remove(oldest).path);
             }
+            self.make_room(MOST_BYTES);
         }
+        let kept = &self.games[index].1;
         let had: HashSet<u64> = had.iter().copied().collect();
         let mut new: Vec<&Pass> = kept.iter().filter(|kept| kept.path != path && !had.contains(&kept.pass.mark)).map(|kept| &kept.pass).collect();
         let mut taken = Vec::new();
@@ -141,7 +175,7 @@ mod tests {
         let mut first = |_| 0;
         let mut passes = Passes::open(&folder).unwrap();
         let mut give = |passes: &mut Passes, player: u8, message: Option<&[u8]>, had: &[u64], now| {
-            passes.exchange("a-1", &[player; 16], message.map(<[u8]>::to_vec), had, now, &mut first).unwrap()
+            passes.exchange(KNOWN_GAMES[0], &[player; 16], message.map(<[u8]>::to_vec), had, now, &mut first).unwrap()
         };
         assert!(give(&mut passes, 1, Some(b"one"), &[], now).is_empty(), "nobody else, and never the own one");
         let got = give(&mut passes, 2, Some(b"two"), &[], now);
@@ -151,14 +185,35 @@ mod tests {
         give(&mut passes, 1, Some(b"new"), &[], now);
         assert_eq!(give(&mut passes, 2, None, &[got[0].mark], now)[0].message, b"new");
         // another game's players don't meet
-        assert!(passes.exchange("b-1", &[3; 16], None, &[], now, &mut |_| 0).unwrap().is_empty());
+        assert!(passes.exchange(KNOWN_GAMES[1], &[3; 16], None, &[], now, &mut |_| 0).unwrap().is_empty());
 
         let mut again = Passes::open(&folder).unwrap();
         assert_eq!(again.count(), 2);
-        again.forget("a-1", &[1; 16]).unwrap();
+        again.forget(KNOWN_GAMES[0], &[1; 16]).unwrap();
         assert_eq!(Passes::open(&folder).unwrap().count(), 1);
         assert!(give(&mut again, 3, None, &[], now + KEPT * 2).is_empty(), "too old");
         assert_eq!(Passes::open(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_of_all_games_go_when_there_is_no_room() {
+        let folder = std::env::temp_dir().join(format!("fusions_relay_make_room_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut passes = Passes::open(&folder).unwrap();
+        let begin = SystemTime::now() - Duration::from_secs(100);
+        for player in 0..6u8 {
+            let game = KNOWN_GAMES[player as usize % 2];
+            passes.exchange(game, &[player; 16], Some(vec![player; 1000]), &[], begin + Duration::from_secs(player as u64), &mut |_| 0).unwrap();
+        }
+        passes.make_room(3500);
+        assert_eq!(passes.count(), 3);
+        for player in 0..6u8 {
+            assert_eq!(passes.has(KNOWN_GAMES[player as usize % 2], &[player; 16]), player >= 3, "{player}");
+        }
+        assert_eq!(Passes::open(&folder).unwrap().count(), 3, "their files are gone too");
+        // the program's messages of all games fit
+        assert!(KNOWN_GAMES.len() * MOST_PLAYERS * 0x408 <= MOST_BYTES);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

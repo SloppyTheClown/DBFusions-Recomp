@@ -20,6 +20,7 @@ from port_paths import ASSETS, GAME, GAME_UPDATE as UPDATE, WORK as BUILDS  # no
 import modpack  # noqa: E402
 from cpk import Cpk  # noqa: E402
 from cpk_pack import replace  # noqa: E402
+from grown_files import grown  # noqa: E402
 
 DUMP = BUILDS / 't_zakuro_port/release/examples/dump_romfs_file.exe'
 WORK = ASSETS / 'modpacks/test'
@@ -27,6 +28,21 @@ WORK = ASSETS / 'modpacks/test'
 ROM = BUILDS / 'play/game' / GAME.name
 BASE, PATCH = modpack.GAME_CPKS
 failures = []
+_raised = {}
+
+
+def raised():
+    """{path: (content, place)}: what the port itself puts in, room for more characters in the American game with its update."""
+    if not _raised:
+        _raised.update({path: (content, 'new' if 'char_icon' in path else 'replace') for path, content in grown(BASE, PATCH).items()})
+    return _raised
+
+
+def game_file(path):
+    """A file of the game before the mods."""
+    if path in raised():
+        return raised()[path][0]
+    return next(cpk.read(path) for cpk in (Cpk(PATCH), Cpk(BASE)) if path in cpk.files)
 
 
 def verdict(name, good, detail=''):
@@ -84,7 +100,9 @@ def digest(path):
 
 def same_as_packed(folder, name, files=None, cpks=((BASE, False), (PATCH, True))):
     """Byte for byte against cpk_pack.py. files: as expected() gives them; cpks: (the CPK, whether it gets the new files)"""
-    files = files or expected(folder)
+    files = expected(folder) if files is None else files
+    if len(cpks) > 1:       # without the update it is another version
+        files = files | {path: file for path, file in raised().items() if path not in files}     # behind the mods' own, as the port does
     for source, takes_new in cpks:
         has = {path.upper(): path for path in Cpk(source).files}
         replaced = {has[path.upper()]: content for path, (content, _) in files.items() if path.upper() in has}
@@ -160,8 +178,8 @@ def main():
         offset, size, _ = cpk.files[path]
         cpk.file.seek(offset)
         return cpk.file.read(size)
-    verdict('everything else is as it was', all(stored(changed, path) == stored(retail, path) for path in retail.files)
-            and len(changed.files) == len(retail.files) + 2)
+    verdict('everything else is as it was', all(stored(changed, path) == stored(retail, path) for path in retail.files if path not in raised())
+            and len(changed.files) == len(retail.files) + 2 + len([path for path in raised() if path not in retail.files]))
 
     # packages that must be left out, w/ the game as it was
     folder = data_folder('refused')
@@ -185,7 +203,7 @@ def main():
             verdict(f'modpack.py refuses {name} too', False)
         except modpack.PackError:
             pass
-    verdict('the game stays as it is', digest(folder / 'out' / PATCH.name) == digest(PATCH))
+    same_as_packed(folder, 'the game stays as it is', {})
 
     # a damaged file inside: the log says so and the game goes on
     folder = data_folder('damaged')

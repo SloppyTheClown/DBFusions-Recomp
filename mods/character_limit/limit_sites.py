@@ -13,7 +13,8 @@ Columns of the csv:
                      (0x400 in the first, the rest in the second)
   form               immediate | literal (the instruction loads a word from the literal pool)
                      | data (a word of a constant table, outside the code)
-  value              what the constant is: LIMIT, LIMIT+0xC, LIMIT*4, -LIMIT*0x54, ...
+  value              what the constant is: LIMIT, LIMIT+0xC, LIMIT*4, -LIMIT*0x54, LIMIT*4+0x18, ...
+                     "0xAD8 -> LIMIT*4+0x18" when retail's constant has nothing to do with the limit: what it is, what it becomes
 """
 import csv
 import re
@@ -21,11 +22,14 @@ from pathlib import Path
 
 SITES = Path(__file__).with_name('character_limit_sites.csv')
 RETAIL_LIMIT = 0x440
-# Sort functions keep (index, value) lists of this many entries on the 0x40000-byte main stack,
-# up to 0x2400 bytes each in retail. Far above this the stack is not known to be large enough.
-LARGEST_LIMIT = 0x1000
+DEFAULT_LIMIT = 0x9C0       # the port's; RAISED in loader/character_limit.rs
+# The "seen" marks of the save, field 1C39FE82 of game.jprm: three for each character and 0x2A4 more in 0x400 bytes. (Next would be the
+# main stack of 0x40000 bytes, where the sort functions keep lists of up to 8 bytes for each character.)
+LARGEST_LIMIT = (0x400 * 8 - 0x2A4) // 3
 MACRO_HEADER = 'game/character_limit.h'
-VALUE = re.compile(r'(-?)LIMIT(?:([*/+])(0x[0-9A-Fa-f]+|\d+))?$')
+NUMBER = r'0x[0-9A-Fa-f]+|\d+'
+VALUE = re.compile(rf'(-?)LIMIT(?:([*/+])({NUMBER}))?(?:\+({NUMBER}))?$')
+REPLACED = re.compile(rf'({NUMBER}) -> (.+)$')
 
 
 def uses_macro(source: Path) -> bool:
@@ -51,14 +55,22 @@ def evaluate(text: str, limit: int) -> int:
     found = VALUE.match(text)
     if not found:
         raise ValueError(f'cannot read value "{text}"')
-    sign, operator, operand = found.groups()
+    sign, operator, operand, added = found.groups()
     result = limit
     if operator:
         number = int(operand, 0)
         if operator == '/' and limit % number:
             raise ValueError(f'limit 0x{limit:X} is not a multiple of {number}')
         result = {'*': limit * number, '/': limit // number, '+': limit + number}[operator]
-    return (-result if sign else result) & 0xFFFFFFFF
+    return ((-result if sign else result) + int(added or '0', 0)) & 0xFFFFFFFF
+
+
+def old_and_new(text: str, limit: int):
+    """What retail holds and what this limit needs."""
+    replaced = REPLACED.match(text)
+    if replaced:
+        return int(replaced[1], 0), evaluate(replaced[2], limit)
+    return evaluate(text, RETAIL_LIMIT), evaluate(text, limit)
 
 
 def decode_immediate(instruction: int) -> int:
@@ -89,7 +101,7 @@ def literal_address(instruction: int, address: int) -> int:
 def new_words(read, row, limit):
     """{address: new word} for one row; ValueError when retail does not hold what the row says."""
     address = int(row['address'], 16)
-    old, new = evaluate(row['value'], RETAIL_LIMIT), evaluate(row['value'], limit)
+    old, new = old_and_new(row['value'], limit)
     if row['form'] == 'literal':
         word = literal_address(read(address), address)
         if read(word) != old:

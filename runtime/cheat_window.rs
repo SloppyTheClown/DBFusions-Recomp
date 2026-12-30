@@ -371,7 +371,7 @@ mod tests {
         player.click("Back to the original");
         player.click("Click again");
         assert_eq!(on_disk(&folder, "1_miscellaneous.lua"), None);
-        assert_eq!(player.scripts.cheats.len(), 248);
+        assert_eq!(player.scripts.cheats.len(), 249);
 
         // a new one needs a name, and not one that's taken
         player.click("New cheat");
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(on_disk(&folder, "Held.lua").as_deref(), Some(TEMPLATE));
         // folded, so the folders after it are in sight
         player.click("Miscellaneous Codes");
-        assert!(player.reads("My cheats") && player.scripts.cheats.len() == 249);
+        assert!(player.reads("My cheats") && player.scripts.cheats.len() == 250);
 
         // one written in another program w/ a mistake in it
         std::fs::write(folder.join("broken.lua"), "cheat{").unwrap();
@@ -410,12 +410,12 @@ mod tests {
         assert!(player.reads("Cancel"));
         player.replace("cheat{name=", MINE);
         player.click("Save");
-        assert!(!player.reads("isn't loaded") && player.scripts.cheats.len() == 250);
+        assert!(!player.reads("isn't loaded") && player.scripts.cheats.len() == 251);
         row(&mut player);
         player.click("Delete");
         player.click("Click again");
         assert_eq!(on_disk(&folder, "broken.lua"), None);
-        assert_eq!(player.scripts.cheats.len(), 249);
+        assert_eq!(player.scripts.cheats.len(), 250);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

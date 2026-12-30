@@ -10,7 +10,7 @@
 State state;
 static struct { u8 id[ID_SIZE], key[SHA_SIZE]; } pairs[PAIRS];   // newest first, an id of zeros: free
 static FS_Archive sd;
-static u8 buffer[MAX_CHUNK] __attribute__((aligned(0x1000)));    // installing only
+static u8 buffer[BLOCK] __attribute__((aligned(0x1000)));    // installing, and write_behind before that
 
 static FS_Path at(const char *path) { return fsMakePath(PATH_ASCII, path); }
 
@@ -33,6 +33,70 @@ const char *write_at(Handle file, u64 place, const void *data, u32 length)
 	u32 put = 0;
 	Result code = FSFILE_Write(file, &put, place, data, length, 0);
 	return R_FAILED(code) || put != length ? problem("The SD card could not be written", code) : NULL;
+}
+
+// ---- whole blocks. Pieces have any length and begin anywhere, and the system seems to read and write what is not aligned with the card's
+// sectors very slowly: putting a build of 88 MB together from the old one took 1298 s, installing the same file, in whole blocks, 82 s (the
+// user's 3DS, 2026-12-30). So reading gets the block around a piece and keeps it for the next one, and writing waits until a block is full.
+
+static u8 ahead[BLOCK] __attribute__((aligned(0x1000)));
+static u64 ahead_at;
+static u32 ahead_length;
+static u64 behind_at;
+static u32 behind_length;           // the block that is being filled is `buffer`
+
+void blocks_forget(void) { ahead_length = behind_length = 0; }
+
+const char *read_ahead(Handle file, u64 place, void *data, u32 length)
+{
+	u8 *out = data;
+	while (length) {
+		if (place < ahead_at || place >= ahead_at + ahead_length) {
+			ahead_at = place - place % BLOCK;
+			ahead_length = 0;
+			Result code = FSFILE_Read(file, &ahead_length, ahead_at, ahead, BLOCK);   // the last one of a file is shorter
+			if (R_FAILED(code) || place >= ahead_at + ahead_length) {
+				ahead_length = 0;
+				return problem("The SD card could not be read", code);
+			}
+		}
+		u32 from = place - ahead_at, part = ahead_length - from < length ? ahead_length - from : length;
+		memcpy(out, ahead + from, part);
+		out += part, place += part, length -= part;
+	}
+	return NULL;
+}
+
+const char *write_behind_start(Handle file, u64 place)
+{
+	behind_at = place - place % BLOCK;
+	behind_length = 0;
+	const char *error = place % BLOCK ? read_at(file, behind_at, buffer, place % BLOCK) : NULL;   // what an earlier connection brought
+	if (!error) behind_length = place % BLOCK;
+	return error;
+}
+
+const char *write_behind(Handle file, const void *data, u32 length)
+{
+	const u8 *from = data;
+	while (length) {
+		u32 part = BLOCK - behind_length < length ? BLOCK - behind_length : length;
+		memcpy(buffer + behind_length, from, part);
+		behind_length += part, from += part, length -= part;
+		if (behind_length < BLOCK) break;
+		const char *error = write_at(file, behind_at, buffer, BLOCK);
+		if (error) return error;
+		behind_at += BLOCK;
+		behind_length = 0;
+	}
+	return NULL;
+}
+
+const char *write_behind_end(Handle file)
+{
+	const char *error = behind_length ? write_at(file, behind_at, buffer, behind_length) : NULL;
+	behind_length = 0;
+	return error;
 }
 
 bool load(const char *path, void *data, u32 most, u32 *length)

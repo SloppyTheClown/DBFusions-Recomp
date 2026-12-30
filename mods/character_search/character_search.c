@@ -11,7 +11,8 @@
  * number on the card.
  *
  *   FUSIONS_OVERRIDE=original   the mod stays out of the way
- *   FUSIONS_SEARCH=<a;b;c>      searches for these one after the other while a list is open, for tests without a window
+ *   FUSIONS_SEARCH=<a;b;c>      searches for these one after the other while a list is open, for tests without a window. "moves:a" is
+ *                               for the list of moves
  *   FUSIONS_SEARCH_LOG=1        what it did, on stderr, LOG_LIMIT lines at most */
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,10 @@ enum { OPEN_FRAMES = 8 };
 /* the same while the game builds the list again: it doesn't update meanwhile, and a box gone in between loses the keyboard
  * (user 2026-12-22). Only a limit, the list's next update ends it */
 enum { BUILDING_FRAMES = 300 };
+/* The box comes when the rest of a page is there, and goes before the rest does (user 2026-12-28). A page's state is "shown" from
+ * its first update, but its parts fade in one after the other for about 50 frames; and it changes with the press that leaves the
+ * page, about 20 frames before anything fades (measured 2026-12-28 on both pages of the EX fusion). In updates, 30 a second: */
+enum { SETTLES_NEW = 24, SETTLES_AGAIN = 6 };   /* after the page came, and after something above it went away */
 enum { TEST_UPDATES_EACH = 60 };    /* FUSIONS_SEARCH: updates of the open list from one search to the next */
 
 /* ---- the list, made by 0x382CC4 and built by 0x381398 ---- */
@@ -42,7 +47,8 @@ enum {
 enum {
     PAGE_LIST = 0x6D4,              /* 0x3802E8: a page with the list in it */
     PAGE_STATE = 0x2C,
-    PAGE_STATE_SHOWN = 2,
+    PAGE_STATE_SHOWN = 2,          /* 0 and 1 before that, 3 to 6 while the page ends */
+    PAGE_STATE_COVERED = 7,         /* from this on: something above it comes, is there, goes */
     PAGE_LAYOUTS = 0x3C,
     LAYOUT_COUNT = 12,
     LAYOUT_FLAGS = 0x118,
@@ -122,6 +128,15 @@ static struct {
     unsigned lines;
 } search;
 
+/* "Special Move Storage" (mods/move_storage) has a list of moves and one of characters, each with a box of its own */
+static struct {
+    Word words[WORDS_MOST];
+    int count;
+    unsigned version;
+    int updating, here;     /* that page's update has begun; the open list is on that page */
+    int shown, total;
+} moves;
+
 /* the callback of the list the game is building, put back as soon as it calls the one put in */
 static struct { uint32_t list, callback, argument; } building;
 
@@ -179,23 +194,43 @@ static int number_in(const Word *word) {
     return number;
 }
 
-/* for src/main.rs, when the text in the box changed (UTF-8) */
-void fusions_search_set(const char *typed) {
+/* how many words */
+static int split(const char *typed, Word words[WORDS_MOST]) {
     const unsigned char *text = (const unsigned char *)typed;
-    memset(search.words, 0, sizeof search.words);
-    search.count = 0;
+    int count = 0;
+    memset(words, 0, WORDS_MOST * sizeof *words);
     Word *word = 0;
     while (*text) {
         uint16_t letter = folded(next_letter(&text));
         if (letter <= ' ' || letter == '+' || letter == 0x3000) word = 0;
         else {
-            if (!word && search.count == WORDS_MOST) break;
-            if (!word) word = &search.words[search.count++];
+            if (!word && count == WORDS_MOST) break;
+            if (!word) word = &words[count++];
             if (word->length < QUERY_LENGTH) word->text[word->length++] = letter;
         }
     }
-    for (int i = 0; i < search.count; i++) search.words[i].number = number_in(&search.words[i]);
+    for (int i = 0; i < count; i++) words[i].number = number_in(&words[i]);
+    return count;
+}
+
+static void clear_characters(void) {
+    search.count = 0;
     search.version++;
+}
+static void clear_moves(void) {
+    if (moves.count) moves.version++;
+    moves.count = 0;
+}
+
+/* for src/main.rs, when the text in a box changed (UTF-8): the one for characters, or the one for moves */
+void fusions_search_set(int of_moves, const char *typed) {
+    if (of_moves) {
+        moves.count = split(typed, moves.words);
+        moves.version++;
+    } else {
+        search.count = split(typed, search.words);
+        search.version++;
+    }
 }
 
 /* for src/main.rs, once a shown frame: 0 without a list on the screen, else the number of the list, and how much is in it */
@@ -206,6 +241,13 @@ unsigned fusions_search_frame(int *shown, int *total) {
     *shown = search.shown;
     *total = search.total;
     return search.session;
+}
+
+/* for src/main.rs, after that one: does the page have a list of moves too, and how much is in that */
+int fusions_search_moves(int *shown, int *total) {
+    *shown = moves.shown;
+    *total = moves.total;
+    return moves.here;
 }
 
 /* ---- the game's characters ---- */
@@ -245,6 +287,9 @@ static uint32_t message(Context *ctx, uint32_t id) {
     return 0;
 }
 
+/* for mods/character_numbers: where a character's whole name is, in wide letters, by the key in its record */
+uint32_t fusions_name_text(Context *ctx, uint32_t key) { return message(ctx, name_message(key)); }
+
 static int read_text(Context *ctx, uint32_t from, int most, uint16_t *text) {
     int length = 0;
     while (from && length < most) {
@@ -253,6 +298,30 @@ static int read_text(Context *ctx, uint32_t from, int most, uint16_t *text) {
         text[length++] = folded(letter);
     }
     return length;
+}
+
+/* ---- for mods/move_storage ---- */
+void fusions_move_search_opens(void) {
+    clear_moves();
+    search.session++;
+}
+/* its page's update begins; the one of the character list on it comes next */
+void fusions_move_search_updates(void) { moves.updating = 1; }
+void fusions_move_search_found(int shown, int total) { moves.shown = shown, moves.total = total; }
+/* one more with every change */
+unsigned fusions_move_search_version(void) { return moves.version; }
+/* does every word fit the name? */
+int fusions_move_search_fits(Context *ctx, uint32_t name_message_id) {
+    uint16_t name[NAME_LENGTH];
+    if (!moves.count) return 1;
+    int length = read_text(ctx, message(ctx, name_message_id), NAME_LENGTH, name);
+    for (int i = 0; i < moves.count; i++) {
+        const Word *word = &moves.words[i];
+        int fits = 0;
+        for (int at = 0; !fits && at + word->length <= length; at++) fits = !memcmp(name + at, word->text, word->length * 2);
+        if (!fits) return 0;
+    }
+    return 1;
 }
 
 static uint32_t character_limit(Context *ctx) {
@@ -433,7 +502,7 @@ RECOMP_OVERRIDE(0x00382CC4) {
     if (enabled()) {
         int at = known_list(ctx->r[0]);
         search.session++;
-        fusions_search_set("");
+        clear_characters();
         lists[at].version = search.version;
         LOG("list %08X made\n", ctx->r[0]);
     }
@@ -451,7 +520,9 @@ static void search_from_environment(void) {
     if (length < sizeof typed) memcpy(typed, rest, length);
     rest = rest[length] ? rest + length + 1 : 0;
     LOG("for \"%s\"\n", typed);
-    fusions_search_set(typed);
+    static const char for_moves[] = "moves:";
+    int of_moves = !strncmp(typed, for_moves, sizeof for_moves - 1);
+    fusions_search_set(of_moves, of_moves ? typed + sizeof for_moves - 1 : typed);
 }
 
 /* whether the open list has to be built again */
@@ -472,8 +543,32 @@ static void list_building(void) {
     search.open = BUILDING_FRAMES;
 }
 
+/* At a page's update, once list_open and list_building were asked: no box until the page has settled, nor from the moment it is left */
+static void only_when_settled(Context *ctx, uint32_t page) {
+    static struct { uint32_t page; int updates, needed; } now;
+    uint32_t state = mem_read8(ctx, page + PAGE_STATE);
+    int shown = state == PAGE_STATE_SHOWN;
+    if (shown && now.page != page) now.page = page, now.updates = 0, now.needed = SETTLES_NEW;
+    if (now.page != page) return;       /* one below the page that is shown */
+    if (!shown) {
+        /* the next page often gets this one's address, so a page that ends is forgotten here */
+        if (state < PAGE_STATE_COVERED) now.needed = SETTLES_NEW;
+        else if (now.updates >= now.needed) now.needed = SETTLES_AGAIN;
+        now.updates = 0;
+    } else if (now.updates < now.needed) {
+        now.updates++;
+    }
+    if (now.updates < now.needed) search.open = 0;
+    static int may_show;
+    if (may_show != (now.updates >= now.needed)) {
+        may_show = !may_show;
+        LOG("page %08X: the box %s\n", page, may_show ? "may show" : "goes");
+    }
+}
+
 RECOMP_OVERRIDE(0x003802E8) {
     uint32_t page = ctx->r[0];
+    if (mem_read8(ctx, page + PAGE_STATE) == PAGE_STATE_SHOWN) moves.here = 0;
     if (enabled() && mem_read8(ctx, page + PAGE_STATE) == PAGE_STATE_SHOWN && list_open(ctx, page + PAGE_LIST)
         && mem_read32(ctx, page + PAGE_REBUILD) == REBUILD_NONE) {
         for (uint32_t i = 0; i < LAYOUT_COUNT; i++) {
@@ -485,16 +580,46 @@ RECOMP_OVERRIDE(0x003802E8) {
     if (enabled() && mem_read8(ctx, page + PAGE_STATE) == PAGE_STATE_SHOWN
         && mem_read32(ctx, page + PAGE_REBUILD) != REBUILD_NONE)
         list_building();
+    if (enabled()) only_when_settled(ctx, page);
     TAIL_CALL(RECOMP_ORIGINAL(0x003802E8));
+}
+
+/* The game makes "Teachable Characters" again for every move the cursor comes to: everybody is asked if they can learn it. That takes the
+ * time of some pictures, in the middle of the list's way to that move. So it waits until the list is there. */
+enum {
+    PANEL_MOVE = 0x748,             /* the move it is made for */
+    REBUILD_STARTS = 1,             /* the old one fades, then it is made */
+    REBUILD_WAITS = 3, REBUILD_NOW = 5, /* ours, none of the game's. move_storage.c sets the second when a move is chosen meanwhile */
+    SCROLL_TIME = 9,                /* updates; a list's way to the next row takes 5 to 8 */
+};
+static void wait_for_the_list(Context *ctx, uint32_t panel) {
+    static uint32_t of_panel, ready_for;
+    static int left;
+    uint32_t now = mem_read8(ctx, panel + PANEL_REBUILD), move = mem_read32(ctx, panel + PANEL_MOVE);
+    if (of_panel != panel) of_panel = panel, ready_for = 0;
+    if (now == REBUILD_STARTS && ready_for != move + 1) left = SCROLL_TIME;    /* the cursor has just moved */
+    else if (now == REBUILD_WAITS) left--;
+    else if (now == REBUILD_NOW) left = 0;
+    else {
+        if (now != REBUILD_STARTS) ready_for = 0;
+        return;
+    }
+    if (left <= 0) ready_for = move + 1;
+    mem_write8(ctx, panel + PANEL_REBUILD, left > 0 ? REBUILD_WAITS : REBUILD_STARTS);
 }
 
 RECOMP_OVERRIDE(0x003A72D8) {
     uint32_t panel = ctx->r[0];
+    moves.here = moves.updating;
+    moves.updating = 0;
     if (enabled() && mem_read32(ctx, panel + PANEL_LAYOUT) && list_open(ctx, panel + PANEL_LIST)
         && mem_read8(ctx, panel + PANEL_REBUILD) == REBUILD_NONE)
         mem_write8(ctx, panel + PANEL_REBUILD, REBUILD_BUILD);
     if (enabled() && mem_read32(ctx, panel + PANEL_LAYOUT)
         && mem_read8(ctx, panel + PANEL_REBUILD) != REBUILD_NONE)
         list_building();
+    /* both that call this, 0x125734 and 0x3BA05C, have their page in r4 */
+    if (enabled() && mem_read32(ctx, panel + PANEL_LAYOUT)) only_when_settled(ctx, ctx->r[4]);
+    if (enabled()) wait_for_the_list(ctx, panel);
     TAIL_CALL(RECOMP_ORIGINAL(0x003A72D8));
 }

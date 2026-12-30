@@ -20,6 +20,15 @@ void online_lock(void);
 void online_unlock(void);
 void online_want(int wanted);                           /* a room is wanted, or no longer */
 int online_in_room(const uint8_t **mac);
+/* shared.c: what of our mods the other one in the room lacks. The first four are for online.c's thread, while locked */
+enum { SHARED_MOST = 256 /* differences, with more of them nothing is shared */, SHARED_OWN_MOST = 128 /* build_code.py stops above it */ };
+void shared_begin(void);                                /* the other one's list comes, in pieces */
+void shared_take(const uint8_t *bytes, uint32_t size);
+void shared_end(void);
+void shared_forget(void);                               /* nobody else is there */
+uint32_t shared_changes(void);                          /* another number after each comparison */
+int shared_differs(void);
+int shared_different(int index, uint32_t *kind, uint32_t *id, uint32_t *other);  /* 0: there are no more */
 #ifdef ONLINE_TRACE
 void online_trace(const char *what, uint32_t a, uint32_t b);
 #else

@@ -10,22 +10,25 @@ import struct
 import zlib
 
 import modpack_test as common
-from modpack_parts_test import mod_id, title, with_items
+from modpack_parts_test import mod_id, shown_parts, title, with_items
 from modpack_test import PATCH, data_folder, dump, same_as_packed, verdict
 import jarc_pack
 import modpack
 import part_id
 from cpk import Cpk
+from grown_files import DEFAULT_LIMIT, NEW_IDS
 
 ROOT, SYSTEM = 'pac/root.jarc', 'pac/system.jarc'
 BASE, SORT, SCOUT = 'chara/param/base_param.bin', 'ui/param/name_sort/name_sort_en.bin', 'battle/pac/scout_param.bin'
 MEMBER, LEARN = 'chara/param/chara_member_init_param.bin', 'battle/pac/chara_ex_skill_learn_param.bin'
 FUSIONS, LOOKS = 'battle/pac/ex_fusion_chara_no_param.bin', 'chara/param/configure.jarc'
+SHOWN = 'chara/param/part_v{}.bin'
 TEXTS = [f'message/msg_{language}.jmsg' for language in ('en', 'es', 'fr')]
 SIZES = {BASE: 0x54, SORT: 8, SCOUT: 0x48, MEMBER: 0x14, LEARN: 0x88, FUSIONS: 0x4C}
 KRILLIN, YAMCHA, RAPPA = 0x250, 0x260, 0x4040
 FIRST_PLACE, SECOND_PLACE, NEVER_USED = 0x4580, 0x4590, 0x5110      # base_param's fillers
 FIRST_INDEX = 1034
+ROOM = 344          # fusions of a character other than the hero, loader/character_limit.rs
 
 
 def crc(text):
@@ -63,9 +66,10 @@ def looks_of(data):
 class Game:
     """The tables as the mods should make them. Simple, and written apart from characters.rs."""
     def __init__(self):
-        self.root, self.system = (Cpk(PATCH).read(path) for path in (ROOT, SYSTEM))
+        self.root, self.system = (common.game_file(path) for path in (ROOT, SYSTEM))
         self.tables = {path: rows_of(jarc_pack.read_path(self.root, path), size) for path, size in SIZES.items()}
         self.looks = looks_of(jarc_pack.read_path(self.root, LOOKS))
+        self.shown = {kind: bytearray(jarc_pack.read_path(self.root, SHOWN.format(kind))) for kind in ('body', 'leg', 'hair', 'face')}
         self.texts = {path: texts_of(jarc_pack.read_path(self.system, path)) for path in TEXTS}
         english = self.texts[TEXTS[0]]
         ranks = {struct.unpack_from('<I', row)[0]: struct.unpack_from('<I', row, 4)[0] for row in self.tables[SORT]}
@@ -124,6 +128,7 @@ class Game:
         look = bytearray(content or self.looks[struct.unpack_from('<I', row, 0x10)[0]][1])
         for kind, value in parts.items():
             struct.pack_into('<I', look, 0xF8 + 4 * modpack.LOOK_PARTS.index(kind), value)
+        shown_parts(look, self.shown)
         struct.pack_into('<I', row, 0x10, crc(name))
         self.looks[crc(name)] = crc(f'{name}.bin'), bytes(look)
 
@@ -140,17 +145,16 @@ class Game:
         verdict(f'{name}: the looks', looks_of(looks) == self.looks)
         verdict(f'{name}: the texts in three languages', all(texts_of(texts[path]) == self.texts[path] for path in TEXTS))
         # the rest of both archives is as it was
-        tables = {path: b''.join(rows) for path, rows in self.tables.items()}
+        tables = {path: b''.join(rows) for path, rows in self.tables.items()} | {SHOWN.format(kind): bytes(table) for kind, table in self.shown.items()}
         verdict(f'{name}: nothing else in root.jarc', jarc_pack.rebuild(self.root, tables | {LOOKS: looks}) == root)
         verdict(f'{name}: nothing else in system.jarc', jarc_pack.rebuild(self.system, texts) == system)
         same_as_packed(folder, name, (files or {}) | {ROOT: (root, 'replace'), SYSTEM: (system, 'replace')})
 
     def hero_fusion(self, number, like):
-        """what a new character without a fusion of the hero gets: the row of the character it is like, without its story conditions"""
+        """what a new character without a fusion of the hero gets: the row of the character it is like, but it needs nothing"""
         row = bytearray(next(row for row in self.tables[FUSIONS] if struct.unpack_from('<2I', row, 4) == (0, like)))
         struct.pack_into('<I', row, 8, number)
-        levels = [pair for pair in struct.iter_unpack('<2I', row[0x1C:]) if pair[0] in (1, 2)] or [(1, 1)]
-        row[0x1C:] = b''.join(struct.pack('<2I', *pair) for pair in levels).ljust(48, b'\0')
+        row[0x1C:] = struct.pack('<2I', 1, 1).ljust(48, b'\0')
         return row
 
 
@@ -252,7 +256,7 @@ def made_up():
         return row
     icon = 'ui/picture/char_icon_{:04}.jtex'
     icons = {icon.format(FIRST_INDEX): (b'an icon', 'new'),
-             icon.format(FIRST_INDEX + 1): (common_read(icon.format(game.index(RAPPA))), 'new')}
+             icon.format(FIRST_INDEX + 1): (common.game_file(icon.format(game.index(RAPPA))), 'new')}
     wolf = {icon.format(game.index(YAMCHA)): (b'a wolf', 'new')}
     for change in (first_mod, second_mod):
         change(game)
@@ -283,17 +287,35 @@ def made_up():
     slots = (folder / 'slots.json').read_bytes()
     set_order(folder, *broken, 1, 2, off=(1, 2))
     dump(folder)
-    verdict('all off, the CPKs are the game\'s', all(common.digest(folder / 'out' / cpk.name) == common.digest(cpk) for cpk in (common.BASE, PATCH)))
+    same_as_packed(folder, 'all off, the CPKs are the game\'s', {})
     verdict('all off, the places stay', (folder / 'slots.json').read_bytes() == slots)
     shutil.rmtree(folder / 'out')
 
 
-def common_read(path):
-    return next(cpk.read(path) for cpk in (Cpk(PATCH), Cpk(common.BASE)) if path in cpk.files)
+def fused_twice():
+    """A fusion of somebody who is a fusion already is left out, wherever it stands, and the created hero has none with him either."""
+    folder, game = data_folder('fused_twice'), Game()
+    new = {'type': 'character', 'like': '0x250'}
+    full = {'skill': 1, 'rank': 'C', 'energy': {}}
+    with_items(folder / 'mods/a.zip', 1, [
+        new | {'key': 'plain', 'name': 'Plain'}, new | {'key': 'once', 'name': 'Once'}, new | {'key': 'twice', 'name': 'Twice'},
+        fusion('second', '@twice', '0x250', '@once', **full), fusion('first', '@once', '0x250', '@plain', **full)])
+    of_game = next(row for row in game.tables[FUSIONS] if struct.unpack_from('<I', row)[0] and struct.unpack_from('<I', row, 4)[0] != KRILLIN)
+    with_items(folder / 'mods/b.zip', 2, [new | {'key': 'more', 'name': 'More'},
+                                          fusion('games', '@more', '0x250', hex(struct.unpack_from('<I', of_game)[0]), **full)])
+    set_order(folder, 1, 2)
+    log = dump(folder)
+    rows = [struct.unpack_from('<3I', row) for row in rows_of(jarc_pack.read_path(Cpk(folder / 'out' / PATCH.name).read(ROOT), FUSIONS), SIZES[FUSIONS])]
+    rows = rows[len(game.tables[FUSIONS]):]
+    plain, once = FIRST_PLACE, SECOND_PLACE
+    verdict('only the fusion of two who are none is there', [row for row in rows if NEVER_USED not in row] == [(once, KRILLIN, plain), (0, 0, plain)],
+            str([[hex(number) for number in row] for row in rows]))
+    verdict('the log names the two that are left out', 'into Twice is left out: Once' in log and 'into More is left out' in log, str(folder / 'log.txt'))
+    shutil.rmtree(folder / 'out')
 
 
 def limits():
-    """As many new characters as there are places, and as many fusions of one character as the game has room for."""
+    """As many new characters as there are places, each with a fusion with the hero, and as many fusions of one character as there is room for."""
     folder = data_folder('limits')
     game = Game()
     count = len(game.tables[BASE]) - FIRST_INDEX - 1        # the last filler is never used
@@ -301,21 +323,21 @@ def limits():
     with_items(folder / 'mods/full.zip', 1, everyone)
     with_items(folder / 'mods/more.zip', 2, [everyone[0]])
     mine = sum(KRILLIN in struct.unpack_from('<II', row, 4) for row in game.tables[FUSIONS])
-    for number, extra in ((3, 10 - mine), (4, 1)):
+    for number, extra in ((3, ROOM - mine), (4, 1)):
         with_items(folder / f'mods/fusions{number}.zip', number, [
-            fusion(f'f{place}', RAPPA, KRILLIN, f'{FIRST_PLACE if number == 3 else SECOND_PLACE:#x}' if place == 0 else 0x4600 + 0x10 * place,
+            fusion(f'f{place}', RAPPA, KRILLIN, NEW_IDS[place if number == 3 else ROOM],
                    skill=1, rank='C', energy={}) for place in range(extra)])
     set_order(folder, 1, 2, 3, 4)
     log = dump(folder)
     characters, fusions = slots_of(folder)
     verdict(f'{count} new characters', len({number for _, _, number in characters}) == count and hex(NEVER_USED) not in {number for _, _, number in characters})
-    verdict('one more is left out', f'{title(2)} is left out' in log and 'raised character limit' in log, str(folder / 'log.txt'))
+    verdict('one more is left out', f'{title(2)} is left out' in log and 'no place is left' in log, str(folder / 'log.txt'))
     of_hero = [key for _, key, hero in fusions if hero]
     fusions = [place for place in fusions if not place[2]]
-    room = 344 - sum(struct.unpack_from('<II', row, 0) == (0, 0) for row in game.tables[FUSIONS])
+    room = DEFAULT_LIMIT - sum(struct.unpack_from('<II', row, 0) == (0, 0) for row in game.tables[FUSIONS])
     verdict('each new character has a fusion with the hero, as far as there is room', len(of_hero) == min(count, room), f'{len(of_hero)} of {count}, {room}')
-    verdict(f'{10 - mine} more fusions for a character that has {mine}', len(fusions) == 10 - mine and f'{title(3)} is left out' not in log, str(fusions))
-    verdict('the 11th is left out', f'{title(4)} is left out' in log and 'room for 10' in log, str(folder / 'log.txt'))
+    verdict(f'{ROOM - mine} more fusions for a character that has {mine}', len(fusions) == ROOM - mine and f'{title(3)} is left out' not in log, str(fusions))
+    verdict('one more fusion is left out', f'{title(4)} is left out' in log and f'room for {ROOM}' in log, str(folder / 'log.txt'))
     shutil.rmtree(folder / 'out')
 
 
@@ -329,7 +351,7 @@ VERSIONS = [0x6D1E39E1, 0x7902869C, 0xB3C719A3]
 
 
 def battle_table(path):
-    return rows_of(jarc_pack.read_path(Cpk(PATCH).read(ROOT), path), BATTLE_SIZES[path])
+    return rows_of(jarc_pack.read_path(common.game_file(ROOT), path), BATTLE_SIZES[path])
 
 
 def in_battles():
@@ -376,6 +398,7 @@ def main():
     if common.WORK.exists():
         shutil.rmtree(common.WORK)
     made_up()
+    fused_twice()
     limits()
     in_battles()
     print(f'{len(common.failures)} failed' if common.failures else 'all passed')

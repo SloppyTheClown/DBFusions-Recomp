@@ -35,6 +35,7 @@ enum {
     LINE_COMMAND = 0x3C,            /* u16; 4 to 10 fade the screen out or in around the line */
     COMMAND_FIRST_FADE = 4,
     COMMAND_LAST_FADE = 10,
+    LINE_SCENE = 0x3E,              /* text, the special scene that this line plays ("evn_fs_0000"), empty for almost all */
     DIALOGUE_HAS_CHOICES = 0x1918,  /* the event ends in a question */
     DIALOGUE_WINDOW_STATE = 0x273C, /* 1: the line is fully shown, or the choices are */
     DIALOGUE_WINDOW_REQUEST = 0x273E,
@@ -129,8 +130,8 @@ void fusions_cutscene_skip(void) {
         fusions_notifications_skip();
         return;
     }
-    skip.skip_dialogue = skip.dialogue_on > 0;
     skip.skip_scene = skip.scene_on > 0;
+    skip.skip_dialogue = skip.dialogue_on > 0 && !skip.skip_scene; /* a scene in a conversation: only the scene */
     LOG("asked to, dialogue %d scene %d\n", skip.skip_dialogue, skip.skip_scene);
 }
 
@@ -161,6 +162,10 @@ static int skipping(int this_one) {
     return this_one;
 }
 
+static int plays_scene(Context *ctx, uint32_t dialogue, uint32_t line) {
+    return mem_read8(ctx, dialogue + DIALOGUE_LINES + line * LINE_SIZE + LINE_SCENE) != 0;
+}
+
 /* the next line from first on that has to be played all the same, the line count when none has */
 static uint32_t next_needed_line(Context *ctx, uint32_t dialogue, uint32_t first, uint32_t count) {
     uint32_t parameters = mem_read32(ctx, dialogue + DIALOGUE_PARAMETERS);
@@ -168,6 +173,8 @@ static uint32_t next_needed_line(Context *ctx, uint32_t dialogue, uint32_t first
     if (parameters && mem_read32(ctx, parameters + PARAMETERS_LINE_CALLBACK)) return first;
     for (uint32_t line = first; line < count; line++) {
         uint32_t command = mem_read16(ctx, dialogue + DIALOGUE_LINES + line * LINE_SIZE + LINE_COMMAND);
+        /* it plays a scene, Gohan's and Trunks' fusion in Hercule City: that is seen, and can be skipped by itself (user, 2026-12-29) */
+        if (plays_scene(ctx, dialogue, line)) return line;
         /* a screen faded out has to come back */
         if (command >= COMMAND_FIRST_FADE && command <= COMMAND_LAST_FADE) return line;
         /* the question the choices belong to */
@@ -229,6 +236,8 @@ RECOMP_OVERRIDE(0x0037A028) {
                     LOG("dialogue %08X line %u to %u of %u\n", dialogue, line, next, count);
                     mem_write32(ctx, dialogue + DIALOGUE_LINE, next);
                     mem_write8(ctx, dialogue + DIALOGUE_STATE, STATE_PLAY_LINE);
+                    /* the yes ends before a scene: the scene asks again, and so does what is said after it */
+                    if (next < count && plays_scene(ctx, dialogue, next)) skip.skip_dialogue = 0;
                 }
             }
         }

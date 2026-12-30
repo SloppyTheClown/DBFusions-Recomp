@@ -1,0 +1,12 @@
+[package]
+name = "camera_test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Tries runtime/camera_linux.rs: with the stand-in camera of fake_camera.c (LD_PRELOAD), or with a real one"
+
+[workspace]
+
+[dependencies]
+libc = "0.2"
+log = "0.4"

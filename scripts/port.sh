@@ -5,7 +5,7 @@
 # in, for the other versions with their addresses moved. The result holds game code: never share or commit it.
 set -e
 . "$(dirname "${BASH_SOURCE[0]}")/test_env.sh"
-out=${RECOMP_PORT:-$RECOMP_WORK/port}  # another folder for another GAME_CODE (mods/character_limit/mod_files.py exe)
+out=${RECOMP_PORT:-$RECOMP_WORK/port}
 # a tool older than its sources would leave out what they add
 [ -f "$RECOMP_FUSIONS" ] && [ -z "$(find "$port"/recompiler/{src,added,*.py,Cargo.toml} -type f -newer "$RECOMP_FUSIONS" -print -quit)" ] \
   || (unset CC; bash "$port/recompiler/build_tool.sh")
@@ -16,7 +16,10 @@ for version in ${PORT_VERSIONS:-2.2.0 $OTHER_VERSIONS}; do
   mods=$out/mods_$version  # the generator takes one folder for each version
   mkdir -p "$mods"; rm -f "$mods"/*.c
   if [ "$version" = 2.2.0 ]; then
-    code=$GAME_CODE; exheader=$GAME_EXHEADER
+    # the American v2.2.0 has room for more characters: its code is compiled with the raised limit, and the program changes the
+    # player's the same way when a game starts (loader/character_limit.rs)
+    python -X utf8 "$port/mods/character_limit/build_code.py" > "$RECOMP_WORK/limit_code.log" || { tail -5 "$RECOMP_WORK/limit_code.log"; exit 1; }
+    code=$RECOMP_WORK/limit/code/code.bin; exheader=$GAME_EXHEADER
     [ -z "$RECOMP_OVERRIDES" ] || cp "$RECOMP_OVERRIDES"/*.c "$mods/"
     cp "$port"/mods/*/*.c "$mods/"
   elif [ -f "$code" ] && [ -f "$exheader" ] && [ -f "$(version_rom "$version")" ]; then

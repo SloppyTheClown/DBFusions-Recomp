@@ -140,6 +140,20 @@
       "defaults": { "sharp_portraits": "true" }
     },
     {
+      "id": "button_pictures",
+      "label": "Button Pictures",
+      "help": "Whose buttons the game shows in its texts and menus.",
+      "group": "Picture",
+      "choices": [
+        { "label": "What you use", "set": { "button_pictures": "\"follow\"" } },
+        { "label": "Nintendo", "set": { "button_pictures": "\"nintendo\"" } },
+        { "label": "Xbox", "set": { "button_pictures": "\"xbox\"" } },
+        { "label": "PlayStation", "set": { "button_pictures": "\"play_station\"" } },
+        { "label": "Keyboard", "set": { "button_pictures": "\"keyboard\"" } }
+      ],
+      "defaults": { "button_pictures": "\"follow\"" }
+    },
+    {
       "id": "frame_rate",
       "label": "Show the Frame Rate",
       "group": "Picture",
@@ -262,6 +276,62 @@
         { "label": "Line by line", "set": { "stereo": "\"interlaced\"" } }
       ],
       "defaults": { "stereo": "\"off\"" }
+    },
+    {
+      "id": "keys",
+      "label": "Keyboard: The Game",
+      "help": "The 3DS's buttons. Keys only, no mouse buttons. Controllers work without setting anything up, their buttons are changed in the game: Escape, Settings, Controls.",
+      "group": "Controls",
+      "bindings": {
+        "max": 1,
+        "actions": [
+          { "label": "A", "key": "keys/a" },
+          { "label": "B", "key": "keys/b" },
+          { "label": "X", "key": "keys/x" },
+          { "label": "Y", "key": "keys/y" },
+          { "label": "L", "key": "keys/l" },
+          { "label": "R", "key": "keys/r" },
+          { "label": "Start", "key": "keys/start" },
+          { "label": "Select", "key": "keys/select" },
+          { "label": "D-pad up", "key": "keys/up" },
+          { "label": "D-pad down", "key": "keys/down" },
+          { "label": "D-pad left", "key": "keys/left" },
+          { "label": "D-pad right", "key": "keys/right" },
+          { "label": "Circle pad up", "key": "keys/circle_up" },
+          { "label": "Circle pad down", "key": "keys/circle_down" },
+          { "label": "Circle pad left", "key": "keys/circle_left" },
+          { "label": "Circle pad right", "key": "keys/circle_right" },
+          { "label": "ZL", "key": "keys/zl" },
+          { "label": "ZR", "key": "keys/zr" },
+          { "label": "C-stick up", "key": "keys/c_up" },
+          { "label": "C-stick down", "key": "keys/c_down" },
+          { "label": "C-stick left", "key": "keys/c_left" },
+          { "label": "C-stick right", "key": "keys/c_right" }
+        ]
+      },
+      "defaults": { "keys/a": "\"X\"", "keys/b": "\"Z\"", "keys/x": "\"S\"", "keys/y": "\"A\"", "keys/l": "\"Q\"", "keys/r": "\"W\"", "keys/start": "\"Return\"", "keys/select": "\"Backspace\"", "keys/up": "\"Up\"", "keys/down": "\"Down\"", "keys/left": "\"Left\"", "keys/right": "\"Right\"", "keys/circle_up": "\"I\"", "keys/circle_down": "\"K\"", "keys/circle_left": "\"J\"", "keys/circle_right": "\"L\"", "keys/zl": "\"1\"", "keys/zr": "\"2\"", "keys/c_up": "\"T\"", "keys/c_down": "\"G\"", "keys/c_left": "\"F\"", "keys/c_right": "\"H\"" }
+    },
+    {
+      "id": "hotkeys",
+      "label": "Keyboard: Shortcuts",
+      "help": "A key that is on one of the 3DS's buttons too is only that.",
+      "group": "Controls",
+      "bindings": {
+        "max": 1,
+        "actions": [
+          { "label": "Pause", "key": "hotkeys/pause" },
+          { "label": "One screen or two", "key": "hotkeys/switch_screens" },
+          { "label": "Radar / map (one screen)", "key": "hotkeys/map" },
+          { "label": "High speed (held)", "key": "hotkeys/fast_forward" },
+          { "label": "Save state", "key": "hotkeys/save_state" },
+          { "label": "Load state", "key": "hotkeys/load_state" },
+          { "label": "Next arrangement", "key": "hotkeys/next_layout" },
+          { "label": "Swap the one screen", "key": "hotkeys/other_screen" },
+          { "label": "Full screen", "key": "hotkeys/fullscreen" },
+          { "label": "Blow in the mic (held)", "key": "hotkeys/blow" }
+        ]
+      },
+      "defaults": { "hotkeys/pause": "\"F1\"", "hotkeys/switch_screens": "\"F2\"", "hotkeys/map": "\"Y\"", "hotkeys/fast_forward": "\"Tab\"", "hotkeys/save_state": "\"F5\"", "hotkeys/load_state": "\"F8\"", "hotkeys/next_layout": "\"F9\"", "hotkeys/other_screen": "\"F10\"", "hotkeys/fullscreen": "\"F11\"", "hotkeys/blow": "\"M\"" }
     }
   ],
   "groups": [{ "id": "Advanced", "advanced": true }],
@@ -276,8 +346,8 @@
     { "id": "backups", "label": "Open Save Backups", "help": "The copies the game makes each time it saves.", "open": "backups" }
   ],
   "system": {
-    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
-    "minimum": { "os": "Windows 10 or 11 (64 bit)" },
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "Windows 10 or 11 (64 bit)" } },
+    "linux": { "glibc": "2.31", "graphics": { "vulkan": "1.3" }, "minimum": { "os": "64-bit Linux such as Ubuntu 20.04 or SteamOS 3" } },
     "notes": "Windows editions marked \"N\" need Microsoft's Media Feature Pack. Without Vulkan 1.3 the game draws with OpenGL or the processor, which is slower."
   }
 }

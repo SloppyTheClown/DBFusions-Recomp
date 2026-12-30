@@ -9,7 +9,8 @@
 int fusions_cutscene_frame(int pressed);
 void fusions_cutscene_skip(void);
 unsigned fusions_search_frame(int *shown, int *total);
-void fusions_search_set(const char *typed);
+int fusions_search_moves(int *shown, int *total);
+void fusions_search_set(int of_moves, const char *typed);
 unsigned fusions_colours_frame(int *channel_count, float *channels, int *swatch_count, float *swatches, int most, int *picked);
 void fusions_colours_set(int channel, float red, float green, float blue);
 void fusions_colours_pick(int row);
@@ -36,8 +37,7 @@ static void button(int x, int y, int width, int height, uint32_t colour, const c
     screen_text(x + (width - (int)strlen(text) * LETTER) / 2, y + (height - LETTER) / 2, 1, WHITE, text);
 }
 static void hint(const char *text) {
-    screen_box(0, 0, (int)strlen(text) * LETTER + 8, 14, PANEL);
-    screen_text(4, 3, 1, YELLOW, text);
+    popup_note(text);
 }
 
 /* a line of a list: the label, and the value at the right */
@@ -75,24 +75,20 @@ void console_notice(const char *text) {
 
 /* ---- "Skip cutscene?" ---- */
 enum { ASK_NOTIFICATIONS = 2 };         /* same as in skip_cutscene.c */
-enum { YES_X = 50, NO_X = 170, ANSWER_Y = 126, ANSWER_WIDTH = 100, ANSWER_HEIGHT = 34 };
-static int asked;
+static int asked, yes_chosen;
+static const char *question(void) { return asked == ASK_NOTIFICATIONS ? "Skip notifications?" : "Skip cutscene?"; }
 
 static int question_input(const Input *input) {
-    int tapped = input->tapped, yes = input->pressed & KEY_A || (tapped && touches(input, YES_X, ANSWER_Y, ANSWER_WIDTH, ANSWER_HEIGHT));
-    int no = input->pressed & (KEY_B | KEY_START) || (tapped && touches(input, NO_X, ANSWER_Y, ANSWER_WIDTH, ANSWER_HEIGHT));
-    if (yes) fusions_cutscene_skip();
-    if (yes || no || !asked) open = NOTHING;
+    int answer = input->tapped ? popup_touched(question(), input->x, input->y) : POPUP_NOTHING;
+    if (input->pressed & (KEY_UP | KEY_LEFT)) yes_chosen = 1;
+    if (input->pressed & (KEY_DOWN | KEY_RIGHT)) yes_chosen = 0;
+    if (input->pressed & KEY_A) answer = yes_chosen ? POPUP_YES : POPUP_NO;
+    if (input->pressed & (KEY_B | KEY_START)) answer = POPUP_NO;
+    if (answer == POPUP_YES) fusions_cutscene_skip();
+    if (answer || !asked) open = NOTHING;
     return MENU_HIDES;
 }
-static void question_draw(void) {
-    const char *text = asked == ASK_NOTIFICATIONS ? "Skip notifications?" : "Skip cutscene?";
-    screen_box(30, 70, 260, 104, ORANGE);
-    screen_box(32, 72, 256, 100, PANEL);
-    screen_text((BOTTOM_WIDTH - (int)strlen(text) * LETTER) / 2, 94, 1, WHITE, text);
-    button(YES_X, ANSWER_Y, ANSWER_WIDTH, ANSWER_HEIGHT, CHOSEN, "(A) Yes");
-    button(NO_X, ANSWER_Y, ANSWER_WIDTH, ANSWER_HEIGHT, CHOSEN, "(B) No");
-}
+static void question_draw(void) { popup_question(question(), yes_chosen); }
 
 /* ---- the keyboard ---- */
 static const char KEYS[4][11] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm.- "};
@@ -139,13 +135,13 @@ static int keys_input(const Input *input, Typed *typed) {
     }
     return TYPED_NOTHING;
 }
-static void keys_draw(const Typed *typed, const char *right) {
+static void keys_draw(const Typed *typed, const char *right, int lists /* L and R go to the other one */) {
     screen_box(0, 104, BOTTOM_WIDTH, SCREEN_HEIGHT - 104, PANEL);
     screen_box(0, 104, BOTTOM_WIDTH, 1, ORANGE);
     int end = screen_text(6, 110, 1, WHITE, typed->text);
     screen_box(end, 110, 2, LETTER, YELLOW);
     screen_text(BOTTOM_WIDTH - 6 - (int)strlen(right) * LETTER, 110, 1, GREY, right);
-    screen_text(6, 126, 1, GREY, typed->capitals ? "A type B delete L/R Aa  SELECT done" : "A type  B delete  X clear  SELECT done");
+    screen_text(6, 126, 1, GREY, typed->capitals ? "A type B delete L/R Aa  SELECT done" : lists ? "B delete X clear L/R list SELECT done" : "A type  B delete  X clear  SELECT done");
     for (int row = 0; row < ROWS; row++)
         for (int column = 0; column < COLUMNS; column++) {
             char key[2] = {key_at(typed, row, column), 0};
@@ -157,24 +153,35 @@ static void keys_draw(const Typed *typed, const char *right) {
 
 /* ---- the search ---- */
 enum { TYPING_ENDS = 8 /* updates; building the list takes a moment */ };
-static struct { unsigned list; int shown, total, waits; Typed typed; } search = {.typed.most = MOST_TYPED};
+/* two lists, each with its own text: 0 characters, 1 the moves of Special Move Storage */
+static struct { unsigned list; int has_moves, of_moves /* the one that is typed for */; struct { int shown, total, waits; Typed typed; } lists[2]; } search = {
+    .lists = {{.typed.most = MOST_TYPED}, {.typed.most = MOST_TYPED}}};
 
 static void search_frame(void) {
-    unsigned list = fusions_search_frame(&search.shown, &search.total);
-    if (list != search.list && list) search.typed.length = search.typed.text[0] = search.waits = 0; /* each list starts with everything */
+    unsigned list = fusions_search_frame(&search.lists[0].shown, &search.lists[0].total);
+    int has_moves = fusions_search_moves(&search.lists[1].shown, &search.lists[1].total);
+    int is_new = list != search.list && list;       /* each list starts with everything */
+    if (is_new || has_moves != search.has_moves) search.of_moves = has_moves;
     search.list = list;
-    if (search.waits && !--search.waits && list) fusions_search_set(search.typed.text);
+    search.has_moves = has_moves;
+    for (int i = 0; i < 2; i++) {
+        if (is_new) search.lists[i].typed.length = search.lists[i].typed.text[0] = search.lists[i].waits = 0;
+        if (search.lists[i].waits && !--search.lists[i].waits && list) fusions_search_set(i, search.lists[i].typed.text);
+    }
 }
 static int keyboard_input(const Input *input) {
-    int did = search.list ? keys_input(input, &search.typed) : TYPED_DONE;
-    if (did == TYPED_CHANGED) search.waits = TYPING_ENDS;
+    if (search.has_moves && input->pressed & (KEY_L | KEY_R)) search.of_moves = !search.of_moves;
+    int did = search.list ? keys_input(input, &search.lists[search.of_moves].typed) : TYPED_DONE;
+    if (did == TYPED_CHANGED) search.lists[search.of_moves].waits = TYPING_ENDS;
     else if (did) open = NOTHING;
     return MENU_HIDES;
 }
 static void keyboard_draw(void) {
-    char text[32];
-    snprintf(text, sizeof text, "%d of %d", search.shown, search.total);
-    keys_draw(&search.typed, text);
+    char text[48];
+    int shown = search.lists[search.of_moves].shown, total = search.lists[search.of_moves].total;
+    if (search.has_moves) snprintf(text, sizeof text, "%s %d/%d", search.of_moves ? "moves" : "people", shown, total);
+    else snprintf(text, sizeof text, "%d of %d", shown, total);
+    keys_draw(&search.lists[search.of_moves].typed, text, search.has_moves);
 }
 
 /* ---- the colour mixer ---- */
@@ -396,7 +403,7 @@ static int menu_input(const Input *input) {
     else if (list_input(input, pressed & ~(uint32_t)(KEY_LEFT | KEY_RIGHT), &menu_line, MENU_LINES)) {
         if (menu_line == TO_MODS) open = MODS;
         else if (menu_line == TO_TEST) open = TEST;
-        else if (menu_line == TO_ONLINE) settings.online = !settings.online;
+        else if (menu_line == TO_ONLINE) settings.nearby = !settings.nearby;
         else {
             open = SCRIPTS;
             scripts.wanted = menu_line == TO_CHEATS ? "cheats" : "save";
@@ -411,8 +418,8 @@ static void menu_draw(void) {
     list_begin("Dragon Ball Fusions Mods", console_version);
     for (int i = 0; i < MENU_LINES; i++)
         row_draw(LINES_Y + i * LINE_HEIGHT, LINE_HEIGHT, i == menu_line, labels[i],
-            i == TO_TEST && settings_test ? "in use" : i == TO_ONLINE ? settings.online ? "on" : "off" : "", i == TO_ONLINE && !settings.online ? GREY : YELLOW);
-    if (menu_line == TO_ONLINE) note_draw(170, GREY, "Local Multiplayer finds players over the internet. Not encrypted.");
+            i == TO_TEST && settings_test ? "in use" : i == TO_ONLINE ? settings.nearby ? "off" : "on" : "", i == TO_ONLINE && settings.nearby ? GREY : YELLOW);
+    if (menu_line == TO_ONLINE) note_draw(170, GREY, settings.nearby ? "Local Multiplayer only finds other 3DS consoles nearby." : "Local Multiplayer finds players over the internet. Not encrypted.");
     else note_draw(170, GREY, "Pictures of characters are made by the PC program, not here.");
     list_end("A open   B close");
 }
@@ -459,6 +466,13 @@ static void test_draw(void) {
 /* ---- cheats and Save Editor: lists made by console/pages.lua ---- */
 static void scripts_problem(void) { scripts.problem = lua_problem(); }
 
+/* "Are you sure?" of a page, with what it is about below */
+static const char *page_question(void) {
+    static char text[sizeof scripts.page.title + sizeof scripts.page.note];
+    snprintf(text, sizeof text, scripts.page.note[0] ? "%s\n%s" : "%s", scripts.page.title, scripts.page.note);
+    return text;
+}
+
 static int scripts_input(const Input *input) {
     uint32_t pressed = repeated(input);
     int ready = lua_ready();
@@ -494,7 +508,14 @@ static int scripts_input(const Input *input) {
     else if (pressed & KEY_A) key = PAGE_OPEN;
     else if (pressed & KEY_B) key = PAGE_BACK;
     else if (pressed & KEY_X) key = PAGE_SEARCH;
-    else if (input->tapped && touches(input, 0, LINES_AT, BOTTOM_WIDTH, PAGE_LINES * LINE)) key = PAGE_TAP, amount = (input->y - LINES_AT) / LINE + 1;
+    else if (input->tapped && scripts.page.asks) {
+        int answer = popup_touched(page_question(), input->x, input->y);
+        if (answer == POPUP_NO) key = PAGE_BACK;
+        else if (answer == POPUP_YES) {
+            lua_page_key(PAGE_MOVE, -PAGE_LINES);
+            key = PAGE_OPEN;
+        }
+    } else if (input->tapped && touches(input, 0, LINES_AT, BOTTOM_WIDTH, PAGE_LINES * LINE)) key = PAGE_TAP, amount = (input->y - LINES_AT) / LINE + 1;
     if (key) {
         int on = lua_page_key(key, amount);
         if (!on) open = MENU;
@@ -537,7 +558,11 @@ static void scripts_draw(void) {
         }
         return;
     }
-    list_begin(page->title, "");
+    list_begin(page->asks ? "" : page->title, "");
+    if (page->asks) {
+        popup_question(page_question(), page->line == 1);
+        return;
+    }
     if (page->count > PAGE_LINES) {
         snprintf(text, sizeof text, "%d/%d", page->line, page->count);
         screen_text(BOTTOM_WIDTH - 8 - (int)strlen(text) * LETTER, 10, 1, GREY, text);
@@ -566,7 +591,7 @@ int menus_input(const Input *input) {
     case TYPING: return typing_input(input);
     }
     if (input->pressed & KEY_SELECT && (input->held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) open = MENU;
-    else if (input->pressed & KEY_START && asked) open = QUESTION;
+    else if (input->pressed & KEY_START && asked) open = QUESTION, yes_chosen = 1;
     else if (input->pressed & KEY_SELECT && mixer.page) mixer_start();
     else if (input->pressed & KEY_SELECT && search.list) open = KEYBOARD;
     return open ? MENU_HIDES : MENU_CLOSED;
@@ -584,12 +609,13 @@ void menus_draw(void) {
     case MODS: mods_draw(); return;
     case TEST: test_draw(); return;
     case SCRIPTS: scripts_draw(); return;
-    case TYPING: keys_draw(&scripts.typed, ""); return;
+    case TYPING: keys_draw(&scripts.typed, "", 0); return;
     }
     if (notice.updates) hint(notice.text);
     else if (mixer.page) hint("SELECT: mix a color");
-    else if (search.typed.length) {
-        snprintf(text, sizeof text, "SELECT: \"%s\" %d of %d", search.typed.text, search.shown, search.total);
+    else if (search.list && search.lists[search.of_moves].typed.length) {
+        snprintf(text, sizeof text, "SELECT: \"%s\" %d of %d", search.lists[search.of_moves].typed.text, search.lists[search.of_moves].shown,
+                 search.lists[search.of_moves].total);
         hint(text);
     } else if (search.list) hint("SELECT: search");
 }

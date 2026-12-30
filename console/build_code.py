@@ -1,10 +1,11 @@
 """Put mods into the game's code.bin for a real 3DS (README.md).
 
-    python -X utf8 build_code.py <code.bin of 2.2.0 USA> <out folder> <version text> [--forms <text>] [--join <id,id>] <mod> [<mod> ...]
+    python -X utf8 build_code.py <code.bin of 2.2.0 USA> <out folder> <version text> [--forms <text>] [--join <id,id>] --content <list> <mod> [<mod> ...]
 
 Compiles mods/<mod>/<mod>.c and the console's own parts, links them behind the game's memory and leads each hooked function there.
 The new code.bin is longer: the zeroed memory of the game is in it now, with our pages behind. Tools/analysis/code_cia.py makes the
 exheader for it. --forms: the text the loader makes for FUSIONS_FORMS (loader/battle.rs); --join: ids that join on the title screen.
+--content: the output of loader/dump_romfs_file.rs for the game files of this build: its "shared" lines say what the mods add (shared.c). "-": no mods.
 ARM_GCC_BIN = the bin folder of an arm-none-eabi gcc. The result contains the game: never share it.
 """
 import argparse
@@ -18,10 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODS = HERE.parent / 'mods'
-OWN_SOURCES = ['runtime.c', 'frame.c', 'screen.c', 'files.c', 'settings.c', 'test_save.c', 'menus.c', 'join.c', 'stubs.c', 'lua_host.c', 'lua_memory.c', 'lua_system.c',
-               'online.c', 'wireless.c']
+OWN_SOURCES = ['runtime.c', 'frame.c', 'screen.c', 'popup.c', 'files.c', 'settings.c', 'test_save.c', 'menus.c', 'join.c', 'stubs.c', 'lua_host.c', 'lua_memory.c', 'lua_system.c',
+               'online.c', 'wireless.c', 'shared.c']
 SCRIPTS, LEVELS = HERE.parent / 'cheats/lua', HERE.parent / 'runtime/save_editor_levels.txt'
-VERSION = HERE.parent / 'VERSION'
 RELAY = 'sloppy.foosty.net:80'      # online.c; the plain way in, the PC port uses wss:// of the same server
 RETAIL_SHA1 = '1c271436361d36ba89822229459c36c796bb0204'
 BASE = 0x100000
@@ -92,15 +92,43 @@ def c_text(data):
     return '\n'.join(f'  "{line}\\n"' for line in escaped.split('\n'))
 
 
+def without_comments(text):
+    """a Lua script without its comments and indents, 32 KB less in all. Each line stays the line it is, for the messages of errors"""
+    if '[[' in text or '[=' in text:
+        fail('a script has text over more than one line, which without_comments does not know')
+    lines = [line.strip() for line in text.split('\n')]
+    # behind code only when no quote follows, or it could be inside a text
+    return '\n'.join('' if line.startswith('--') else re.sub(r'\s+--\s[^"\']*$', '', line) for line in lines)
+
+
 def scripts_source():
     """the Lua scripts for lua_host.c, in the order it runs them: library.lua is first"""
     levels = [int(line) for line in LEVELS.read_text('utf-8').split()]
     texts = [('library.lua', (SCRIPTS / 'library.lua').read_text('utf-8')), ('levels', f'_G.LEVEL_ROWS = {{ {", ".join(map(str, levels))} }}')]
-    texts += [(path.name, path.read_text('utf-8')) for path in sorted(SCRIPTS.glob('*.lua')) if path.name != 'library.lua']
+    texts += [(path.name, path.read_text('utf-8')) for path in sorted(SCRIPTS.glob('*.lua')) if path.name not in ('library.lua', 'achievements.lua')]     # the second is for RecompLauncher
     texts.append(('pages.lua', (HERE / 'pages.lua').read_text('utf-8')))
+    texts = [(name, without_comments(text)) for name, text in texts]
     rows = '\n'.join(f'{{"{name}",\n{c_text(text)}, {len(text.encode("utf-8")) + 1}}},' for name, text in texts)
     return ('/* made by build_code.py */\n#include <stdint.h>\n'
             f'const struct script {{ const char *name, *text; uint32_t size; }} console_scripts[] = {{\n{rows}\n{{0, 0, 0}}}};\n')
+
+
+def shared_content(path):
+    """what others in a room need too, as C, out of the "shared" lines of dump_romfs_file"""
+    rows = []
+    if path != '-':
+        lines = Path(path).read_text('utf-8').splitlines()
+        rows = [[int(word) for word in line.split()[1:]] for line in lines if line.startswith('shared ')]
+        if f'shared_count {len(rows)}' not in lines:
+            fail(f'{path} has no whole list of what the mods add: made by an older dump_romfs_file?')
+    most = int(re.search(r'SHARED_OWN_MOST = (\d+)', (HERE / 'online.h').read_text('utf-8'))[1])
+    room = int(re.search(r'MOST_MESSAGE = (0x\w+)', (HERE / 'online.c').read_text('utf-8'))[1], 16)
+    size = 16 + sum(max(1, (number.bit_length() + 6) // 7) for row in rows for number in row)   # as postcard writes numbers
+    if len(rows) > most or size > room or any(len(row) != 6 for row in rows):
+        fail(f'the mods add {len(rows)} things in {size} bytes, there is room for {most} (SHARED_OWN_MOST) in {room} (MOST_MESSAGE)')
+    print(f'{len(rows)} things others in a room need too, {size} bytes')
+    texts = ['{' + ', '.join(f'0x{number:X}' for number in row) + '}' for row in rows or [[0] * 6]]
+    return f'const uint32_t shared_own[][6] = {{{", ".join(texts)}}};\nconst uint32_t shared_own_count = {len(rows)};\n'
 
 
 def find_hooks(sources):
@@ -141,6 +169,7 @@ def main():
     parser.add_argument('--forms', default='')
     parser.add_argument('--join', default='')
     parser.add_argument('--relay', default=RELAY)
+    parser.add_argument('--content', required=True)
     parser.add_argument('--trace', action='store_true', help='for tests: online play tells an emulator\'s log what it answers')
     parser.add_argument('mods', nargs='+')
     asked = parser.parse_args()
@@ -162,14 +191,18 @@ def main():
         if not source.is_file():
             fail(f'no such mod: {source}')
         sources.append(source)
+    # who plays online meets only those with the same name of the game, so ours has to be the PC's (online.rs, game_key)
+    version = re.search(r'pub const MAIN: &str = "(.+?)"', (HERE.parent / 'loader/version.rs').read_text('utf-8'))
+    if not version or f'"00040000001AA900-{version[1]}"' not in (HERE / 'online.c').read_text('utf-8'):
+        fail('online.c does not name the game as the PC version does')
     hooks = find_hooks(sources)
     write_hooks(out, code, hooks)
     joining = [int(word, 16) for word in asked.join.split(',') if word]
     (out / 'built_in.c').write_text(
         '/* made by build_code.py */\n#include <stdint.h>\n'
         f'const char console_version[] = "{asked.version}";\nconst char console_forms[] = "{asked.forms}";\n'
-        f'const char online_version[] = "{VERSION.read_text().strip()}", online_relay[] = "{asked.relay}";\n'
-        f'const uint32_t console_joining[] = {{{"".join(f"0x{i:X}, " for i in joining)}0}};\n')
+        f'const char online_relay[] = "{asked.relay}";\n'
+        f'const uint32_t console_joining[] = {{{"".join(f"0x{i:X}, " for i in joining)}0}};\n' + shared_content(asked.content))
     (out / 'scripts.c').write_text(scripts_source(), 'utf-8')
     (out / 'console.ld').write_text(f'''ENTRY(console_boot)
 SECTIONS {{

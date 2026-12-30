@@ -106,6 +106,10 @@ pub(super) fn set_forms(forms: &[String]) {
 }
 
 /// for the game's code
+/// Windows' C runtime ends the whole program when a variable gets 32767 characters or more
+pub(crate) const LONGEST_VALUE: usize = 32766;
+
+/// a value that is too long leaves the variable empty; whoever can have such a one checks it first
 #[cfg(windows)]
 pub(crate) fn set_variable(name: &str, value: &str) {
     unsafe extern "C" {
@@ -113,6 +117,10 @@ pub(crate) fn set_variable(name: &str, value: &str) {
         fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
     }
     let (Ok(name), Ok(value)) = (std::ffi::CString::new(name), std::ffi::CString::new(value)) else { return };
+    let value = if value.as_bytes().len() <= LONGEST_VALUE { value } else {
+        log::error!("{} is too long for the game's code, it's left out", name.to_string_lossy());
+        std::ffi::CString::default()
+    };
     // SAFETY: both are C strings that live during the call; the game, which reads the variable, isn't running now
     unsafe { _putenv_s(name.as_ptr(), value.as_ptr()) };
 }
@@ -126,6 +134,17 @@ pub(crate) fn set_variable(name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// this ended the program once
+    #[test]
+    fn a_value_that_is_too_long_ends_nothing() {
+        for (length, kept) in [(10, 10), (LONGEST_VALUE, LONGEST_VALUE), (LONGEST_VALUE + 1, 0), (100_000, 0)] {
+            set_variable("FUSIONS_TEST_LONG", &"7".repeat(length));
+            #[cfg(windows)]
+            assert_eq!(std::env::var("FUSIONS_TEST_LONG").map_or(0, |value| value.len()), kept);
+            let _ = kept;
+        }
+    }
 
     #[test]
     fn the_characters_that_join_are_listed_in_hex() {

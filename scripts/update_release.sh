@@ -1,12 +1,14 @@
 # Rebuilds _Releases/DragonBallFusions from the current decomp checkout: bash scripts/update_release.sh   (about 6 min)
 #   --files   only refresh the launchers and copies, don't rebuild the program
-#   --public  build what goes to players: without what is only for us (loader/save_slots.rs)
+#   --public  build what goes to players: without what is only for us (loader/save_slots.rs). It goes to _Releases/public/DragonBallFusions,
+#             our own build and its folder stay as they are
 # The functions put in are those of the two lists that were run and compared against the original (glue/functions/).
 # The result holds your ROMs: private, never shared or committed. scripts/release/make_public_zip.py makes the one without.
 set -e
 here=$(cygpath -m "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")
 . "$here/test_env.sh"
 release=$FUSIONS_ROOT/_Releases/DragonBallFusions
+[ "$1" != --public ] || release=$FUSIONS_ROOT/_Releases/public/DragonBallFusions
 built=$RECOMP_WORK/port/target/release/dragon-ball-fusions.exe
 loader=$RECOMP_WORK/loader/release/mod_loader.exe
 lists=$port/glue/functions
@@ -19,8 +21,11 @@ if [ "$1" != --files ]; then
   cat "$lists/called_leaf_functions.txt" "$lists/called_caller_functions.txt" > "$RECOMP_WORK/overrides_list.txt"
   # a function can be replaced once: those that mods/*/*.c replace stay theirs
   taken=$(grep -oh '^RECOMP_OVERRIDE(0x[0-9A-Fa-f]*' "$port"/mods/*/*.c | sed 's/.*0x//' | paste -sd,)
+  # and the decompiled ones that count characters have the game's own limit
+  python -X utf8 "$port/mods/character_limit/build_code.py" > "$RECOMP_WORK/limit_code.log" || { tail -5 "$RECOMP_WORK/limit_code.log"; exit 1; }
+  taken=${taken:?no overrides found in mods},$(paste -sd, "$RECOMP_WORK/limit/code/functions.txt")
   python -X utf8 "$port/glue/make_glue.py" "$RECOMP_WORK/overrides/glue.c" \
-    --taken "${taken:?no overrides found in mods}" --list "$RECOMP_WORK/overrides_list.txt" --keep-going > "$RECOMP_WORK/overrides.log" 2>&1 \
+    --taken "$taken" --list "$RECOMP_WORK/overrides_list.txt" --keep-going > "$RECOMP_WORK/overrides.log" 2>&1 \
     || { tail -5 "$RECOMP_WORK/overrides.log"; exit 1; }
   python -X utf8 "$port/glue/find_lost_data.py" "$RECOMP_WORK/overrides/glue.c" || { echo "decompiled functions lost data, see above"; exit 1; }
   echo "building, log: $RECOMP_WORK/port_ours.log"
@@ -41,7 +46,9 @@ for version in 2.2.0 $OTHER_VERSIONS; do
   grep -q "^$version	" "$RECOMP_WORK/port/versions.tsv" || echo "not in this program: $version, that game will run slower and without mods"
 done
 # the update is found because it sits beside the game's .3ds; the Japanese pair is what the uncensoring reads from
+# players bring their own: none in the public folder
 for file in "$GAME" "$GAME_UPDATE" "$GAME_JP" "$GAME_JP_UPDATE"; do
+  [ "$1" != --public ] || break
   [ -f "$file" ] || { echo "not there, left out: $file"; continue; }
   copy=$release/roms/$(basename "$file")
   [ "$(stat -c %s "$copy" 2>/dev/null)" = "$(stat -c %s "$file")" ] || cp "$file" "$copy"
@@ -60,6 +67,8 @@ if [ -f "$updater" ]; then
 fi
 count=$(sed -n 's/^wrote \([0-9]*\) overrides.*/\1/p' "$RECOMP_WORK/overrides.log")
 repo=$FUSIONS_DECOMP
+# a working copy of it on another drive has no git (Tools/common/local_work.py)
+git -C "$repo" rev-parse > /dev/null 2>&1 || repo=$FUSIONS_ROOT/DBFusions-Decomp
 state="$(git -C "$repo" log -1 --format='%h %s'), plus $(git -C "$repo" status --short | wc -l) uncommitted files"
 python -X utf8 "$here/release/make_files.py" "$release" "${count:?no count in overrides.log}" "$state"
 cat "$release/version.txt"; ls -la "$release" "$release/roms" "$release/tools"

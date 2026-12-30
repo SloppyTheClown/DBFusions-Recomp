@@ -237,6 +237,10 @@ local function characters_view()
   return list
 end
 
+-- what fusion.lua needs
+M.read_name, M.look_in_use = read_name, look_in_use
+function M.hero_name() return read_name(hero.record() + NAME_AT) end
+
 -- for the console's Save Editor (console/pages.lua), which shows a page at a time
 M.views = { hero = hero_view, hero_partners = hero_partners, teams = teams_view }
 
@@ -303,6 +307,7 @@ local function read_again(index)
   mem.write32(object + RECORD_CHOSEN, chosen)
   if not ok then error(problem, 0) end
 end
+M.read_again = read_again
 
 -- the size is in the three looks of the record and in the model that is shown (skipped while that isn't there)
 local function set_hero_size(value)

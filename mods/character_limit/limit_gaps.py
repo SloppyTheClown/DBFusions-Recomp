@@ -1,4 +1,4 @@
-"""limit_gaps.py: is every character-limit constant moved by `build_code.py 0x800`?
+"""limit_gaps.py: is every character-limit constant moved by `build_code.py`?
 
 Build that image first (python mods/character_limit/build_code.py), then run this from anywhere. It reads the patched image and the manifest and fails when one of these is left:
 1. a limit constant still inside a touched function (recompiled or in the site list);
@@ -46,8 +46,10 @@ with open(port_paths.ANALYSIS / 'status.csv', newline='', encoding='utf-8') as r
     sizes = {int(r['entry'], 16): int(r['size'], 16) for r in csv.DictReader(rows)}
 with open(SITES, newline='', encoding='utf-8') as rows:
     site_functions = {int(r['function'], 16) for r in csv.DictReader(rows) if r['form'] != 'data'}
-if not any('LIMIT 0x800' in e['origin'] for e in entries):
-    sys.exit(f'{CODE} was not built with limit 0x800')
+built_for = {e['origin'].rsplit(' ', 1)[1] for e in entries if ' for LIMIT 0x' in e['origin']}
+if len(built_for) != 1:
+    sys.exit(f'{CODE} was not built with a raised limit')
+print(f'limit {built_for.pop()}')
 starts = sorted(set(sizes) | site_functions)
 problems = []
 

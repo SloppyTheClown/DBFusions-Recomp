@@ -42,7 +42,7 @@ The package form, how the port serves files from zips, the tool, the tests.
 | `look` | `character`, `parts` and/or `file` | which parts one character wears |
 | `rows` | `table`, `rows` | changes fields of rows that the game has |
 | `character` | `like` or `replace`; optional `name`, `full_name`, `description`, `icon`, `look`, `listed`, `fields`, `moves` | a new character (a copy of `like` with changes), or changes to one of the game's |
-| `ex_fusion` | `result`, `first`, `second`; optional `skill`, `rank`, `energy`, `conditions` | who two characters become; a pair the game already has is changed |
+| `ex_fusion` | `result`, `first`, `second`; optional `skill`, `rank`, `energy`, `conditions` | who two characters become; a pair the game already has is changed. The two may be results of EX fusions themselves, but nobody can be needed to make himself. |
 | `transformation` | `name`, `characters`, `hair`, `aura`, ...: [below](#transformations-and-fusions-in-battle) | a new form that characters can use in battle, like Super Saiyan |
 | `battle_fusion` | `result`, `first`, `second`, `moves`; optional `move` | two characters of a team who can fuse in the middle of a battle, like Goten and Trunks |
 | `avatar` | `name`, `file` | a created character (552 bytes, an `.avt`); the player puts it into the save in the loader |
@@ -71,16 +71,17 @@ The package form, how the port serves files from zips, the tool, the tests.
 * Names, profiles and icons are not part of a look: Krillin with other parts is still called Krillin.
   Use `character` with `replace` for those.
 * New characters come last in the Character List (the first one is No. 1024). `@key` is the character's id in fusions, conditions and `rows`.
-  The normal game has room for 53; with the raised limit there is more. One that doesn't fit is left out, with a line in the log.
+  The American game with its update has room for 1461, the others for 53. One that doesn't fit is left out, with a line in the log.
 * Without `icon` a new character with a look of its own gets a picture made by the game itself (`mods/character_pictures`); until that is
   there, and without a look, it shows the icon of `like`. `fields` changes single values of its row in the character table
   (rank, race, stats, pose, ...). `moves`: `[{"move": "0x<general move id>", "level": 10}]`, at most 16, in place of all the moves `like`
   learns; one without any moves (`[]`) learns none. EX fusions learn none in the game.
 * `skill`, `rank` (C, B, A, S, G) and `energy` of a fusion may be left out if the game has a fusion with the same result, or with `like` as
   the result; otherwise the package must give them.
-* A character can be in at most 10 EX fusions, the created hero in 344. The game has no check for this, so the loader leaves the next one out.
+* A character can be in at most 344 EX fusions, the created hero in 2496 (688 in other versions than the American game with its update). The
+  loader leaves the next one out.
 * A new character can always do an EX fusion with the created hero: without one in its package (`first` `0x0`) it gets the one of `like`,
-  with the same skill, rank, energy and levels but no story conditions. Players see it in the Save Editor under "Fused with".
+  with the same skill, rank and energy, and without its conditions (the game shows one star, for "level 1 or more"). Players see it in the Save Editor under "Fused with".
 * `rows` can't add rows, and refuses tables whose ids are not unique. The list is in `loader/parts.rs`.
 
 ### Transformations and fusions in battle
@@ -135,6 +136,10 @@ and the file stays as it is.
 * Makes new characters from one of the game's, or changes those in a mod that is installed: names, profile, rank, type, race, gender, stats and
   growth, moves, voice, pose, size and every part of the look. The result is an ordinary package with a higher version.
 * The same page says whether the character is an EX fusion: the two who fuse, skill, energy and up to 6 conditions.
+* To ask for something before the created hero can fuse with a character, add an `ex_fusion` with `"first": "0x0"` (the hero), the character as
+  `second` and the conditions; the character editor has the same under Fusion.
+* Only characters who are in an EX fusion can be picked as the first person at the EX Fusion Machine.
+* A character who is the result of a fusion should not have `"join": "automatic"`: the game refuses to make one who is already in the team.
 
 ## Recipes and profiles
 * A **recipe** is a package without the mod's own files: `recipe.json` lists them by size and SHA-1. Whoever installs it is asked for the
@@ -165,6 +170,7 @@ and the file stays as it is.
 | `character_editor.rs` | makes and changes characters and fusions in a package |
 | `mod_library.rs`, `mod_session.rs` | what the loader does to the mods folder; how loader and game tell each other to restart |
 | `runtime/mod_loader.rs`, `mod_window.rs`, `convert_page.rs`, `character_page.rs` | the loader's window and its pages |
+| `runtime/achievements.rs` | tells RecompLauncher what the player has done (`docs/achievements.md`) |
 | `runtime/steam.rs` | starts the game through Steam when it is in the library there |
 | `jarc.rs` | reads and writes the game's archives (`root.jarc`, `configure.jarc`) |
 | `packages.rs` | finds, checks and orders the packages; a file is unpacked when the game first reads it, then kept; CRC checked |
@@ -175,7 +181,7 @@ and the file stays as it is.
   byte what `cpk_pack.py` would write, without writing it.
 * A replaced path is changed in every CPK that has it (`DOF.cpk`, `DOF_patch.cpk`), so it doesn't matter which one the game prefers.
   New paths go into `DOF_patch.cpk`, or into `DOF.cpk` when the game is played without its update.
-* `root.jarc` is made in memory at the start, from the one the profile already has, so it works with the raised character limit too.
+* `root.jarc` is made in memory at the start, from the one the profile already has, with the raised character limit in it (`loader/character_limit.rs`).
 * A `romfs/DOF_patch.cpk` in the title's mod folder (how `mod_files.py` sets and the Uncensored patch are used) still works, packages go on
   top. If its file list is behind the content, files can be replaced but not added (warning).
 * A package names the files of the updated game (`"game": "2.2.0"`). It is used with all regions, and without the update too; what that game doesn't have is left out.
@@ -195,7 +201,7 @@ and the file stays as it is.
 * `python tests/modpack_read_check.py <port.exe>`: proves that the running game reads from a zip (half a minute).
 
 ### Results, 2026-12-18
-* All of the above pass, with three existing mods together. Also the same bytes on top of the `limit_800` set's `DOF_patch.cpk`.
+* All of the above pass, with three existing mods together. 
 * New and old save: 3000 frames without a crash (2026-12-19 again, with parts and looks). `system.jarc` out of a zip is read 0.25 s after the start; `root.jarc` is not read in
   these 3000 frames, so a boot check says nothing about it or about models.
 * A damaged file inside a zip reads as zeros and the game may then wait forever (it does for `system.jarc`); the log names the file.

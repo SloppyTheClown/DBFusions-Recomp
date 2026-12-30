@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 30 Dec 2026 03:39:14 -0500
+Subject: [PATCH] The Nintendo 3DS button is one of the setup's own
+
+---
+ crates/zakuro/src/lib.rs | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 1b317ef..51c4bbf 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -2771,10 +2771,6 @@ impl App {
+                     });
+                     actions.extend(setup.ui(ui, covered, hint));
+                     pad_menu.follow(ui.ctx());
+-                    // a controller would come to it before what is open over it
+-                    if !(covered && pad_menu.in_use) && console_window::corner_button(ui.ctx()) {
+-                        actions.push(Action::Console);
+-                    }
+                 }
+             }
+             actions.extend(menus.settings(ui.ctx(), settings, own));

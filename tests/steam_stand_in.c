@@ -1,15 +1,22 @@
 /* A stand-in for Valve's steam_api64.dll with only the lobbies, for runtime/matchmaking.rs' ignored test. Made from the names and types that
  * Valve documents (steam_api_flat.h), nothing of Valve's is in it. One lobby, which another start in the same process sees while it is open.
- * zig cc -shared -o steam_api64.dll tests/steam_stand_in.c */
+ * zig cc -shared -o steam_api64.dll tests/steam_stand_in.c, for Linux -target x86_64-linux-gnu -fPIC -o libsteam_api.so */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char *name, char *value, unsigned long size);
 #define API __declspec(dllexport)
+#else
+#pragma pack(4)     /* VALVE_CALLBACK_PACK_SMALL, steamclientpublic.h: Linux and macOS */
+static void GetEnvironmentVariableA(const char *name, char *value, unsigned long size) { strncpy(value, getenv(name) ? getenv(name) : "", size - 1); }
+#define API __attribute__((visibility("default")))
+#endif
 
 typedef struct { int32_t user; int kind; uint8_t *content; int size; } Message;
 typedef struct { uint64_t call; int kind; uint32_t size; } Completed;
+typedef struct { int32_t result; uint64_t lobby; } Created;
 
 static char keys[4][32], values[4][64], wanted_key[32], wanted[64], started;
 static int used, matches;
@@ -49,7 +56,7 @@ API bool SteamAPI_ManualDispatch_GetAPICallResult(int32_t pipe, uint64_t call, v
     *failed = false;
     if (call != completed.call || kind != completed.kind || (uint32_t)size != completed.size) return false;
     if (kind == 510) memcpy(result, &matches, 4);
-    if (kind == 513) { uint32_t ok = 1; memset(result, 0, size); memcpy(result, &ok, 4); memcpy((char *)result + 8, &lobby, 8); }
+    if (kind == 513) { Created made = { 1, lobby }; memcpy(result, &made, sizeof made); }
     return true;
 }
 API int32_t SteamAPI_GetHSteamPipe(void) { return 7; }
@@ -70,7 +77,7 @@ API const char *SteamAPI_ISteamMatchmaking_GetLobbyData(void *self, uint64_t whi
 API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void *self, int type, int members) {
     (void)self; (void)type; (void)members;
     lobby = 0x0186000012345678ull; used = 0;
-    return answer(513, 16);
+    return answer(513, sizeof(Created));
 }
 API bool SteamAPI_ISteamMatchmaking_SetLobbyData(void *self, uint64_t which, const char *key, const char *text) {
     (void)self;

@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 06:18:33 -0500
+Subject: [PATCH] The first window with a controller
+
+---
+ crates/zakuro/src/gamepad.rs | 63 +++++++++++++++++++++++++++++++++++-
+ crates/zakuro/src/gui.rs     | 19 +++++++++--
+ crates/zakuro/src/lib.rs     | 44 +++++++++++++++++++++++--
+ 3 files changed, 121 insertions(+), 5 deletions(-)
+
+diff --git a/crates/zakuro/src/gamepad.rs b/crates/zakuro/src/gamepad.rs
+index 617ec29..122e7e3 100644
+--- a/crates/zakuro/src/gamepad.rs
++++ b/crates/zakuro/src/gamepad.rs
+@@ -1,6 +1,8 @@
+ //! game controllers, any the system knows, read thru gilrs,
+ //! plus the Switch's Pro Controller on macOS read from its reports, see pro_controller
+ 
++use std::time::{Duration, Instant};
++
+ use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
+ use zakuro_core::services::hid::{InputState, PadState};
+ 
+@@ -21,6 +23,46 @@ pub struct Gamepads {
+     pro_held: Vec<Button>,
+     /// the kind of the one used since the last take_used
+     used: Option<Device>,
++    /// a controller played from TEST_PAD instead of the real ones
++    test: Option<TestPad>,
++}
++
++/// for tests of the windows, which must not need a controller or the focus: "6000:down,6500:a" presses those of its buttons that many
++/// milliseconds after the start. The real controllers are left out then
++const TEST_PAD: &str = "FUSIONS_TEST_PAD";
++/// how long each of them is held
++const TEST_HOLD: Duration = Duration::from_millis(120);
++
++struct TestPad {
++    start: Instant,
++    presses: Vec<(Duration, Button)>,
++    /// how many of them poll has given out
++    given: usize,
++}
++
++impl TestPad {
++    fn new(text: &str) -> TestPad {
++        let press = |part: &str| {
++            let (at, name) = part.split_once(':')?;
++            let button = match name {
++                "up" => Button::DPadUp,
++                "down" => Button::DPadDown,
++                "left" => Button::DPadLeft,
++                "right" => Button::DPadRight,
++                "a" => Button::East,
++                "b" => Button::South,
++                "start" => Button::Start,
++                _ => return None,
++            };
++            Some((Duration::from_millis(at.parse().ok()?), button))
++        };
++        TestPad { start: Instant::now(), presses: text.split(',').filter_map(press).collect(), given: 0 }
++    }
++
++    fn holds(&self, button: Button) -> bool {
++        let now = self.start.elapsed();
++        self.presses.iter().any(|&(at, one)| one == button && (at..at + TEST_HOLD).contains(&now))
++    }
+ }
+ 
+ /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
+@@ -33,13 +75,18 @@ impl Gamepads {
+         let gilrs = Gilrs::new()
+             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
+             .ok();
+-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), used: None }
++        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), used: None, test: std::env::var(TEST_PAD).ok().map(|text| TestPad::new(&text)) }
+     }
+ 
+     pub fn set_buttons(&mut self, buttons: PadButtons) {
+         self.buttons = buttons;
+     }
+ 
++    /// is it played by a test, whose window never has the focus
++    pub fn is_test(&self) -> bool {
++        self.test.is_some()
++    }
++
+     /// what kind of controller was used since the last call, if any
+     pub fn take_used(&mut self) -> Option<Device> {
+         self.used.take()
+@@ -48,6 +95,14 @@ impl Gamepads {
+     /// takes in what the controllers did since the last call and returns the buttons pressed meanwhile
+     pub fn poll(&mut self) -> Vec<Button> {
+         let mut pressed = Vec::new();
++        if let Some(test) = &mut self.test {
++            while let Some(&(at, button)) = test.presses.get(test.given).filter(|(at, _)| *at <= test.start.elapsed()) {
++                log::info!("test controller, {}: {button:?}", at.as_millis());
++                pressed.push(button);
++                test.given += 1;
++            }
++            return pressed;
++        }
+         let reports = self.pro.reports();
+         if let Some(gilrs) = &mut self.gilrs {
+             // connected_gamepad, not gamepad: gilrs can hand out an event of a controller it has no data for yet (Steam's
+@@ -97,6 +152,12 @@ impl Gamepads {
+ 
+     /// what the controllers hold down, over what the keyboard does
+     pub fn apply(&self, mut state: InputState) -> InputState {
++        if let Some(test) = &self.test {
++            for (button, bound) in self.buttons.map() {
++                state.buttons.set(button, state.buttons.contains(button) || test.holds(bound));
++            }
++            return state;
++        }
+         let reports = self.pro.reports();
+         for report in &reports {
+             for (button, bound) in self.buttons.map() {
+diff --git a/crates/zakuro/src/gui.rs b/crates/zakuro/src/gui.rs
+index af4a7a1..f4b5e22 100644
+--- a/crates/zakuro/src/gui.rs
++++ b/crates/zakuro/src/gui.rs
+@@ -10,6 +10,8 @@ use zakuro_gpu::{Overlay, OverlayMesh, OverlayTexture, OverlayVertex};
+ pub struct Gui {
+     pub ctx: egui::Context,
+     state: egui_winit::State,
++    /// presses of a controller for the next frame, pad_menu.rs
++    pressed: Vec<egui::Event>,
+ }
+ 
+ impl Gui {
+@@ -24,7 +26,7 @@ impl Gui {
+             None,
+             Some(8192),
+         );
+-        Gui { ctx, state }
++        Gui { ctx, state, pressed: Vec::new() }
+     }
+ 
+     /// hands egui an event, true when it wants it for itself
+@@ -46,9 +48,22 @@ impl Gui {
+         self.ctx.egui_wants_pointer_input()
+     }
+ 
++    /// a controller's button, as the key that does the same
++    pub fn press(&mut self, key: egui::Key) {
++        self.pressed.extend(crate::pad_menu::presses(&self.ctx, key));
++    }
++
++    /// closes an open list of choices, false when there's none
++    pub fn close_popup(&self) -> bool {
++        let open = egui::Popup::is_any_open(&self.ctx);
++        egui::Popup::close_all(&self.ctx);
++        open
++    }
++
+     /// runs the interface for a frame and returns what to draw
+     pub fn frame(&mut self, window: &Window, ui: impl FnMut(&mut egui::Ui)) -> Overlay {
+-        let input = self.state.take_egui_input(window);
++        let mut input = self.state.take_egui_input(window);
++        input.events.append(&mut self.pressed);
+         let mut output = self.ctx.run_ui(input, ui);
+         self.state.handle_platform_output(window, output.platform_output);
+         let pixels_per_point = output.pixels_per_point;
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 9af2918..792d78c 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -32,6 +32,8 @@ mod recompile;
+ pub mod release;
+ mod report;
+ mod settings;
++mod file_browser;
++mod pad_menu;
+ mod setup_screen;
+ mod updater;
+ mod window_icon;
+@@ -278,6 +280,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+         withheld: PadState::empty(),
+         library: Library::new(data_dir.clone()),
+         setup: SetupScreen::default(),
++        pad_menu: Default::default(),
+         checked: None,
+         updater: Updater::default(),
+         console: console_window::Console::default(),
+@@ -613,6 +616,7 @@ struct App {
+     library: Library,
+     /// what the window shows while no game runs
+     setup: SetupScreen,
++    pad_menu: pad_menu::PadMenu,
+     /// the game file that was checked last and its whole update
+     checked: Option<(PathBuf, Option<PathBuf>)>,
+     updater: Updater,
+@@ -872,6 +876,7 @@ impl ApplicationHandler for App {
+             }
+             WindowEvent::KeyboardInput { event, .. } => self.key(event, consumed),
+             WindowEvent::MouseInput { state, button, .. } => {
++                self.pad_menu.in_use = false;
+                 if button == MouseButton::Left {
+                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
+                     if self.mouse_down {
+@@ -1483,12 +1488,37 @@ impl App {
+     fn poll_gamepads(&mut self) {
+         let pressed = self.gamepads.poll();
+         self.last_used = self.gamepads.take_used().unwrap_or(self.last_used);
++        // the first window has the controller; not while the player is in another program
++        let in_first_window = self.game.is_none() && (self.focused || self.gamepads.is_test());
++        if in_first_window && self.menus.rebinding_pad.is_none() {
++            let held = self.gamepads.apply(Default::default());
++            if let (Some(key), Some(gui)) = (self.pad_menu.moves(&held, Instant::now()), &mut self.gui) {
++                gui.press(key);
++            } else if let Some(gui) = self.gui.as_mut().filter(|gui| self.pad_menu.lost(&gui.ctx)) {
++                gui.press(egui::Key::Tab);
++            }
++        }
+         for button in pressed {
+             if let Some(index) = self.menus.rebinding_pad.take() {
+                 if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                     *bound = button;
+                 }
+                 self.apply_settings();
++            } else if in_first_window && (button == self.settings.pad.a || button == self.settings.pad.start) {
++                self.pad_menu.in_use = true;
++                if let Some(gui) = &mut self.gui {
++                    gui.press(egui::Key::Enter);
++                }
++            } else if in_first_window && button == self.settings.pad.b {
++                self.pad_menu.in_use = true;
++                // the uppermost thing that is open closes
++                if !self.gui.as_ref().is_some_and(Gui::close_popup) && self.menus.message.take().is_none() {
++                    if self.menus.settings_open {
++                        self.menus.settings_open = false;
++                    } else {
++                        self.setup.back();
++                    }
++                }
+             } else if !self.menus.over_game() && (button == self.settings.pad.start || button == self.settings.pad.b) && self.typing() {
+                 self.answer_keyboard(button == self.settings.pad.start);
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+@@ -1866,6 +1896,8 @@ impl App {
+                     self.menus.message = Some(error);
+                 }
+             }
++            // the system's window for it can't be used with a controller, and doesn't show in the Steam Deck's Gaming Mode
++            Action::AddFiles if self.pad_menu.in_use || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop == "gamescope") => self.setup.browse(),
+             Action::AddFiles => {
+                 let picked = rfd::FileDialog::new()
+                     .set_title("Your copy of Dragon Ball Fusions and its update")
+@@ -2689,6 +2721,7 @@ impl App {
+         let colours_at = colours_at.unwrap_or((0.0, 0.0, size.width as f32, size.height as f32));
+         let colours_at = (colours_at.0 / points, colours_at.1 / points, colours_at.2 / points, colours_at.3 / points);
+         let (menus, settings, setup, updater) = (&mut self.menus, &mut self.settings, &mut self.setup, &mut self.updater);
++        let pad_menu = &mut self.pad_menu;
+         let case = self.radar_case.as_ref();
+         let (back_button, map_closes) = (self.back_button.as_ref(), self.map_closes);
+         menus.hotkeys = settings.hotkeys.clone();
+@@ -2730,8 +2763,15 @@ impl App {
+                     menus.colours.ui(ui.ctx(), colours_at, colour_button_at);
+                 }
+                 None => {
+-                    actions.extend(setup.ui(ui));
+-                    if console_window::corner_button(ui.ctx()) {
++                    let covered = menus.settings_open || menus.message.is_some();
++                    let hint = pad_menu.in_use.then(|| {
++                        let [ok, back] = [settings.pad.a, settings.pad.b].map(gamepad::button_name);
++                        format!("{ok} button: OK. {back} button: back")
++                    });
++                    actions.extend(setup.ui(ui, covered, hint));
++                    pad_menu.follow(ui.ctx());
++                    // a controller would come to it before what is open over it
++                    if !(covered && pad_menu.in_use) && console_window::corner_button(ui.ctx()) {
+                         actions.push(Action::Console);
+                     }
+                 }

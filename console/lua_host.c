@@ -314,9 +314,8 @@ static int run(int values, int answers) {
 }
 
 /* the player's own cheats, if there are any on the SD card */
-enum { OWN_MOST = 0x8000 };
+enum { OWN_MOST = 0x6000 };
 static const char OWN_FILE[] = "/3ds/DBFusions_cheats.lua";
-static char own_text[OWN_MOST];
 
 static void load_script(const char *name, const char *text, uint32_t size, int library) {
     char chunk[40];
@@ -344,22 +343,85 @@ static void load_next(void) {
         next_script++;
         return;
     }
-    int size = file_read(OWN_FILE, own_text, sizeof own_text);
+    char *own_text = lua_memory(0, 0, 0, OWN_MOST);     /* out of Lua's own block, only for this moment */
+    int size = own_text ? file_read(OWN_FILE, own_text, OWN_MOST) : 0;
     if (size > 0) load_script("DBFusions_cheats.lua", own_text, (uint32_t)size, 0);
+    if (own_text) lua_memory(0, own_text, OWN_MOST, 0);
     lua_getglobal(lua, "pages");        /* pages.lua */
     pages_table = luaL_ref(lua, LUA_REGISTRYINDEX);
     if (state == LOADING) state = READY;
 }
 
+/* fusion.lua's questions after an EX fusion: its step runs once an update while a menu of the ship, where the machine is, may be open */
+enum { SHIP_SCENE = 0x6FDCAC, SCENE_MENU = 0x12C };     /* as in fusion.lua */
+static int fusion_stopped;
+
+static int ship_menu_open(void) {
+    region_count = 0;
+    uint32_t scene = *(volatile uint32_t *)SHIP_SCENE;
+    return scene && !(scene & 3) && mapped(scene, SCENE_MENU + 4, CAN_READ) && *(volatile uint32_t *)(scene + SCENE_MENU);
+}
+static void fusion_step(void) {
+    lua_getglobal(lua, "fusion");
+    if (lua_type(lua, -1) != LUA_TTABLE) {
+        lua_pop(lua, 1);
+        fusion_stopped = 1;
+        return;
+    }
+    lua_getfield(lua, -1, "step");
+    lua_remove(lua, -2);
+    if (!run(0, 0) && !waiting) fusion_stopped = 1;
+}
+
+/* Which teams have something the other one in the room lacks, shared.teams of library.lua, as the port does it (runtime/scripts.rs,
+ * teams_not_shared). Only asked while something differs: with the same mods Lua isn't even started */
+uint32_t console_refused_teams;             /* bit 0 is team A; mods/shared_content */
+static void teams_step(void) {
+    enum { CHARACTER = 1, PAIR = 4, LISTS = 4 /* characters, moves, parts, pairs */, EVERY = 120 /* updates: the player may change a team */, AGAIN = 10 };
+    static uint32_t of_change, last;
+    if (!shared_differs()) {
+        console_refused_teams = 0;
+        return;
+    }
+    if (state == OFF) start();
+    if (state != READY || updates - last < (of_change == shared_changes() ? EVERY : AGAIN)) return;
+    last = updates;
+    uint32_t change = shared_changes(), kind, id, other;
+    int count[LISTS] = {0};
+    lua_getglobal(lua, "shared");
+    lua_getfield(lua, -1, "teams");
+    lua_remove(lua, -2);
+    for (int i = 0; i < LISTS; i++) lua_newtable(lua);
+    for (int i = 0; shared_different(i, &kind, &id, &other); i++) {
+        if (kind < CHARACTER || kind > PAIR) continue;
+        int list = (int)kind - CHARACTER, at = list - LISTS;
+        lua_pushinteger(lua, id);
+        lua_rawseti(lua, at - 1, ++count[list]);
+        if (kind != PAIR) continue;
+        lua_pushinteger(lua, other);
+        lua_rawseti(lua, at - 1, ++count[list]);
+    }
+    if (!run(LISTS, 1)) return;             /* no save is loaded yet: again in a while */
+    console_refused_teams = (uint32_t)lua_tointeger(lua, -1);
+    lua_pop(lua, 1);
+    of_change = change;
+}
+
 /* once an update: are there cheats to run */
 void lua_frame(void) {
+    static int ship_menu;       /* one update more than it is open: the script forgets what it kept */
     updates++;
+    int open = !fusion_stopped && ship_menu_open(), fusions = open || ship_menu;
+    ship_menu = open;
+    teams_step();
     if (state == OFF) {
-        for (int i = 0; i < CHEATS_ON; i++) if (settings.cheats[i]) { start(); break; }
+        if (open) start();
+        else for (int i = 0; i < CHEATS_ON; i++) if (settings.cheats[i]) { start(); break; }
         return;
     }
     if (state == LOADING) load_next();
     if (state != READY || online_in_room(0)) return;    /* cheats rest while others play along, as in the port */
+    if (fusions && !fusion_stopped) fusion_step();
     for (int i = 0; i < cheat_count; i++) {
         if (!cheats[i].on || cheats[i].broken || updates % cheats[i].every) continue;
         uint32_t begin = console_ticks();
@@ -418,16 +480,17 @@ static void take_text(int at, char *to, int size) {
 }
 int lua_page_show(struct lua_page *page) {
     lua_pushinteger(lua, PAGE_LINES);
-    if (!page_call("show", 1, 5 + PAGE_LINES * 2)) return 0;
-    int at = lua_gettop(lua) - (5 + PAGE_LINES * 2) + 1;
+    if (!page_call("show", 1, 6 + PAGE_LINES * 2)) return 0;
+    int at = lua_gettop(lua) - (6 + PAGE_LINES * 2) + 1;
     take_text(at, page->title, sizeof page->title);
     take_text(at + 1, page->note, sizeof page->note);
     page->count = (int)lua_tointeger(lua, at + 2);
     page->first = (int)lua_tointeger(lua, at + 3);
     page->line = (int)lua_tointeger(lua, at + 4);
+    page->asks = lua_toboolean(lua, at + 5);
     for (int i = 0; i < PAGE_LINES; i++) {
-        take_text(at + 5 + i * 2, page->lines[i].label, sizeof page->lines[i].label);
-        take_text(at + 6 + i * 2, page->lines[i].value, sizeof page->lines[i].value);
+        take_text(at + 6 + i * 2, page->lines[i].label, sizeof page->lines[i].label);
+        take_text(at + 7 + i * 2, page->lines[i].value, sizeof page->lines[i].value);
     }
     lua_settop(lua, at - 1);
     /* does it want something typed: pages.typing = {text = ..., most = ...} */

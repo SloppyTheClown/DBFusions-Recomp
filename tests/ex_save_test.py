@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import port_paths  # noqa: E402
 import ex_save  # noqa: E402
-from ex_save import (BLANK, EX_NAME, HERO_ALONE, PARENTS_AT, PLAYTIME, RETAIL_LIMIT, RETAIL_SIZES,  # noqa: E402
+from ex_save import (BLANK, EX_NAME, FUSED_AT, HERO_ALONE, PARENTS_AT, PLAYTIME, RETAIL_LIMIT, RETAIL_SIZES,  # noqa: E402
                      UNIT_CREATED, UNIT_PARTNER, UNIT_TEAM, Extra, Save)
 
 TITLE = '00040000001AA900'
@@ -22,7 +22,7 @@ SAVES = [*sorted((port_paths.WORKSPACE / 'Tools/azahar/save_backups').glob('*/da
          port_paths.ASSETS / 'mods/limit_800/user/savedata' / TITLE,
          Path.home() / 'Documents/DbFusions/user/savedata' / TITLE]
 TOOL = Path(__file__).resolve().parents[1] / 'modkit/ex_save.py'
-MOD_A, MOD_B, MOD_FILLER = 1088, 2047, 1040         # character numbers: first and last new one, a filler of retail
+MOD_A, MOD_B, MOD_FILLER = 1088, 2495, 1040         # character numbers: first and last new one, a filler of retail
 ID_A, ID_FILLER = 0x5200, 0x4640                    # ids of MOD_A and MOD_FILLER in base_param.bin
 failures = []
 
@@ -106,22 +106,56 @@ def real_saves(work, saves):
         copy, split, back, big, again = (work / f'real{number}{part}' for part in ('', '_split', '_back', '_big', '_again'))
         untouched = contents(original)
         if (original / ex_save.EX_NAME).exists():   # the port keeps a save with added characters split: start from it joined
-            works(f'{label}: join, it is split already', 'join', original, copy, '--limit', '0x800')
+            works(f'{label}: join, it is split already', 'join', original, copy, '--limit', '0x9C0')
         else:
             shutil.copytree(original, copy)
         before, limit = contents(copy), len(Save(copy).entries)
-        works(f'{label}: split', 'split', copy, split, says='ex.jprm with' if (original / ex_save.EX_NAME).exists() else 'no ex.jprm needed')
+        # one with room for more may have something for ex.jprm without having one yet
+        needed = 'ex.jprm with' if (original / ex_save.EX_NAME).exists() else 'no ex.jprm needed' if limit == RETAIL_LIMIT else ''
+        works(f'{label}: split', 'split', copy, split, says=needed)
         unmodded_files(f'{label}: four files as the unmodded game writes them', split)
         works(f'{label}: check says safe', 'check', split)
         works(f'{label}: join', 'join', split, back, '--limit', hex(limit))
         verdict(f'{label}: byte for byte the same again', contents(back) == before)
-        works(f'{label}: join for 2048', 'join', split, big, '--limit', '0x800')
-        verdict(f'{label}: the same things are seen at 2048', marks(big, 0x800) == marks(split, RETAIL_LIMIT))
-        works(f'{label}: split from 2048', 'split', big, again)
+        works(f'{label}: join for 2496', 'join', split, big, '--limit', '0x9C0')
+        # besides characters from mods, which ex.jprm has
+        seen = {(section, thing) for section, thing in marks(big, 0x9C0) if section > 2 or thing < ex_save.FIRST_FILLER}
+        verdict(f'{label}: the same things are seen at 2496', seen == marks(split, RETAIL_LIMIT))
+        works(f'{label}: split from 2496', 'split', big, again)
         verdict(f'{label}: the same four files again', contents(again) == contents(split))
         if limit == RETAIL_LIMIT:
             verdict(f'{label}: an unmodded save comes out unchanged', contents(split) == before)
         verdict(f'{label}: the original was not touched', contents(original) == untouched)
+
+
+def layout(folder):
+    """(where it starts, size) of every block of character.jprm in the order of the file, and the size of all of it."""
+    data = (folder / 'character.jprm').read_bytes()
+    rows = [struct.unpack_from('<IHHII', data, 12 + 16 * i) for i in range(struct.unpack_from('<H', data, 10)[0])]
+    return sorted((value, size) for _, kind, size, value, _ in rows if kind == ex_save.JPRM_BLOCK and size), len(data) - 4 - 12 - 16 * len(rows)
+
+
+def raised_layouts(work):
+    """The game starts each block at a multiple of 8, which the moves' 0x1F84 isn't. The port before 0.3.2 didn't, and couldn't split
+    what the game had written (22532 bytes instead of 22528)."""
+    works('room for 4000 moves', 'join', port_paths.OLD_SAVE, work / 'raised', '--limit', '0x9C0')
+    blocks, total = layout(work / 'raised')
+    follows = [at + size + 7 & ~7 for at, size in blocks]
+    verdict('the blocks lie where the game puts them', [at for at, _ in blocks] == [0, *follows[:-1]] and total == follows[-1], f'{blocks} {total:X}')
+    # the layout of before: without what is free behind the moves
+    save = Save(work / 'raised')
+    moves = save.character.row(ex_save.MOVES)
+    end = save.character.base + moves[3] + moves[2]
+    data = bytearray(save.character.data[:end] + save.character.data[end + 4:])
+    for at, kind, _, value, _ in save.character.rows.values():
+        if kind == ex_save.JPRM_BLOCK and value > moves[3]:
+            struct.pack_into('<I', data, at + 8, value - 4)
+    struct.pack_into('<I', data, 4, len(data))
+    save.character.data = data
+    tight = write(save, work / 'tight')
+    for name, folder in (('as the game writes it', work / 'raised'), ('in the layout of before 0.3.2', tight)):
+        works(f'a raised save {name}: split', 'split', folder, work / f'{folder.name}_split')
+        unmodded_files(f'a raised save {name}: the unmodded files', work / f'{folder.name}_split')
 
 
 def play_unmodded(source, target, change):
@@ -137,7 +171,7 @@ def play_unmodded(source, target, change):
 
 def made_up(work):
     old = Save(port_paths.OLD_SAVE)
-    works('old save with room for 2048', 'join', port_paths.OLD_SAVE, work / 'room', '--limit', '0x800')
+    works('old save with room for 2496', 'join', port_paths.OLD_SAVE, work / 'room', '--limit', '0x9C0')
     save = Save(work / 'room')
     last_order = max(save.orders().values())
     look = save.unit(UNIT_CREATED, 1)
@@ -150,20 +184,23 @@ def made_up(work):
     # 0x02000000: bits the game ignores in an id
     save.set_unit(UNIT_CREATED, 1, look[:PARENTS_AT] + struct.pack('<II', 0x02000000 | ID_A, 0x3740) + look[PARENTS_AT + 8:])
     save.set_unit(UNIT_PARTNER, 0, struct.pack('<I', ID_A))
+    fused = next(n for n in save.orders() if n)
+    save.entries[fused] = save.entries[fused][:FUSED_AT] + b'\3' + save.entries[fused][FUSED_AT + 1:]
     save.store_entries()
     for section, number in ((0, MOD_A), (0, MOD_FILLER), (1, MOD_B)):
         save.seen[section] |= 1 << number
     save.store_seen()
     modded = write(save, work / 'modded')
-    refused('a modded save is not safe', 'check', modded, says='character 2047 is not in the unmodded game')
+    refused('a modded save is not safe', 'check', modded, says='character 2495 is not in the unmodded game')
 
-    works('split a modded save', 'split', modded, work / 'plain', says='9 values')
+    works('split a modded save', 'split', modded, work / 'plain', says='10 values')
     unmodded_files('modded: four files as the unmodded game writes them', work / 'plain')
     works('modded: check says safe', 'check', work / 'plain')
     plain = Save(work / 'plain')
     verdict('modded characters are not in the four files', not any(ex_save.is_added(n, e) for n, e in enumerate(plain.entries)))
     old_marks = marks(port_paths.OLD_SAVE, RETAIL_LIMIT)
     verdict('the test save has marks behind the characters', any(section > 2 for section, _ in old_marks))
+    verdict('no fusion marks of mods', not any(entry[FUSED_AT] for entry in plain.entries))
     verdict('only unmodded seen marks, in their unmodded places', marks(work / 'plain', RETAIL_LIMIT) == old_marks)
     verdict('no gap in the orders', sorted(plain.orders().values()) == sorted([*old.orders().values(), last_order + 1]))
     verdict('a team with a modded member has the hero alone', plain.unit(UNIT_TEAM, 0) == HERO_ALONE)
@@ -197,7 +234,8 @@ def made_up(work):
     verdict('the modded characters are back', all(after.entries[n] == save.entries[n] for n in (MOD_A, MOD_B, MOD_FILLER)))
     verdict('the new character is there, as the newest', after.entries[found][0] == 9 and max(orders, key=orders.get) == found
             and list(orders.values()).count(orders[found]) == 1)
-    verdict('seen marks of both games are there', marks(work / 'played_joined', 0x800)
+    verdict('the fusion marks are back', after.entries[fused][FUSED_AT] == 3)
+    verdict('seen marks of both games are there', marks(work / 'played_joined', 0x9C0)
             == old_marks | {(3, 15), (0, MOD_A), (0, MOD_FILLER), (1, MOD_B)})
     verdict('the playtime is kept', after.playtime == Save(played).playtime)
     works('split again', 'split', work / 'played_joined', work / 'played_split', '--previous', played)
@@ -224,7 +262,7 @@ def made_up(work):
     shutil.copytree(other, foreign)
     shutil.copy(work / 'plain' / EX_NAME, foreign)
     works('ex.jprm of another save is not used', 'join', foreign, work / 'foreign_joined', says='belongs to another save')
-    verdict('and no modded character gets in', not any(map(ex_save.is_added, range(2048), Save(work / 'foreign_joined').entries)))
+    verdict('and no modded character gets in', not any(map(ex_save.is_added, range(2496), Save(work / 'foreign_joined').entries)))
     longer = Save(foreign)
     longer.system.set_value(PLAYTIME, 10 ** 12)
     write(longer, work / 'longer')
@@ -267,6 +305,7 @@ def main():
     try:
         real_saves(work, saves)
         made_up(work)
+        raised_layouts(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'{len(failures)} failed' if failures else 'all passed')

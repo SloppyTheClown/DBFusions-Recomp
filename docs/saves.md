@@ -5,7 +5,7 @@ The port keeps saves readable by the unmodded game. `user/savedata/00040000001AA
 | File | What |
 |---|---|
 | `system.jprm`, `game.jprm`, `character.jprm`, `network.jprm` | the game's own four files, in the original size and layout, with only values the unmodded game knows |
-| `ex.jprm` | everything that needs mods: added characters, teams with them, their "seen" marks. Only there if the save has such things |
+| `ex.jprm` | everything that needs mods: added characters, teams with them, their "seen" marks, and which characters the hero fused with beyond the 352 the game has marks for, and the stored Special Moves after the first 30. Only there if the save has such things |
 
 A value the unmodded game can't hold keeps its last compatible value in the four files. Loading with the mods puts the real one back.
 
@@ -15,7 +15,7 @@ The folder is `00040000001AA900` for the American game, `00040000001AAA00` for t
 
 ## Copying a save
 * To another PC: copy all the files in the folder, with the game closed.
-* Without `ex.jprm` the save still works, only the modded part is missing.
+* Without `ex.jprm` the save still works, only the modded part and the stored moves after the first 30 are missing.
 * To a real 3DS: copy the four files only. The console's save archive has room for four. This has not been tried on a console.
 * With `ex.jprm`, use the same mods on both devices: added characters are stored by number, so another set of mods can give a number to
   another character.

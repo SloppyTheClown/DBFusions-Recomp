@@ -2,13 +2,17 @@
  *
  * Every player's game knows only its own mods. A character, move or part that somebody lacks would be another one in their game.
  * The program compares the players' lists (loader/shared_content.rs, runtime/scripts.rs) and says the result here in
- * FUSIONS_NOT_SHARED: "teams in hex;1 when the battle rules differ;transformations in hex;rows of moves", empty when all is shared
+ * FUSIONS_NOT_SHARED: "teams in hex;1 when the battle rules differ;transformations in hex;rows of moves", empty when all is shared;
+ *   * instead of the rows: more than fit here, no move is shared
  * or without a room.
- *   - a team that isn't shared can't be chosen: the game's own check of a team (its cost, 5 members) says no, with our text
+ *   - a team that isn't shared can't be chosen: the game's own check of a team (its cost, 5 members) says no, with our text. Only when a
+ *     team is chosen, not when "Multiplayer Battle" is: nobody has been met in the game then, and the one the program found may be the
+ *     last opponent, who is still in the room for a while (user, 2026-12-30)
  *   - a transformation that isn't shared isn't there in battles with others (mods/battle_forms asks fusions_form_shared)
  *   - a special move that isn't shared isn't offered in a trade: the trade's pages see a shorter list of the character's moves
  * New characters and parts of mods have other numbers in other installs. FUSIONS_THEIR_NUMBERS says which ("theirs=ours,..." in hex), and the
  * team another player sends gets our numbers when it arrives.
+ * On a 3DS there is no program beside the game: console/shared.c compares and is asked directly.
  *
  * FUSIONS_OVERRIDE=original keeps the mod out, FUSIONS_SHARED_LOG=1 writes up to 100 lines of what it does to stderr.
  * All addresses are v2.2.0's. Notes: README.md. */
@@ -17,31 +21,40 @@
 #include <string.h>
 #include "overrides.h"
 
+#ifdef FUSIONS_CONSOLE
+enum { LOG_LIMIT = 100, MOST_MOVES = 256 /* SHARED_MOST in console/online.h */ };
+/* console/shared.c and lua_host.c */
+int console_not_shared(int *rules, uint32_t *forms, uint16_t *moves, int most);
+int console_renumbered(void);
+uint32_t console_our_number(uint32_t theirs);
+extern uint32_t console_refused_teams;
+#else
 enum { LOG_LIMIT = 100, MOST_MOVES = 4096 };
+#endif
 
-/* the messages the game's check is followed by */
-#define NO_TEAM_READY 0x68F34CE8u    /* "You have no teams ready to fight..." (0x3DD560) */
+/* the message the game's check is followed by */
 #define TEAM_COSTS_TOO_MUCH 0x1FF47C7Eu /* "You cannot fight using this team. Its Cost is too high." (0x3E66B4) */
 
 /* 0x3730F8 copies a message to POPUP_TEXT (0x200 letters) before it shows it. We write ours there and return its address */
 #define POPUP_ASKS_TEXT 0x00373128u
 #define POPUP_TEXT 0x008AD53Cu
 
-/* the teams for battles against others are E to H; the manager of characters is at 0x6FC1B4 + 0x1C (0x422EF0) */
-enum { FIRST_TEAM = 4, TEAMS = 8, FULL_TEAM = 5 };
+/* the manager of characters is at 0x6FC1B4 + 0x1C (0x422EF0) */
+enum { TEAMS = 8, FULL_TEAM = 5 };
 #define CHARACTER_MANAGER 0x006FC1D0u
 enum { MANAGER_MOVES = 0xC0, MOVE_ROW = 0x3C, MOVE_ID = 4 }; /* ex_skill_equip_param (0x59175C) */
-enum { MANAGER_TEAMS = 0xC30, TEAMS_DATA = 4, TEAM_COUNTS = 0xA4 }; /* 0x58F264 */
 
 /* a character's moves: how many, their rows, and for each whether it is a learned one (0) (0x588A28) */
 enum { CHARACTER_MOVE_COUNT = 0xD7, CHARACTER_MOVES = 0xC2, CHARACTER_MOVE_KINDS = 0xD0 };
 
 static struct {
+#ifndef FUSIONS_CONSOLE
     char text[32768];
+#endif
     uint32_t teams;
     int rules;
     uint32_t forms;                 /* bit 1 is level 1 */
-    int moves;
+    int moves, no_move;             /* no_move: none is shared */
     uint16_t move[MOST_MOVES];
 } now, trade; /* trade: as it was when the list of moves was built, the place in the list is used until the trade is over */
 static int refused; /* the last check said no because of us */
@@ -62,6 +75,13 @@ static int enabled(void) {
     return known;
 }
 
+#ifdef FUSIONS_CONSOLE
+static void read_state(void) {
+    now.teams = console_refused_teams;
+    now.moves = console_not_shared(&now.rules, &now.forms, now.move, MOST_MOVES);
+    if ((now.no_move = now.moves < 0)) now.moves = 0;
+}
+#else
 #ifdef _WIN32
 /* not getenv: it changes while the game runs, and a library with a C runtime of its own (tests) keeps the variables it started with */
 __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char *name, char *value, unsigned long size);
@@ -86,9 +106,11 @@ static void read_state(void) {
     now.teams = strtoul(text, &at, 16);
     if (*at == ';') now.rules = strtoul(at + 1, &at, 10) != 0;
     if (*at == ';') now.forms = strtoul(at + 1, &at, 16);
-    while ((*at == ';' || *at == ',') && at[1] && now.moves < MOST_MOVES) now.move[now.moves++] = (uint16_t)strtoul(at + 1, &at, 10);
+    now.no_move = *at == ';' && at[1] == '*';
+    while (!now.no_move && (*at == ';' || *at == ',') && at[1] && now.moves < MOST_MOVES) now.move[now.moves++] = (uint16_t)strtoul(at + 1, &at, 10);
     LOG("teams %02X, rules %d, forms %X, %d moves\n", now.teams, now.rules, now.forms, now.moves);
 }
+#endif
 
 /* ---- transformations ---- for mods/battle_forms, when a battle is set up. Only a multiplayer game counts: a player in a room
  * can play alone too */
@@ -102,23 +124,11 @@ int fusions_form_shared(Context *ctx, int level) {
 }
 
 /* ---- the teams ---- 0x3EA808(cost limit, whose, team or -1 = is there any) -> 1 when it can fight */
-static int no_shared_team(Context *ctx) {
-    uint32_t manager = mem_read32(ctx, CHARACTER_MANAGER);
-    uint32_t teams = manager ? mem_read32(ctx, manager + MANAGER_TEAMS) : 0;
-    uint32_t data = teams ? mem_read32(ctx, teams + TEAMS_DATA) : 0;
-    int full = 0;
-    if (!data) return 0;
-    for (int team = FIRST_TEAM; team < TEAMS; team++) {
-        if (mem_read8(ctx, data + TEAM_COUNTS + team) != FULL_TEAM) continue;
-        if (!(now.teams >> team & 1)) return 0;
-        full = 1;
-    }
-    return full; /* without a full team the game's own message is the right one */
-}
 RECOMP_OVERRIDE(0x003EA808) {
     int team = (int)ctx->r[2];
     read_state();
-    refused = now.rules || (team >= 0 ? team < TEAMS && now.teams >> team & 1 : now.teams && no_shared_team(ctx));
+    /* -1: "Multiplayer Battle" was chosen (0x3CA004, 0x3DD4C4), a team comes later (0x3CA5C8, 0x3E667C) */
+    refused = team >= 0 && team < TEAMS && (now.rules || now.teams >> team & 1);
     if (refused) {
         LOG("team %d is refused\n", team);
         ctx->r[0] = 0;
@@ -130,9 +140,8 @@ RECOMP_OVERRIDE(0x003EA808) {
 /* 0x158EE0(messages, id) -> the text */
 RECOMP_OVERRIDE(0x00158EE0) {
     uint32_t id = ctx->r[1];
-    if (refused && ctx->r[14] == POPUP_ASKS_TEXT && (id == NO_TEAM_READY || id == TEAM_COSTS_TOO_MUCH)) {
+    if (refused && ctx->r[14] == POPUP_ASKS_TEXT && id == TEAM_COSTS_TOO_MUCH) {
         const char *text = now.rules ? "Not everyone in the room has\nthe same battle mods."
-                         : id == NO_TEAM_READY ? "Someone in the room is missing\nmod content used by your teams."
                          : "Someone in the room is missing\nmod content used by this team.";
         uint32_t i = 0;
         for (; text[i]; i++) mem_write16(ctx, POPUP_TEXT + i * 2, (uint8_t)text[i]);
@@ -148,9 +157,18 @@ RECOMP_OVERRIDE(0x00158EE0) {
  * the hero at +8 and alone at +0xB8 (0x50 bytes each, +4 and +8 are ids when he is fused), his outfit at
  * +0x168 (its first six words are parts), five members at +0x1BC. The games without the update have other places (versions/offsets.tsv) */
 enum { A_TEAM = 0x11, TEAM_SIZE = 0x22C, THEIR_TEAMS = 0x2234, OWN_SIDE = 0x27C0 };
-enum { TEAM_HERO = 0x8, TEAM_HERO_ALONE = 0xB8, TEAM_OUTFIT = 0x168, TEAM_PARTS = 6, TEAM_MEMBERS = 0x1BC, MEMBER_SIZE = 0x14, NUMBERS_TEXT = 4096 };
-static uint32_t our_number(const char *numbers, uint32_t theirs) {
-    for (char *at = (char *)numbers; *at; at++) {
+enum { TEAM_HERO = 0x8, TEAM_HERO_ALONE = 0xB8, TEAM_OUTFIT = 0x168, TEAM_PARTS = 6, TEAM_MEMBERS = 0x1BC, MEMBER_SIZE = 0x14, NUMBERS_TEXT = 32768 };
+#ifdef FUSIONS_CONSOLE
+static int numbers_differ(void) { return console_renumbered(); }
+static uint32_t our_number(uint32_t theirs) { return console_our_number(theirs); }
+#else
+static char numbers[NUMBERS_TEXT];
+static int numbers_differ(void) {
+    read_variable("FUSIONS_THEIR_NUMBERS", numbers, sizeof numbers);
+    return *numbers != 0;
+}
+static uint32_t our_number(uint32_t theirs) {
+    for (char *at = numbers; *at; at++) {
         uint32_t from = strtoul(at, &at, 16);
         if (*at != '=') break;
         uint32_t to = strtoul(at + 1, &at, 16);
@@ -159,19 +177,18 @@ static uint32_t our_number(const char *numbers, uint32_t theirs) {
     }
     return theirs;
 }
+#endif
 RECOMP_OVERRIDE(0x00503854) {
     static const uint16_t fused[] = { TEAM_HERO + 4, TEAM_HERO + 8, TEAM_HERO_ALONE + 4, TEAM_HERO_ALONE + 8 };
-    static char numbers[NUMBERS_TEXT];
     uint32_t network = ctx->r[0], from = ctx->r[2], data = ctx->r[3];
     /* 0x2FEF04 keeps the own team at 0 when this isn't 0, else at 1 */
     if (ctx->r[1] == A_TEAM && from == (mem_read8(ctx, network + OWN_SIDE) != 0)) {
-        read_variable("FUSIONS_THEIR_NUMBERS", numbers, sizeof numbers);
-        if (*numbers) {
+        if (numbers_differ()) {
             uint32_t team = network + THEIR_TEAMS + from * TEAM_SIZE;
             for (uint32_t i = 0; i < TEAM_SIZE; i += 4) mem_write32(ctx, team + i, mem_read32(ctx, data + i));
             for (uint32_t i = 0; i < 4 + TEAM_PARTS + FULL_TEAM; i++) {
                 uint32_t at = team + (i < 4 ? fused[i] : i < 4 + TEAM_PARTS ? TEAM_OUTFIT + (i - 4) * 4 : TEAM_MEMBERS + (i - 4 - TEAM_PARTS) * MEMBER_SIZE);
-                uint32_t theirs = mem_read32(ctx, at), ours = our_number(numbers, theirs);
+                uint32_t theirs = mem_read32(ctx, at), ours = our_number(theirs);
                 if (ours != theirs) LOG("their %X is our %X\n", theirs, ours);
                 mem_write32(ctx, at, ours);
             }
@@ -196,6 +213,7 @@ static int in_trade(uint32_t from) {
     return 0;
 }
 static int is_shared(uint32_t row) {
+    if (trade.no_move) return 0;
     for (int i = 0; i < trade.moves; i++) if (trade.move[i] == row) return 0;
     return 1;
 }
@@ -218,7 +236,7 @@ RECOMP_OVERRIDE(0x00588CC4) {
             read_state();
             trade = now;
         }
-        if (trade.moves) {
+        if (trade.moves || trade.no_move) {
             uint32_t count;
             shared_move(ctx, ctx->r[0], 0, &count);
             LOG("%u moves to trade\n", count);
@@ -229,7 +247,7 @@ RECOMP_OVERRIDE(0x00588CC4) {
     TAIL_CALL(RECOMP_ORIGINAL(0x00588CC4));
 }
 RECOMP_OVERRIDE(0x00588A28) {
-    if (trade.moves && ctx->r[2] && in_trade(ctx->r[14])) {
+    if ((trade.moves || trade.no_move) && ctx->r[2] && in_trade(ctx->r[14])) {
         uint32_t count, manager = mem_read32(ctx, CHARACTER_MANAGER);
         int row = shared_move(ctx, ctx->r[0], ctx->r[1], &count);
         ctx->r[0] = row < 0 || !manager ? 0 : mem_read32(ctx, mem_read32(ctx, manager + MANAGER_MOVES) + row * MOVE_ROW + MOVE_ID);

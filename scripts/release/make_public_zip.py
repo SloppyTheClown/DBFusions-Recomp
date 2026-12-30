@@ -1,4 +1,4 @@
-"""Makes the zip of a public release from _Releases/DragonBallFusions, without ROMs, and checks it.
+"""Makes the zip of a public release from _Releases/public/DragonBallFusions, without ROMs, and checks it.
 
     python scripts/release/make_public_zip.py          after scripts/update_release.sh --public; docs/releasing.md has the whole way
 
@@ -31,7 +31,7 @@ def stop(message):
     raise SystemExit(f'error: {message}')
 
 
-release = port_paths.RELEASE
+release = port_paths.PUBLIC_RELEASE
 files = [*FILES, 'licenses/LICENSE.txt', 'licenses/THIRD_PARTY.md',
          *(f'licenses/{path.name}' for path in sorted((port_paths.PORT / 'licenses').iterdir()) if path.is_file())]
 source = {'recomplauncher.json': port_paths.PORT / 'recomplauncher.json', 'licenses/LICENSE.txt': port_paths.PORT / 'LICENSE', 'licenses/THIRD_PARTY.md': port_paths.PORT / 'THIRD_PARTY.md'}

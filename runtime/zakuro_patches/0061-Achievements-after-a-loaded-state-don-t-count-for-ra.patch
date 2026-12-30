@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 05:47:00 -0500
+Subject: [PATCH] Achievements after a loaded state don't count for rankings
+
+---
+ crates/zakuro-core/src/state/mod.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/crates/zakuro-core/src/state/mod.rs b/crates/zakuro-core/src/state/mod.rs
+index 7668e16..41c8848 100644
+--- a/crates/zakuro-core/src/state/mod.rs
++++ b/crates/zakuro-core/src/state/mod.rs
+@@ -178,6 +178,7 @@ impl System {
+         }
+ 
+         // all of it read, the console takes it
++        crate::cheats::scripts::achievements::casual("save_state");
+         let phys = &mut self.memory.phys;
+         for (memory, store) in memories.iter().zip([&mut phys.fcram, &mut phys.vram, &mut phys.dsp_ram, &mut phys.axi_wram]) {
+             store.copy_from_slice(memory);

@@ -32,3 +32,17 @@ eu-1.0.0	507244	500CAC	4	the StreetPass sender 5071E4 after its call of 12DD18, 
 eu-1.0.0	56F6C4	5687FC	4	deletes the read StreetPass messages, where 506C10 jumps to; without the update all at once instead of one by one
 jp-1.0.0	507244	501A88	4	the StreetPass sender 5071E4 after its call of 12DD18, the only call followed by cmp r0,#0; moveq r0,#7 outside of 56F708
 jp-1.0.0	56F6C4	567310	4	deletes the read StreetPass messages, where 506C10 jumps to; without the update all at once instead of one by one
+jp-1.0.0	3D6494	3DB2D0	264	the fusion screen, collects the fusions of the character: the same instructions but for +2F8 instead of +2FC
+jp-1.0.0	3D659C	3DB3D8	592	the fusion screen, hangs them into a tree: the same instructions but for +2F8 instead of +2FC
+jp-1.0.0	3946F8	39BA44	588	opens the page "Special Move Storage": the same instructions but for +C30 instead of +C34 and +50 in the menu
+1.0.0	501AC4	4708B8	4	the saving 5019F0 after its call of 156D18, the only place with the same ten instructions
+jp-1.0.0	501AC4	4FE198	4	the saving 5019F0 after its call of 156D18, the only place with the same ten instructions
+1.0.0	3814BC	2FA6D0	4	the list of 381398 asks 58F3B8 only there, never 591654: the return of that call, so this one never comes up
+eu-1.0.0	3814BC	3807C0	4	the list of 381398 asks 58F3B8 only there, never 591654: the return of that call, so this one never comes up
+jp-1.0.0	3814BC	389D70	4	the list of 381398 leaves nobody out there and asks nothing: an address in it no call returns to, so this one never comes up
+jp-1.0.0	3829DC	38B25C	4	the other way of sorting 3828E8 after its call of 591654 (there 588C60): the same instructions around it, other registers
+jp-1.0.0	382954	38B1D8	4	the other way of sorting 3828E8: where that function begins, its call of 591654 (3829DC / 38B25C) is 88 / 84 behind it
+1.0.0	39261C	30BC10	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
+eu-1.0.0	39261C	391128	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
+jp-1.0.0	39261C	39A188	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
+jp-2.2.0	39261C	3A41A8	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice

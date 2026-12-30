@@ -9,6 +9,7 @@ use std::sync::Arc;
 use egui::{Color32, RichText, Vec2};
 use zakuro_fs::{Cia, FsError, NcchHeader, Ncsd, RomImage, Title, TitleKind, Update};
 
+use crate::file_browser::{Chosen, FileBrowser};
 use crate::menus::Action;
 use crate::release;
 use zakuro_core::mods::packages::given_files;
@@ -337,6 +338,10 @@ pub struct SetupScreen {
     /// why the last files weren't added
     note: Option<String>,
     steam: ToSteam,
+    /// the window about it over a running game, from the menu
+    steam_asked: bool,
+    /// the list for choosing files with a controller, while it's open
+    browser: Option<FileBrowser>,
 }
 
 /// the Add to Steam button
@@ -354,6 +359,12 @@ enum ToSteam {
 /// the script that adds the game to Steam. None outside a release
 fn steam_script() -> Option<PathBuf> {
     release::root().map(|root| root.join("tools").join("Add_To_Steam.bat")).filter(|script| cfg!(windows) && script.is_file())
+}
+
+/// does the game's menu offer it: not from a launcher, nor when Steam started the game, as closing Steam would end it
+pub fn can_add_to_steam() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| !release::launcher() && !on_linux() && std::env::var_os("SteamGameId").is_none() && steam_script().is_some())
 }
 
 /// does this Windows program run on Linux, in Wine or Steam's Proton? The script needs Windows' PowerShell
@@ -416,6 +427,24 @@ impl SetupScreen {
         self.problem = Some(problem);
     }
 
+    /// Add files with a controller: a list of our own, as the system's window doesn't take one
+    pub fn browse(&mut self) {
+        self.browser = Some(FileBrowser::new(GAME_ENDINGS.iter().copied().chain([UPDATE_ENDING]).collect()));
+    }
+
+    /// the controller's back button: false when there was nothing to go back from
+    pub fn back(&mut self) -> bool {
+        match &mut self.browser {
+            Some(browser) => {
+                if !browser.back() {
+                    self.browser = None;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// copies the player's files into roms\, they stay where they were
     pub fn add(&mut self, files: Vec<PathBuf>) {
         if self.adding.is_some() || files.is_empty() {
@@ -464,6 +493,31 @@ impl SetupScreen {
                 false
             }
         }
+    }
+
+    pub fn ask_about_steam(&mut self) {
+        self.steam_asked = true;
+        // the click in the menu was the first one already. What runs goes on
+        if !matches!(self.steam, ToSteam::Running(_)) {
+            self.steam = ToSteam::Asked;
+        }
+    }
+
+    /// the same over a running game: the first window doesn't come again after the first Play, and on a Steam Deck in Desktop Mode
+    /// the controls only reach a game that Steam started (user 2026-12-29)
+    pub fn steam_window(&mut self, ctx: &egui::Context) {
+        if !self.steam_asked {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Add to Steam").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).default_width(300.0).show(ctx, |ui| {
+            ui.vertical_centered(|ui| self.steam_ui(ui));
+            if matches!(self.steam, ToSteam::Done(Ok(_))) {
+                ui.label("Save, quit, and start the game from Steam to play with its controller settings.");
+            }
+        });
+        // "Don't add it" closes it too
+        self.steam_asked = open && !matches!(self.steam, ToSteam::Offered);
     }
 
     /// the button that adds the game to Steam, the question before it and what came of it
@@ -516,16 +570,36 @@ impl SetupScreen {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+    /// covered: something else is open over it, which has the controller. hint: which of its buttons do what, when one is used
+    pub fn ui(&mut self, ui: &mut egui::Ui, covered: bool, hint: Option<String>) -> Vec<Action> {
         let mut actions = Vec::new();
         let problem = self.problem.clone().unwrap_or(Problem::NoGame);
+        if let Some(hint) = hint {
+            egui::Panel::bottom("controller").show(ui, |ui| ui.label(RichText::new(hint).weak()));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
+            if covered {
+                ui.disable();
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(560.0);
                     ui.add_space(24.0);
                     ui.label(RichText::new(release::NAME).weak());
                     ui.add_space(4.0);
+                    if let Some(browser) = &mut self.browser {
+                        ui.label(RichText::new("Add files").size(24.0).strong());
+                        ui.add_space(8.0);
+                        let chosen = browser.ui(ui, |ui, text| scrolled_to(ui.add_sized([520.0, 28.0], egui::Button::new(text).truncate())).clicked());
+                        if chosen.is_some() {
+                            self.browser = None;
+                        }
+                        if let Some(Chosen::File(file)) = chosen {
+                            self.add(vec![file]);
+                        }
+                        ui.add_space(24.0);
+                        return;
+                    }
                     ui.label(RichText::new(problem.heading()).size(24.0).strong());
                     ui.add_space(8.0);
                     ui.label(problem.explanation());
@@ -542,6 +616,10 @@ impl SetupScreen {
                         buttons(ui, &problem, self.own, &self.regions, &mut actions);
                         if problem.about_files() {
                             self.steam_ui(ui);
+                        }
+                        // it was alone in the window's corner (user 2026-12-30)
+                        if crate::console_window::folder().is_some() && wide_button(ui, "Nintendo 3DS…") {
+                            actions.push(Action::Console);
                         }
                         for (text, action) in [("Settings", Action::OpenSettings), ("Quit", Action::Quit)] {
                             if wide_button(ui, text) {
@@ -567,7 +645,15 @@ const GREY: Color32 = Color32::from_rgb(165, 165, 165);
 const ORANGE: Color32 = Color32::from_rgb(240, 150, 90);
 
 fn wide_button(ui: &mut egui::Ui, text: &str) -> bool {
-    ui.add_sized([260.0, 30.0], egui::Button::new(text)).clicked()
+    scrolled_to(ui.add_sized([260.0, 30.0], egui::Button::new(text))).clicked()
+}
+
+/// the window scrolls to a button that a controller or the arrow keys come to
+fn scrolled_to(button: egui::Response) -> egui::Response {
+    if button.gained_focus() {
+        button.scroll_to_me(Some(egui::Align::Center));
+    }
+    button
 }
 
 fn instructions(ui: &mut egui::Ui, files: &[Checked]) {

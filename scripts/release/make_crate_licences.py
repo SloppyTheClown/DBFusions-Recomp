@@ -1,6 +1,7 @@
 """Writes licenses/rust-crates.txt: every Rust library in the released program, with its licence texts.
 
     python scripts/release/make_crate_licences.py      after scripts/port.sh, run it again when Cargo.lock changed
+    python scripts/release/make_crate_licences.py --linux      the same for the AppImage, scripts/linux/rust-crates.txt, after scripts/linux/build.py
 
 Texts that are the same are written once. A library that ships no licence file is listed with its authors and the licence it declares.
 """
@@ -13,14 +14,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import port_paths
 
-TARGET = 'x86_64-pc-windows-msvc'
+LINUX = '--linux' in sys.argv
+TARGET = 'x86_64-unknown-linux-gnu' if LINUX else 'x86_64-pc-windows-msvc'
 NAMES = ('licen', 'copying', 'unlicense', 'notice', 'copyright', 'ofl')
-OUT = port_paths.PORT / 'licenses/rust-crates.txt'
+OUT = port_paths.PORT / ('scripts/linux/rust-crates.txt' if LINUX else 'licenses/rust-crates.txt')
+PROJECT = port_paths.WORK / ('linux/port' if LINUX else 'port')
 
 
 def cargo(*arguments):
     environment = {name: value for name, value in os.environ.items() if name != 'CC'}      # CC is Zig in our shell scripts
-    done = subprocess.run(['cargo', *arguments], cwd=port_paths.WORK / 'port', env=environment, capture_output=True, text=True, encoding='utf-8')
+    done = subprocess.run(['cargo', *arguments], cwd=PROJECT, env=environment, capture_output=True, text=True, encoding='utf-8')
     if done.returncode:
         raise SystemExit(f'error: cargo {arguments[0]}: {done.stderr[-400:]}')
     return done.stdout

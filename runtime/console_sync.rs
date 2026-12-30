@@ -855,7 +855,13 @@ fn text_of(bytes: &[u8]) -> String {
 fn end_of(words: &[u8]) -> End {
     let text = String::from_utf8_lossy(words.get(1..).unwrap_or_default()).into_owned();
     match words.first() {
-        Some(0) => End::Installed,
+        Some(0) => {
+            // from the updater 1.3.0 on: how long the parts took there, the ones before say the build's name
+            if text.starts_with("SD card") {
+                log::info!("3DS: {text}");
+            }
+            End::Installed
+        }
         Some(1) => End::UpToDate,
         Some(2) => End::Refused(text),
         _ => End::Failed(text),

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Tue, 29 Dec 2026 05:25:14 -0500
+Subject: [PATCH] Add to Steam from the menu of a running game
+
+---
+ crates/zakuro/src/lib.rs   |  2 ++
+ crates/zakuro/src/menus.rs | 14 +++++++++++++-
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 068977d..9af2918 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1917,6 +1917,7 @@ impl App {
+             Action::InstallUpdate => self.install_update(event_loop),
+             Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
+             Action::Console => self.console.open(),
++            Action::AddToSteam => self.setup.ask_about_steam(),
+             Action::ShowConsoleFolder(folder) => {
+                 if std::fs::create_dir_all(&folder).is_ok() {
+                     show_folder(&folder);
+@@ -2703,6 +2704,7 @@ impl App {
+                         actions.extend(menus.top_bar(ui.ctx(), fps, fast, stopped, single));
+                     }
+                     actions.extend(menus.game(ui, name, program_id, fps.filter(|_| !bar), *without_update, *other_version, fast && !bar, own, paused, updater, saved.as_deref()));
++                    setup.steam_window(ui.ctx());
+                     match map {
+                         Some((top, ShownMap::Field)) if map_is_large => radar::paint_beside(ui.ctx(), top, points),
+                         Some((top, map)) if map_is_large => radar::Radar::large(top, map).paint(case, ui.ctx(), points, 1.0),
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index ad94a5c..5750617 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -49,6 +49,8 @@ pub enum Action {
+     ShowReleases,
+     /// open the window that sends the console build to a 3DS
+     Console,
++    /// ask if the game should be added to Steam
++    AddToSteam,
+     /// show the folder for the console build, or the one with the backups of its save
+     ShowConsoleFolder(PathBuf),
+     /// recompile these games of the library, one after another
+@@ -874,7 +876,17 @@ impl Menus {
+                 if crate::console_window::folder().is_some() && wide(ui, "Nintendo 3DS…") {
+                     actions.push(Action::Console);
+                 }
+-                if wide(ui, "Multiplayer") {
++                // in one row: the menu is as high as the window at its first size already
++                if crate::setup_screen::can_add_to_steam() {
++                    ui.horizontal(|ui| {
++                        if ui.add_sized([98.0, 28.0], egui::Button::new("Multiplayer")).clicked() {
++                            self.multiplayer_open = true;
++                        }
++                        if ui.add_sized([98.0, 28.0], egui::Button::new("Add to Steam")).clicked() {
++                            actions.push(Action::AddToSteam);
++                        }
++                    });
++                } else if wide(ui, "Multiplayer") {
+                     self.multiplayer_open = true;
+                 }
+                 if ui

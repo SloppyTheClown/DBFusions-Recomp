@@ -27,11 +27,7 @@ ROW_SIZES = {f'{PARAM}part_{kind}.bin': 0x1C for kind in modpack.PART_KINDS} | {
     f'{PARAM}part_vhair.bin': 0xF4, f'{PARAM}make_hair_param.bin': 0x30, f'{PARAM}base_param.bin': 0x54}
 
 
-def game_file(path):
-    for archive in (PATCH, common.BASE):
-        if path in Cpk(archive).files:
-            return Cpk(archive).read(path)
-    raise SystemExit(f'the game has no {path}')
+game_file = common.game_file
 
 
 def look_path(character):
@@ -65,7 +61,7 @@ def numbers(folder):
 
 
 def all_expected(folder, left_out=()):
-    files, root = common.expected(folder), Reference(Cpk(PATCH).read(ROOT))
+    files, root = common.expected(folder), Reference(game_file(ROOT))
     library, slots, others = modpack.Library(folder), numbers(folder), {}
     for entry in library.entries:
         mod = library.packages[entry['id']]
@@ -121,6 +117,7 @@ def all_expected(folder, left_out=()):
                     look[:] = mod.read(item)
                 for kind, value in item.get('parts', {}).items():
                     struct.pack_into('<I', look, 0xF8 + 4 * modpack.LOOK_PARTS.index(kind), 0xFFFFFFFF if value == 'none' else resolve(value))
+                shown_parts(look, {kind: root.get(f'{PARAM}part_v{kind}.bin') for kind in ('body', 'leg', 'hair', 'face')})
         for item in mod.items:
             for row in item['rows'] if item['type'] == 'rows' else ():
                 at = root.row(item['table'], resolve(row['id']))
@@ -131,6 +128,24 @@ def all_expected(folder, left_out=()):
     if root.changed:
         files[ROOT] = (root.finish(), 'replace')
     return files
+
+
+def shown_parts(look, tables):
+    """A look with its body, legs, hair and face as part_v* ids: only those have a priority when the created hero does an EX fusion.
+    tables: {kind: bytearray of part_v<kind>.bin}, a part without a row there gets one. Written apart from parts.rs."""
+    for kind in ('body', 'leg', 'hair', 'face'):
+        at, table = 0xF8 + 4 * modpack.LOOK_PARTS.index(kind), tables[kind]
+        part, = struct.unpack_from('<I', look, at)
+        if part == 0xFFFFFFFF or part & 15 != modpack.LOOK_PARTS.index(kind) + 1:
+            continue
+        row = next((table[row:row + 0xF4] for row in range(0, len(table), 0xF4) if struct.unpack_from('<I', table, row)[0] == part + 7), None)
+        if row is None:
+            seventh = part if kind == 'hair' else 0xFFFFFFFF
+            row = struct.pack('<6I', part + 7, 0, 0x01010100, 0x01010101, 0x00010101, 0) + struct.pack('<7I', *[part] * 6, seventh)
+            row += struct.pack('<I', 6 if kind == 'body' else 0xFFFFFFFF) + bytes(0x18) + struct.pack('<II', kind != 'face', 0)
+            table += row + struct.pack('<39f', *[-1.0] * 39)
+        if set(struct.unpack_from('<6I', row, 0x18)) == {part}:
+            struct.pack_into('<I', look, at, part + 7)
 
 
 def with_items(path, number, items, files=None, **changes):
@@ -196,7 +211,7 @@ def given(paths):
 def made_up():
     folder = data_folder('made_up')
     mods = folder / 'mods'
-    root = Cpk(PATCH).read(ROOT)
+    root = game_file(ROOT)
     base = struct.unpack_from('<I', jarc_pack.read_path(root, f'{PARAM}base_param.bin'), 0x54)[0]
     vhair = jarc_pack.read_path(root, f'{PARAM}part_vhair.bin')
     like = part_id.name(struct.unpack_from('<I', vhair, 0xF4 * 3 + 0x18)[0])

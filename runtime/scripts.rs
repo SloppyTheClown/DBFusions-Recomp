@@ -14,6 +14,9 @@ use super::{mapped, read, write, CodeRanges};
 use crate::mods::packages::shared_content;
 use crate::System;
 
+#[path = "achievements.rs"]
+pub mod achievements;
+
 // SUPPLIED: &[(file name, text)], written by fix_zakuro.py from cheats/lua
 include!("supplied_scripts.rs");
 
@@ -44,8 +47,12 @@ const JOIN_VARIABLE: &str = "FUSIONS_JOIN";
 const JOIN_EVERY: u64 = 15;
 /// how often qr.step (library.lua) looks whether the game that runs has what the QR codes gave, in frames
 const QR_EVERY: u64 = 60;
+/// how often fusion.step (fusion.lua) looks at the open menu, in frames: some pages are there for a few only
+const FUSION_EVERY: u64 = 1;
 /// how often the teams are compared w/ what the others in the room have, in frames
 const SHARED_EVERY: u64 = 30;
+/// how often achievements.step (achievements.lua) looks at the save, in frames: it counts the characters bit by bit, all of them in 8 steps
+const ACHIEVEMENTS_EVERY: u64 = 15;
 
 /// one script file
 pub struct File {
@@ -92,6 +99,10 @@ pub struct Scripts {
     joins_done: bool,
     /// the library has no qr.step (another game's, or a player's own), or it stopped
     qr_done: bool,
+    /// there's no fusion.step, or it stopped
+    fusion_done: bool,
+    /// there's no achievements.step, or it stopped
+    achievements_done: bool,
     /// the player is in a room: cheats and the Save Editor do nothing there
     pub in_room: bool,
     /// what isn't the same for everyone in the room, and which state of the room that is from (Link::contents_changed)
@@ -372,6 +383,45 @@ thread_local! {
     static INSTRUCTIONS: Cell<u32> = const { Cell::new(0) };
     static PRINTED: Cell<u32> = const { Cell::new(0) };
     static REGISTERED: RefCell<Vec<Registered>> = const { RefCell::new(Vec::new()) };
+    /// the question a script asks the player (game.ask), and the answer once there is one
+    static QUESTION: RefCell<Option<(String, Option<bool>)>> = const { RefCell::new(None) };
+}
+
+/// for tests without a window, which answer a script's questions at once: "yes" or "no"
+const ANSWER_VARIABLE: &str = "FUSIONS_ANSWER";
+
+/// the question to show the player, the game waits meanwhile. The first line is the question, the others explain it
+pub fn question() -> Option<String> {
+    QUESTION.with_borrow(|question| question.as_ref().filter(|(_, answer)| answer.is_none()).map(|(text, _)| text.clone()))
+}
+
+/// what the player answered
+pub fn answer(yes: bool) {
+    QUESTION.with_borrow_mut(|question| {
+        if let Some((_, answer)) = question {
+            *answer = Some(yes);
+        }
+    });
+}
+
+/// game.ask: nil until the player has answered, then yes or no, once. Another question takes the place of one nobody answered
+fn ask(text: String) -> Option<bool> {
+    if let Ok(answer) = std::env::var(ANSWER_VARIABLE) {
+        log::info!("script asks: {text:?}, the test says {answer}");
+        return Some(answer == "yes");
+    }
+    QUESTION.with_borrow_mut(|question| match question {
+        Some((asked, Some(answer))) if *asked == text => {
+            let answer = *answer;
+            *question = None;
+            Some(answer)
+        }
+        Some((asked, None)) if *asked == text => None,
+        _ => {
+            *question = Some((text, None));
+            None
+        }
+    })
 }
 
 /// the folder of a title's scripts
@@ -538,7 +588,29 @@ fn functions(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     game.set("wait", lua.create_function(|_, reason: Option<String>| wait::<()>(reason.unwrap_or_else(|| "the game isn't there yet".into())))?)?;
+    game.set("ask", lua.create_function(|_, text: String| Ok(ask(text)))?)?;
     game.set("version", crate::version::own())?;
+    game.set(
+        "achievement",
+        lua.create_function(|_, (name, earlier): (String, bool)| {
+            achievements::event(&name, earlier);
+            Ok(())
+        })?,
+    )?;
+    game.set(
+        "save_loaded",
+        lua.create_function(|_, ()| {
+            achievements::save_loaded();
+            Ok(())
+        })?,
+    )?;
+    game.set(
+        "presence",
+        lua.create_function(|_, text: String| {
+            achievements::presence(&text);
+            Ok(())
+        })?,
+    )?;
     globals.set("game", game)?;
 
     let pad = lua.create_table()?;
@@ -707,7 +779,7 @@ impl Scripts {
     }
 
     pub(super) fn any_on(&self) -> bool {
-        self.cheats.iter().any(|cheat| cheat.on) || !self.joins_done || !self.qr_done || self.editor_request.is_some()
+        self.cheats.iter().any(|cheat| cheat.on) || !self.joins_done || !self.qr_done || self.editor_request.is_some() || achievements::wanted()
     }
 
     /// the Save Editor window asks for something; it's done in the next frame, or when the save is there, and answered
@@ -748,6 +820,7 @@ impl Scripts {
                 return;
             }
             crate::save_backups::before_editor(&system.services.fs.user_dir);
+            achievements::casual("save_editor");
         }
         INSTRUCTIONS.set(0);
         WAITS.take();
@@ -830,7 +903,7 @@ impl Scripts {
                 self.not_shared.clear();
                 self.refused_teams = None;
                 shared_content::tell_game(0, &self.not_shared);
-                shared_content::tell_numbers(&[]);
+                shared_content::tell_numbers(&[], &mut self.not_shared);
             }
             return;
         };
@@ -840,7 +913,7 @@ impl Scripts {
             let (own, others) = (shared_content::own(), room.contents());
             self.not_shared = shared_content::not_shared(&own, &others);
             let numbers = shared_content::numbers(&own, &others);
-            shared_content::tell_numbers(&numbers);
+            shared_content::tell_numbers(&numbers, &mut self.not_shared);
             if !numbers.is_empty() {
                 log::info!("room: {} characters and parts of mods have another number there: {numbers:X?}", numbers.len());
             }
@@ -898,6 +971,18 @@ impl Scripts {
         }
         if !self.qr_done && frame % QR_EVERY == 0 {
             self.qr_done = self.library_step(system, ranges, "qr", Vec::new());
+        }
+        if !self.fusion_done && frame % FUSION_EVERY == 0 {
+            self.fusion_done = self.library_step(system, ranges, "fusion", Vec::new());
+        }
+        if achievements::wanted() {
+            achievements::frame();
+            if self.cheats.iter().any(|cheat| cheat.on) || system.cheats.iter().any(|cheat| cheat.enabled && !cheat.builtin) {
+                achievements::casual("cheats");
+            }
+            if !self.achievements_done && frame % ACHIEVEMENTS_EVERY == 0 {
+                self.achievements_done = self.library_step(system, ranges, "achievements", Vec::new());
+            }
         }
         if frame % SHARED_EVERY == 0 {
             self.compare_with_room(system, ranges);
@@ -962,7 +1047,7 @@ mod tests {
         for file in &scripts.files {
             assert_eq!(file.error, None, "{}", file.name);
         }
-        assert_eq!(scripts.cheats.len(), 248);
+        assert_eq!(scripts.cheats.len(), 249);
         for cheat in &mut scripts.cheats {
             cheat.on = true;
             cheat.every = 1;
@@ -975,13 +1060,30 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// a question stays until it is answered, gives its answer once, and makes room for the next one
+    #[test]
+    fn questions_are_asked_and_answered() {
+        let ask = |text: &str| ask(text.to_owned());
+        assert_eq!(question(), None);
+        assert_eq!(ask("Clothes?"), None);
+        assert_eq!((ask("Clothes?"), question().as_deref()), (None, Some("Clothes?")));
+        answer(true);
+        assert_eq!(question(), None);
+        assert_eq!(ask("Clothes?"), Some(true));
+        assert_eq!(ask("Clothes?"), None, "asked anew");
+        assert_eq!((ask("Moves?"), question().as_deref()), (None, Some("Moves?")));
+        answer(false);
+        assert_eq!(ask("Moves?"), Some(false));
+        assert_eq!(question(), None);
+    }
+
     #[test]
     fn players_files_replace_and_come_back() {
         let folder = temporary("own");
         let mut scripts = Scripts::load(folder.clone(), true);
         let supplied = scripts.files.iter().find(|file| file.name != LIBRARY).unwrap().name.clone();
         scripts.save_file(&supplied, "cheat{name='Mine', run=function() end}").unwrap();
-        assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine") && scripts.cheats.len() < 248);
+        assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine") && scripts.cheats.len() < 249);
         let index = scripts.cheats.iter().position(|cheat| cheat.name == "Mine").unwrap();
         scripts.set_on(index, true).unwrap();
         scripts.save_file(&supplied, "cheat{").unwrap();
@@ -990,7 +1092,7 @@ mod tests {
         scripts.save_file(&supplied, "cheat{name='Mine', run=function() end}").unwrap();
         assert!(scripts.cheats.iter().any(|cheat| cheat.name == "Mine" && cheat.on));
         scripts.delete_file(&supplied).unwrap();
-        assert_eq!(scripts.cheats.len(), 248);
+        assert_eq!(scripts.cheats.len(), 249);
         assert!(scripts.save_file("../out.lua", "").is_err());
         assert_eq!(file_name("../My cheat.lua").as_deref(), Some("My cheat.lua"));
         std::fs::remove_dir_all(folder).unwrap();

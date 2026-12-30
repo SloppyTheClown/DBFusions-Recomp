@@ -384,12 +384,16 @@ impl CharacterPage {
             });
             ui.add_space(4.0);
             let error = &mut self.error;
+            let mut fuse = false;
             ui.push_id(&one.key.clone(), |ui| match tab.tab {
                 Tab::Strength => strength(ui, one, &game, error),
                 Tab::Look => look(ui, one, &people, &own_parts, error),
-                Tab::Fusion if !one.is_change => fusion(ui, one, &people, error),
+                Tab::Fusion if !one.is_change => fuse = fusion(ui, one, &people, error),
                 _ => basics(ui, one, &game, &mut self.voice, self.rom.as_deref(), subject.filter(|_| self.rom.is_some()).map(|subject| (&mut self.list_pictures, subject)), error),
             });
+            if let (true, true, Some(data_dir)) = (fuse, tab.draft.has_pair(tab.shown), DATA_DIR.get()) {
+                self.error = tab.draft.fuse(&game, tab.shown, data_dir).err();
+            }
         });
         if let (Some(rom), Some(data_dir)) = (&self.rom, DATA_DIR.get()) {
             let tab = &self.tabs[index];
@@ -1063,7 +1067,8 @@ fn look(ui: &mut Ui, one: &mut Edited, people: &People, own_parts: &[Vec<String>
     ui.weak("The game draws the small picture of the bottom screen itself the first time it starts with the character. Until then it shows the one of the character it is based on.");
 }
 
-fn fusion(ui: &mut Ui, one: &mut Edited, people: &People, error: &mut Option<String>) {
+/// true: it is to become what a freeform fusion of its pair is
+fn fusion(ui: &mut Ui, one: &mut Edited, people: &People, error: &mut Option<String>) -> bool {
     let game = people.game;
     load_from(ui, "load fusion", game, error, |from| one.load_fusions(game, from));
     let mut is_fusion = one.is_fusion();
@@ -1073,9 +1078,41 @@ fn fusion(ui: &mut Ui, one: &mut Edited, people: &People, error: &mut Option<Str
     if is_fusion != one.is_fusion() {
         one.set_fusion(game, is_fusion);
     }
-    if !one.is_fusion() {
-        return;
+    let mut fuse = false;
+    if one.is_fusion() {
+        let who = |one: &Edited| one.fusions.first().map(|pair| (pair.first.clone(), pair.second.clone()));
+        let before = who(one);
+        fuse = pairs_of(ui, one, people);
+        // a new character nobody worked on yet starts as what the game would make of the two (user 2026-12-28)
+        fuse |= who(one) != before && one.is_untouched();
     }
+    // the game doesn't fuse somebody who is fused already, not with the player either
+    if !one.is_change && !one.is_fusion() {
+        with_hero(ui, one, people);
+    }
+    fuse
+}
+
+/// what the created hero needs for an EX fusion with a new character
+fn with_hero(ui: &mut Ui, one: &mut Edited, people: &People) {
+    ui.add_space(10.0);
+    ui.strong(format!("{} and the player's own character", one.name));
+    ui.weak("The two can always do an EX fusion. Normally it needs nothing but the energy, as much as with the character this one is based on.");
+    let mut own = one.with_hero.is_some();
+    ui.checkbox(&mut own, "Choose what it needs");
+    if own != one.with_hero.is_some() {
+        one.set_with_hero(people.game, own);
+    }
+    if let Some(pair) = &mut one.with_hero {
+        ui.push_id("with hero", |ui| egui::Frame::group(ui.style()).show(ui, |ui| this_pair(ui, pair, people, false)));
+        ui.weak("In a requirement the first one is the player's character.");
+    }
+}
+
+/// who becomes this one; true: it is to be filled in anew from the first pair
+fn pairs_of(ui: &mut Ui, one: &mut Edited, people: &People) -> bool {
+    let mut fuse = false;
+    let game = people.game;
     let (mut gone, pairs) = (None, one.fusions.len());
     let who = one.name.clone();
     for (index, pair) in one.fusions.iter_mut().enumerate() {
@@ -1088,7 +1125,7 @@ fn fusion(ui: &mut Ui, one: &mut Edited, people: &People, error: &mut Option<Str
                         gone = Some(index);
                     }
                 });
-                this_pair(ui, pair, people);
+                this_pair(ui, pair, people, true);
             });
         });
     }
@@ -1096,15 +1133,22 @@ fn fusion(ui: &mut Ui, one: &mut Edited, people: &People, error: &mut Option<Str
         one.fusions.remove(index);
     }
     ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        fuse = ui.button("Fill in from the first pair").on_hover_text("Strength, skills, moves, look and colours as a freeform fusion of the two has them. What you changed there is lost.").clicked();
+        ui.weak("A new character gets this by itself when you choose the two.");
+    });
     if pairs < MOST_FUSIONS && ui.button("Add another pair").on_hover_text("Other characters that become the same one.").clicked() {
         one.add_pair(game);
     }
+    fuse
 }
 
-fn this_pair(ui: &mut Ui, pair: &mut Fusion, people: &People) {
+/// choose: who the two are can be chosen here
+fn this_pair(ui: &mut Ui, pair: &mut Fusion, people: &People, choose: bool) {
     let game = people.game;
     egui::Grid::new("pair").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        for (name, who) in [("First", &mut pair.first), ("Second", &mut pair.second)] {
+        let two = [("First", &mut pair.first), ("Second", &mut pair.second)];
+        for (name, who) in two.into_iter().filter(|_| choose) {
             row(ui, name, |ui| {
                 if let Some(chosen) = pick(ui, name, &people.name(who), people.all()) {
                     *who = chosen;
@@ -1285,6 +1329,34 @@ mod tests {
         }
         println!("{}", cast_text(&other, Some(&game)));
         assert!(other.models.iter().all(|model| game.wearers_of_model(model).next().is_some()), "a model nobody wears");
+    }
+
+    /// w/ the real game: GAME_ROM=<game.3ds> DATA=<data folder with the mods> FUSIONS=<list.json> MADE=<new zip>: makes a package of
+    /// freeform-like fusions. The list: {"name", "description", "fusions": [["Krillora", "0x250", "@<mod>/<key>"], ...]}
+    #[test]
+    #[ignore]
+    fn real_fusions_of_mods_can_be_made() {
+        let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let game = read_game(&path("GAME_ROM")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&std::fs::read(path("FUSIONS")).unwrap()).unwrap();
+        let mut draft = Draft::new();
+        draft.details.name = list["name"].as_str().unwrap().into();
+        draft.details.description = list["description"].as_str().unwrap().into();
+        for (index, fusion) in list["fusions"].as_array().unwrap().iter().enumerate() {
+            let [name, first, second] = [0, 1, 2].map(|at| fusion[at].as_str().unwrap());
+            draft.add(&game, 0x250, name).unwrap();
+            draft.characters[index].set_fusion(&game, true);
+            let pair = &mut draft.characters[index].fusions[0];
+            (pair.first, pair.second) = (first.into(), second.into());
+            draft.fuse(&game, index, &path("DATA")).unwrap();
+            let one = &draft.characters[index];
+            println!("{name}: rank {}, {} moves, {:?}", one.get(5), one.moves.len(), (0..SLOTS.len()).map(|slot| one.part(slot)).collect::<Vec<_>>());
+        }
+        let mut others = Vec::new();
+        for id in list["needs"].as_object().unwrap() {
+            others.push(Other { id: id.0.clone(), name: id.1.as_str().unwrap().into(), ..Other::default() });
+        }
+        draft.save(&game, &others, &path("MADE")).unwrap();
     }
 
     /// w/ the real game: GAME_ROM=<game.3ds> MOD_PACKAGES=<folder of zips> MADE=<empty folder>; what it makes can be looked at there
