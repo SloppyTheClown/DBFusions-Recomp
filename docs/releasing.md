@@ -21,6 +21,7 @@
    and lands beside the zip. Its `recomplauncher.json` is the same file with the Linux program. When libraries changed: `python scripts/release/make_crate_licences.py --linux`.
 5. On GitHub, draft a release with the tag `v<version>`, as a full release: RecompLauncher treats a pre-release as a beta. Write what changed (players see that text in the
    update window) and attach the zip and the AppImage. Publish it.
+   The highlights picture shows features only, one box per category (several pictures may share one); bug fixes and layout fixes get none.
 
 The updater in older versions takes the first attached `.zip` whose name contains `windows`, checks it against the SHA-256 GitHub
 gives for it, and replaces the program and `tools\`. It never touches `roms\`, `documents\`, `logs\` or `save_backups\`.

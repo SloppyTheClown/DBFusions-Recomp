@@ -9,7 +9,8 @@ RecompLauncher has achievements of its own, "Recomp Achievements" (open beta). I
 | `docs/recomplauncher-achievements.json` | our list: which event is which achievement, with title, points and picture |
 | `tests/achievements_test.py` | list and script against each other, and a run of the game with a stand-in for the launcher |
 
-* **The list isn't in the program.** It goes to the launcher's website: in their developer hub, PC recomps, Achievements. Until then nothing shows up.
+* **The list isn't in the program.** It goes to the launcher's website: the List Builder (https://recomplauncher.com/achievements/make), Import JSON, Save, Send for Review. It is live since 2026-12-30.
+  A change of ours has to be imported there again.
 * Never rename an event or give an id to another achievement: the launcher knows by them who has what.
 * "Beaten" is every `progression` achievement and the `win` one, "Mastered" is all of them.
 * **Ranked and Casual:** what happens while playing counts for rankings. After a cheat, the Save Editor or a loaded saved state the session is Casual, and what

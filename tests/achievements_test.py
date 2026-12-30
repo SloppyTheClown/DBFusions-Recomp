@@ -50,6 +50,7 @@ def check(good, what):
 def check_list():
     listed = json.loads(LIST.read_text("utf-8"))
     achievements = listed["achievements"]
+    check((listed.get("source"), listed.get("console")) == ("events", "3ds"), "source or console is missing: the website needs both")
     events = [achievement["event"] for achievement in achievements]
     check(len(set(events)) == len(events), "an event is in the list twice")
     check(len({achievement["id"] for achievement in achievements}) == len(achievements), "an id is in the list twice")
