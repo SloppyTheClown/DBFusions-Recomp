@@ -56,7 +56,7 @@ def publish(repo, name, version, releases, notes, files):
         stop(f'not of version {version}: {", ".join(wrong)}')
     if not any(file.name.endswith('-windows-x64.zip') for file in files):
         stop('the -windows-x64.zip is missing, which the updater looks for')
-    if run('git', 'branch', '--show-current', folder=repo) != BRANCH:
+    if run('git', 'rev-parse', '--abbrev-ref', 'HEAD', folder=repo) != BRANCH:
         stop(f'dev releases are made from the branch {BRANCH}')
     if run('git', 'status', '--porcelain', folder=repo):
         stop('there are changes that are not committed')

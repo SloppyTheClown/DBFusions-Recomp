@@ -64,7 +64,7 @@ fn read(''')],
 ''', '''    Ok(download_place(&release::app_image().ok_or("This copy is unpacked, get the new version from the releases on GitHub.")?))
 '''),
         ('''fn fetch(address''', '''/// beside the AppImage, so that it can take its place in one step
-fn download_place(image: &Path) -> PathBuf {
+fn download_place(image: &Path) -> std::path::PathBuf {
     let mut name = image.file_name().unwrap_or_default().to_owned();
     name.push(".update");
     image.with_file_name(name)
