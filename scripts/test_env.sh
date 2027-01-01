@@ -50,8 +50,12 @@ rustflags = [$flags]"
     [ "$(cat "$file" 2>/dev/null)" = "$text" ] || printf '%s\n' "$text" > "$file"
 }
 
+# Zig never empties its cache: too big (ZIG_CACHE_MAX_GB, default 40) = emptied before a build; never stops the build
+trim_zig_cache() { python -X utf8 "$port/scripts/trim_zig_cache.py" "$ZIG_LOCAL_CACHE_DIR" || true; }
+
 rbuild() {
     mkdir -p "$2"
+    trim_zig_cache
     printf '2.2.0\t%s\t%s\t%s\t%s\t-\n' "$GAME" "$GAME_CODE" "$GAME_EXHEADER" "$1" > "$2/versions.tsv"
     "$RECOMP_FUSIONS" build "$2/versions.tsv" "$2" > "$2.log" 2>&1
     echo "build exit $?"

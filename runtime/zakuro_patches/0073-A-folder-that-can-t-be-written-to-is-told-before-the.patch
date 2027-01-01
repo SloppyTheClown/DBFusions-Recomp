@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Thu, 31 Dec 2026 09:00:00 -0500
+Subject: [PATCH] A folder that can't be written to is told before the game
+
+It stopped on an error of its own in the middle, and the progress was lost.
+---
+ crates/zakuro/src/lib.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 94f6399..fdc5691 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1157,6 +1157,9 @@ impl App {
+         if self.linked.is_some() {
+             let game = setup_screen::check(&rom)?;
+             zakuro_core::version::set_game(game.id);
++            if let Some(dir) = self.data_dir.as_deref().filter(|_| self.options.headless.is_none()) {
++                setup_screen::can_save(dir)?;
++            }
+             let update = setup_screen::update_beside(&rom, game);
+             if self.options.headless.is_none() {
+                 match update {

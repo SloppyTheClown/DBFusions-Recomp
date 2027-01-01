@@ -19,8 +19,13 @@ use super::{characters, jarc, parts, textures, MAX_FILE};
 
 /// the CPKs the game reads, as mods on the web name the folder that stands for one
 const CPK_FOLDERS: [&str; 2] = ["DOF", "DOF_patch"];
-/// unpacked size of a download; the largest seen, a texture pack, has less
-const MAX_DOWNLOAD: u64 = 2 << 30;
+/// An archive may unpack to this many times its size. Pictures don't shrink (the 4K texture pack: 3.8 GB, unpacked 4.0), models to a
+/// fourth or so; one that is made to fill the drive shrinks up to a thousand times
+const MOST_TIMES: u64 = 10;
+/// but a small one always to this much
+const ALWAYS_UNPACKED: u64 = 2 << 30;
+/// a folder with more is no mod but a wrong choice, like a whole drive
+const LARGEST_FOLDER: u64 = 64 << 30;
 /// bsdtar opens zip, rar and 7z
 const ARCHIVES: [&str; 3] = ["zip", "rar", "7z"];
 const IGNORED: [&str; 3] = ["thumbs.db", "desktop.ini", ".ds_store"];
@@ -100,8 +105,8 @@ impl GameFiles {
         let (id, kind) = (word(look, LOOK_PARTS_AT + slot * 4), LOOK_KINDS[slot]);
         let Some(ids) = self.shown.get(&id) else { return plain_id(id, kind).into_iter().collect() };
         let column = match (look[RACE], look[GENDER]) {
-            (0 | 4, _) => 2,
-            (_, 0 | 1) => 1,
+            (4, _) => 2,
+            (_, 1) => 1,
             _ => 0,
         };
         let first = ids[if look[OTHER_PARTS] == 0 { column } else { column + 3 }];
@@ -308,6 +313,52 @@ impl Drop for Unpacked {
     }
 }
 
+/// how much an archive of this size may unpack to
+pub(super) fn most_unpacked(archive: u64) -> u64 {
+    archive.saturating_mul(MOST_TIMES).max(ALWAYS_UNPACKED)
+}
+
+fn too_large(most: u64) -> String {
+    format!("The download holds more than {:.1} GB, far more than a mod of its size should.", most as f64 / (1u64 << 30) as f64)
+}
+
+/// how much is in a folder by now. A file that is still being written has size 0 in its folder on Windows, only the file itself knows
+fn size_so_far(folder: &Path) -> u64 {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.map(|entry| match entry.metadata() {
+        Ok(about) if about.is_dir() => size_so_far(&entry.path()),
+        Ok(about) if about.is_file() && about.len() == 0 => std::fs::metadata(entry.path()).map_or(0, |about| about.len()),
+        Ok(about) => about.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
+/// runs the program that unpacks, and ends it as soon as more than `most` bytes are there: a small archive can hold enough to fill the drive
+fn finish_unpacking(mut command: std::process::Command, folder: &Path, most: u64) -> Result<std::process::Output, String> {
+    let failed = |error: std::io::Error| format!("The download can't be unpacked: {error}");
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(failed)?;
+    let errors = child.stderr.take();
+    // read meanwhile: a program that has a lot to complain about would wait for it
+    let reader = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        errors.map(|mut errors| std::io::Read::read_to_end(&mut errors, &mut said));
+        said
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if size_so_far(folder) > most {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(too_large(most));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output { status, stdout: Vec::new(), stderr: reader.join().unwrap_or_default() })
+}
+
 impl Unpacked {
     /// a folder is used as it is; a zip, rar or 7z is unpacked with Windows' own tar.exe (bsdtar) into a new empty folder
     /// in the temp folder: tar keeps paths inside it, and links are refused afterwards
@@ -319,6 +370,7 @@ impl Unpacked {
         if !is_archive(source) {
             return Err(format!("{} is not a folder, zip, rar or 7z.", source.display()));
         }
+        let most = most_unpacked(kind.len());
         let tar = Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
         if !tar.is_file() {
             return Err("This computer has no tar.exe to open the download with. Unpack it yourself and choose the folder.".into());
@@ -331,12 +383,12 @@ impl Unpacked {
         command.arg("-xf").arg(std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf())).arg("-C").arg(&target);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
-        let done = command.output().map_err(|error| format!("The download can't be unpacked: {error}"))?;
+        let done = finish_unpacking(command, &target, most)?;
         if !done.status.success() {
             let why: String = String::from_utf8_lossy(&done.stderr).trim().chars().take(300).collect();
             return Err(format!("{} can't be unpacked: {why}", source.display()));
         }
-        gather(&unpacked.root)?;
+        gather(&unpacked.root, most)?;
         Ok(unpacked)
     }
 
@@ -390,7 +442,7 @@ impl Download {
         if unpacked.root.join("mod.json").is_file() {
             return Err(format!("{} is a mod package already, install it on the page \"Mods\". Its Details there tell what is wrong with it, and can repair it.", name_of(&archive)));
         }
-        let files = gather(&unpacked.root)?;
+        let files = gather(&unpacked.root, if unpacked.temporary { u64::MAX } else { LARGEST_FOLDER })?;
         if files.is_empty() {
             return Err(format!("{} has no files in it.", source.display()));
         }
@@ -1102,8 +1154,8 @@ fn description_of(path: &Path) -> String {
     text.trim_start_matches('\u{feff}').trim().chars().take(MAX_DESCRIPTION).collect::<String>().trim_end().to_string()
 }
 
-/// {path below folder, '/' separated: file}; links and more than MAX_DOWNLOAD are refused
-fn gather(folder: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+/// {path below folder, '/' separated: file}; links and more than `most` bytes are refused
+fn gather(folder: &Path, most: u64) -> Result<BTreeMap<String, PathBuf>, String> {
     let bad = |path: &Path, error: &dyn std::fmt::Display| format!("{} can't be read: {error}", path.display());
     let root = folder.canonicalize().map_err(|error| bad(folder, &error))?;
     let (mut files, mut total, mut pending) = (BTreeMap::new(), 0u64, vec![folder.to_path_buf()]);
@@ -1119,8 +1171,8 @@ fn gather(folder: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
                 pending.push(path);
             } else if kind.is_file() && !IGNORED.contains(&name_of(&path).to_ascii_lowercase().as_str()) {
                 total += entry.metadata().map_err(|error| bad(&path, &error))?.len();
-                if total > MAX_DOWNLOAD {
-                    return Err(format!("The download holds more than {} GB. A texture pack that large: unpack it into the textures folder yourself.", MAX_DOWNLOAD >> 30));
+                if total > most {
+                    return Err(too_large(most));
                 }
                 let relative = path.strip_prefix(folder).map_err(|error| bad(&path, &error))?;
                 files.insert(relative.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"), path);
@@ -1656,7 +1708,10 @@ mod tests {
             assert_eq!(found.len(), 6);
             found[0]
         };
-        assert_eq!([first(0, 4, 0), first(1, 1, 0), first(2, 1, 0), first(2, 0, 1)], [0x31, 0x21, 0x11, 0x61]);
+        // (gender, race, other): a Namekian, women, men; a male Saiyan (0, 0) got the Namekian's until 2026-12-31
+        assert_eq!([first(0, 4, 0), first(1, 4, 0), first(1, 1, 0), first(1, 0, 0)], [0x31, 0x31, 0x21, 0x21]);
+        assert_eq!([first(0, 0, 0), first(0, 1, 0), first(0, 3, 0)], [0x11; 3]);
+        assert_eq!([first(0, 0, 1), first(1, 1, 1), first(0, 4, 1)], [0x41, 0x51, 0x61]);
     }
 
     #[test]
@@ -1865,6 +1920,73 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert!(files.iter().all(|path| path.is_absolute() && path.is_file()));
         assert!(folder.0.is_dir());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn unpacking_ends_at_the_limit() {
+        let folder = Scratch::new("limit");
+        let (archive, target) = (folder.0.join("large.zip"), folder.0.join("out"));
+        std::fs::create_dir(&target).unwrap();
+        // a gigabyte of zeros is a megabyte in a zip
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("zeros.bin", zip::write::SimpleFileOptions::default()).unwrap();
+        let zeros = vec![0u8; 1 << 24];
+        (0..64).for_each(|_| std::io::Write::write_all(&mut zip, &zeros).unwrap());
+        zip.finish().unwrap();
+        let tar = Path::new(&std::env::var_os("SystemRoot").unwrap_or_default()).join("System32").join("tar.exe");
+        let mut command = std::process::Command::new(tar);
+        command.arg("-xf").arg(&archive).arg("-C").arg(&target);
+        let error = finish_unpacking(command, &target, 20 << 20).err().unwrap();
+        assert!(error.contains("holds more than"), "{error}");
+        let left = size_so_far(&target);
+        assert!(left < 900 << 20, "{left} bytes were unpacked before it stopped");
+    }
+
+    #[test]
+    fn a_large_archive_may_hold_more() {
+        assert_eq!(most_unpacked(4 << 20), 2 << 30);
+        assert_eq!(most_unpacked(4 << 30), 40 << 30);
+        assert_eq!(most_unpacked(u64::MAX), u64::MAX);
+    }
+
+    /// a texture pack from the web through all steps up to the pictures the game reads: FUSIONS_LARGE_PACK=<the archive>, needs three times its size
+    #[test]
+    #[ignore = "needs a texture pack"]
+    fn a_large_pack_from_the_web() {
+        goes_through(Path::new(&std::env::var_os("FUSIONS_LARGE_PACK").expect("FUSIONS_LARGE_PACK is the archive")), "web", 0);
+    }
+
+    /// more than 4 GB, where a zip needs other fields (zip64)
+    #[test]
+    #[ignore = "writes 14 GB"]
+    fn a_pack_of_more_than_4_gb() {
+        let folder = Scratch::new("more-than-4-gb");
+        let mut picture = vec![0u8; 4 << 20];
+        for number in 0..1200u64 {
+            picture[..8].copy_from_slice(&number.to_le_bytes());
+            folder.put(&format!("00040000001AA900/tex1_1024x1024_{number:016X}_5.png"), &picture);
+        }
+        goes_through(&folder.0, "4gb", 4 << 30);
+    }
+
+    /// converts it, reads the package and writes its pictures as for the game; each one's checksum is looked at
+    fn goes_through(source: &Path, name: &str, more_than: u64) {
+        let work = Scratch::new(&format!("through-{name}"));
+        let (package, data) = (work.0.join("pack.zip"), work.0.join("data"));
+        let download = Download::open(source, &game()).unwrap();
+        let pictures = download.files.keys().filter(|path| textures::name_of(path).is_some()).count();
+        assert!(pictures > 0);
+        download.convert(&game(), &details("Large pack"), &Choices::default(), &package).unwrap();
+        drop(download);
+        assert!(std::fs::metadata(&package).unwrap().len() > more_than);
+        let read = super::super::read(&package).unwrap();
+        assert_eq!(read.textures.len(), pictures);
+        let id = read.id.clone();
+        textures::unpack(&data, &[read]);
+        let written = crate::mods::dir(&data, super::super::game()).join("textures/packages").join(id);
+        assert!(written.join("package.txt").is_file(), "not all pictures were written");
+        assert_eq!(std::fs::read_dir(&written).unwrap().count(), pictures + 1);
     }
 
     #[test]

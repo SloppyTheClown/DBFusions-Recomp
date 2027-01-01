@@ -166,10 +166,16 @@ static void skip_page(Context *ctx, uint32_t page) {
     }
 }
 
-void fusions_one_screen_menu(Context *ctx, uint32_t menu); /* mods/one_screen */
+void fusions_one_screen_menu(Context *ctx, uint32_t menu); /* mods/one_screen, */
+int fusions_one_screen_text(Context *ctx, uint32_t *went_to); /* which has the game set a text first, that comes back to the beginning here */
+int fusions_one_screen_text_is_set(Context *ctx);
 void fusions_title_first_menu(Context *ctx, uint32_t menu); /* mods/title_first */
 
 RECOMP_OVERRIDE(0x00370E50) {
+    uint32_t went_to;
+    if (!fusions_one_screen_text_is_set(ctx) && fusions_one_screen_text(ctx, &went_to)) {
+        if (!fusions_one_screen_text_is_set(ctx)) return went_to;
+    }
     fusions_title_first_menu(ctx, ctx->r[0]);
     fusions_one_screen_menu(ctx, ctx->r[0]);
     uint32_t menu = ctx->r[0], depth = enabled() ? mem_read32(ctx, menu + MENU_DEPTH) : 0;

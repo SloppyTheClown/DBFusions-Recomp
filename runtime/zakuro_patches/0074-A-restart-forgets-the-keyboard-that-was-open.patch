@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Thu, 31 Dec 2026 18:30:00 -0500
+Subject: [PATCH] A restart forgets the keyboard that was open
+
+With Reset in the pause menu while the game asked for a name, the next keyboard counted as the same one: it didn't take the focus, and Enter did
+nothing.
+---
+ crates/zakuro/src/lib.rs   | 1 +
+ crates/zakuro/src/menus.rs | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index fdc5691..dee2420 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -1200,6 +1200,7 @@ impl App {
+         self.game = None;
+         self.overlay_corner = None;
+         self.menus.no_search();
++        self.menus.no_keyboard();
+         self.menus.colours.show(None);
+         if let Some(audio) = &self.audio {
+             audio.clear();
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index f460b19..4912dc5 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -456,6 +456,11 @@ impl Menus {
+         self.searches.iter_mut().for_each(|field| field.shown = None);
+     }
+ 
++    /// the game that asked for a text is gone: the next one's keyboard is a new one, with the focus
++    pub fn no_keyboard(&mut self) {
++        self.typing = None;
++    }
++
+     /// the box that is typed in
+     fn focused_search(&self) -> Option<usize> {
+         self.searches.iter().position(|field| field.focused)

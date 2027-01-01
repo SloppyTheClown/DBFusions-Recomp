@@ -101,7 +101,7 @@ def checked(path, name):
 
 
 game, loader = checked(RELEASE, 'the game'), checked(LOADER, 'the mod loader')
-if not re.search(re.escape(VERSION).encode() + rb'(?![.][0-9])', game):
+if not re.search(re.escape(VERSION).encode() + rb'(?![.]?[0-9])', game):
     stop(f'the program is not version {VERSION}')
 if '--check' in sys.argv:
     raise SystemExit

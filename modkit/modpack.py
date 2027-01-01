@@ -56,7 +56,7 @@ FORMAT = 1                              # same as in loader/packages.rs
 GAME = '2.2.0'
 TEXTS = ('name', 'author', 'packed_by', 'source', 'credits', 'description')
 MAX_FILE = 256 << 20                    # same as MAX_FILE in loader/packages.rs
-MAX_DOWNLOAD = 2 << 30                  # unpacked size of a download; the largest seen, a texture pack, has less
+MAX_DOWNLOAD = 64 << 30                 # unpacked size of a download: more is no mod. The largest seen, a 4K texture pack, has 4 GB
 TAR = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / 'tar.exe'     # bsdtar: opens zip, rar and 7z
 SLOTS = 'slots.json'                    # in the data folder: the numbers the game gave to new parts, characters and fusions (loader/parts.rs)
 PART_KINDS = ('body', 'leg', 'head', 'hair', 'face')
@@ -99,7 +99,7 @@ def game_path(path):
 
 def item_files(item):
     """{field: name in the zip}; the look of a character is the field look.file"""
-    files = {field: item[field] for field in ('file', 'em', 'mm', 'icon') if field in item}
+    files = {field: item[field] for field in ('file', 'em', 'mm', 'icon', 'scene') if field in item}
     if item.get('type') == 'character' and isinstance(item.get('look'), dict) and 'file' in item['look']:
         files['look.file'] = item['look']['file']
     return files
@@ -151,7 +151,8 @@ ITEMS = {'file': ({'path', 'file', 'place'}, set()),
          'ex_fusion': ({'result', 'first', 'second'}, {'skill', 'rank', 'energy', 'conditions'}),
          'battle_fusion': ({'result', 'first', 'second', 'moves'}, {'move'}),
          'transformation': ({'name', 'aura', 'characters'}, {'description', 'label', 'boost', 'speed', 'turns', 'energy', 'hair', 'hair_color', 'hair_color_2', 'eyes', 'glow',
-                                                              'rainbow'}),
+                                                              'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'scene', 'sounds_of'}),
+         'move': (set(), {'like', 'replace', 'name', 'description', 'energy', 'power', 'effect', 'fields', 'scene', 'sounds_of', 'characters'}),
          'avatar': ({'name', 'file'}, set()),
          'texture': ({'file'}, set()),
          'feature': ({'feature'}, set())}
@@ -161,13 +162,18 @@ FEATURES = ('skip_cutscenes', 'skip_notifications', 'character_search', 'added_c
 MOST_MOVES = 16                         # the pairs in a row of chara_ex_skill_learn_param, same as in loader/characters.rs
 AVATAR_SIZE = 552                       # a created character in the save, same as in loader/avatars.rs
 NOT_TEXTS = {'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace',
-             'move', 'boost', 'speed', 'turns', 'rainbow', 'characters'}
+             'move', 'power', 'effect', 'boost', 'speed', 'turns', 'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'characters'}
 MOST_BANDS = 10                         # these and the rest of a battle's limits: same as in loader/battle.rs
 MOST_BOOST = 1600
 MOST_TURNS = 99
 MOST_ENERGY = 10
+MOST_POWER = 9999                       # same as in loader/moves.rs
+FIRST_MOVE_FIELD = 0xAC                 # before it are a move's scenes and numbers, same there
 LONGEST_LABEL = 8
 MOST_LEARNERS = 32
+MOST_STOPS = 12
+LOOK_SLOTS = ('body', 'leg', 'head', 'hair', 'face', 'exfp', 'item')
+FORM_COLOURS = ('skin', 'gloves', 'top', 'top_2', 'bottom', 'bottom_2', 'boots', 'boots_2', 'tail')
 HAIR = ('own', 'super_saiyan')
 
 
@@ -295,6 +301,10 @@ def check_item(item, part_keys):
         check_battle_fusion(item, part_keys, stop)
     if item['type'] == 'transformation':
         check_transformation(item, part_keys, stop)
+    if item['type'] == 'move':
+        check_move(item, part_keys, stop)
+    if 'sounds_of' in item and 'scene' not in item:
+        stop('"sounds_of" is for a "scene" of its own')
 
 
 def check_battle_fusion(item, keys, stop):
@@ -306,12 +316,66 @@ def check_battle_fusion(item, keys, stop):
         stop(f'"moves" is a list of 1 to {MOST_BANDS} [move, move, move], one for each ten levels')
 
 
+def is_colour(text):
+    return isinstance(text, str) and bool(re.fullmatch('#[0-9A-Fa-f]{6}', text))
+
+
+def check_gradient(gradient, stop):
+    """as gradient_text in loader/battle.rs"""
+    if not isinstance(gradient, dict) or not {'stops'} <= set(gradient) <= {'stops', 'seconds', 'spread', 'aura', 'body'}:
+        stop('"gradient" has "stops", and can have "seconds", "spread", "aura" and "body"')
+    stops = gradient['stops']
+    if not isinstance(stops, list) or not 2 <= len(stops) <= MOST_STOPS or not all(
+            isinstance(one, dict) and set(one) == {'at', 'color'} and type(one['at']) is int and 0 <= one['at'] <= 99 and is_colour(one['color']) for one in stops):
+        stop(f'the "stops" of a gradient are 2 to {MOST_STOPS} {{"at": 0 to 99, "color": "#FFCC00"}}')
+    if len({one['at'] for one in stops}) != len(stops):
+        stop('two "stops" of a gradient are at the same place')
+    seconds = gradient.get('seconds', 3)
+    if type(seconds) not in (int, float) or not 0.2 <= seconds <= 60 or type(gradient.get('aura', True)) is not bool or not all(
+            type(gradient.get(field, 0)) is int and 0 <= gradient.get(field, 0) <= 100 for field in ('spread', 'body')):
+        stop('in a gradient "seconds" is 0.2 to 60, "spread" and "body" are 0 to 100, "aura" is true or false')
+
+
+def check_form_parts(changes, keys, stop):
+    """{"hair": {"vhair_001a": "@key", "*": "none"}}, as changes_text in loader/battle.rs"""
+    def is_good(slot, part):
+        return part == 'none' and slot != 'body' or isinstance(part, str) and is_id(part, keys)
+    if not isinstance(changes, dict) or not all(slot in LOOK_SLOTS and isinstance(lines, dict) and all(
+            (old == '*' or is_good(slot, old)) and is_good(slot, new) for old, new in lines.items()) for slot, lines in changes.items()):
+        stop(f'"part_changes" is {{one of {", ".join(LOOK_SLOTS)}: {{a part or "*": a part or "none"}}}}, and nobody can be without a body')
+
+
+def check_learners(learners, more, least, keys, stop):
+    """who has a transformation or a move; more: other fields each can have"""
+    if not isinstance(learners, list) or not least <= len(learners) <= MOST_LEARNERS or not all(
+            isinstance(learner, dict) and {'character'} <= set(learner) <= {'character', 'level', *more} and is_number(learner['character'], keys)
+            and type(learner.get('level', 1)) is int and learner.get('level', 1) >= 0 for learner in learners):
+        stop(f'"characters" is a list of {least} to {MOST_LEARNERS} {{"character": an id, "level": the level it has it from}}')
+
+
+def check_move(item, keys, stop):
+    """as change_move in loader/moves.rs"""
+    if ('like' in item) == ('replace' in item) or not is_number(item.get('like', item.get('replace')), set()):
+        stop('it needs either "like" or "replace", the id of a move')
+    if any('\0' in item.get(field, '') for field in ('name', 'description')):
+        stop('a text with a zero in it')
+    for field, most in (('energy', MOST_ENERGY), ('power', MOST_POWER)):
+        if type(item.get(field, 0)) is not int or not 0 <= item.get(field, 0) <= most:
+            stop(f'"{field}" is a number from 0 to {most}')
+    if not is_number(item.get('effect', 0), set()):
+        stop('"effect" is the id of an effect')
+    check_fields(item.get('fields', []), keys, stop)
+    if any(field['at'] < FIRST_MOVE_FIELD for field in item.get('fields', [])):
+        stop('a field before 0xAC is its scene or its number, those can\'t be set')
+    check_learners(item.get('characters', []), (), 1 if 'like' in item else 0, keys, stop)
+
+
 def check_transformation(item, keys, stop):
     if any('\0' in item.get(field, '') for field in ('name', 'description', 'label')):
         stop('a text with a zero in it')
     if not 1 <= len(item.get('label', 'SS')) <= LONGEST_LABEL:
         stop(f'"label" is 1 to {LONGEST_LABEL} letters')
-    for field, least, most in (('boost', 0, MOST_BOOST), ('speed', -100, MOST_BOOST), ('turns', 1, MOST_TURNS), ('energy', 0, MOST_ENERGY)):
+    for field, least, most in (('boost', 0, MOST_BOOST), ('speed', -100, MOST_BOOST), ('turns', 0, MOST_TURNS), ('energy', 0, MOST_ENERGY)):
         if type(item.get(field, least)) is not int or not least <= item.get(field, least) <= most:
             stop(f'"{field}" is a number from {least} to {most}')
     hair = item.get('hair', HAIR[0])
@@ -324,11 +388,19 @@ def check_transformation(item, keys, stop):
         stop('the colours are like "#FFCC00"')
     if type(item.get('rainbow', False)) is not bool:
         stop('"rainbow" is true or false')
+    if 'gradient' in item:
+        check_gradient(item['gradient'], stop)
+    check_form_parts(item.get('part_changes', {}), keys, stop)
+    colours = item.get('colors', {})
+    if not isinstance(colours, dict) or not all(name in FORM_COLOURS and is_colour(text) for name, text in colours.items()):
+        stop(f'"colors" is {{one of {", ".join(FORM_COLOURS)}: "#FFCC00"}}')
+    if item.get('aura_effect', 'none') != 'none' and not is_number(item['aura_effect'], set()):
+        stop('"aura_effect" is the id of an effect, or "none"')
     learners = item['characters']
-    if not isinstance(learners, list) or not 1 <= len(learners) <= MOST_LEARNERS or not all(
-            isinstance(learner, dict) and {'character'} <= set(learner) <= {'character', 'level'} and is_number(learner['character'], keys)
-            and type(learner.get('level', 1)) is int and learner.get('level', 1) >= 0 for learner in learners):
-        stop(f'"characters" is a list of 1 to {MOST_LEARNERS} {{"character": an id, "level": the level it has it from}}')
+    check_learners(learners, ('parts',), 1, keys, stop)
+    for learner in learners:
+        parts = learner.get('parts', {})
+        check_form_parts({slot: {'*': part} for slot, part in parts.items()} if isinstance(parts, dict) else parts, keys, stop)
 
 
 def validate(instructions, files):
@@ -388,6 +460,9 @@ def describe(item):
         return f'battle  {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} can become {number_text(item["result"])}'
     if item['type'] == 'transformation':
         return f'form    {item["key"]}: {item["name"]}, for {len(item["characters"])} characters'
+    if item['type'] == 'move':
+        what = f'changes {number_text(item["replace"])}' if 'replace' in item else f'like {number_text(item["like"])}'
+        return f'move    {item["key"]}: {item.get("name", "")}, {what}'
     if item['type'] == 'avatar':
         return f'avatar  {item["key"]}: {item["name"]}'
     if item['type'] == 'texture':
@@ -416,6 +491,8 @@ def claims(item, place=None):
         return [f'the texture {texture_name(item["file"])}']
     if item['type'] in ('avatar', 'feature', 'transformation'):
         return []
+    if item['type'] == 'move':
+        return [f'the move {number_text(item["replace"])}'] if 'replace' in item else []
     if item['type'] == 'ex_fusion':
         pair = sorted((number_text(item['first']), number_text(item['second'])))
         return [] if any(name.startswith('@') for name in pair) else [f'the EX fusion of {pair[0]} and {pair[1]}']
@@ -776,7 +853,7 @@ def convert(options):
             items.append({'key': key, 'type': 'file', 'path': path, 'file': f'files/{path}', 'place': result[path][1]})
         items += made
         # these are written by hand, no download has them
-        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion', 'battle_fusion', 'transformation')]
+        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion', 'battle_fusion', 'transformation', 'move')]
         if inside_files := [file for item in by_hand for file in item_files(item).values() if file.startswith('files/')]:
             raise PackError(f'{inside_files[0]} is a file of a character, and "files" is replaced: keep it in another folder')
         if same := {item['key'] for item in by_hand} & {item['key'] for item in items}:

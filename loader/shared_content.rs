@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use zakuro_fs::cpk_layer::CpkFile;
 
+use super::moves::scene_of;
 use super::battle::{
     EFFECTS, EFFECT_LABEL, EFFECT_ROW, EQUIPS, EQUIP_MOVE, EQUIP_NAME, EQUIP_ROW, MOVES, MOVE_DESCRIPTION, MOVE_IDS, MOVE_NAME, MOVE_ROW, PAIRS,
     PAIR_ROW, SUPER_SAIYAN_EFFECT, UNUSED_FORMS,
@@ -102,13 +103,16 @@ static NAMES: Mutex<Names> = Mutex::new(Names::new());
 static OWN: Mutex<Content> = Mutex::new(Content::new());
 /// the transformations of the mods that are on, as FUSIONS_FORMS has them
 static FORMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// the moves the mods give to characters in battles, as FUSIONS_MOVES has them
+static GIVEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// the content of the game that runs
 pub fn own() -> Content {
     OWN.lock().unwrap_or_else(|lost| lost.into_inner()).clone()
 }
 
-pub(super) fn set_forms(forms: Vec<String>) {
+pub(super) fn set_forms(forms: Vec<String>, given: Vec<String>) {
+    *GIVEN.lock().unwrap_or_else(|lost| lost.into_inner()) = given;
     *FORMS.lock().unwrap_or_else(|lost| lost.into_inner()) = forms;
 }
 
@@ -140,7 +144,8 @@ fn content_of(files: &[CpkFile], read_game: &dyn Fn(&str) -> Option<Vec<u8>>) ->
     let original = read_game(ROOT).ok_or("the game's own can't be read")?;
     let forms = FORMS.lock().unwrap_or_else(|lost| lost.into_inner()).clone();
     let names = NAMES.lock().unwrap_or_else(|lost| lost.into_inner()).clone();
-    compare(&original, &changed, &forms, &names)
+    let given = GIVEN.lock().unwrap_or_else(|lost| lost.into_inner()).clone();
+    compare(&original, &changed, &forms, &given, &names)
 }
 
 /// entries that come together from several tables
@@ -166,8 +171,8 @@ fn name_at(at: usize) -> Range<usize> {
     at..at + 4
 }
 
-/// what root.jarc has that the game's own doesn't; forms: the transformations of mods, as FUSIONS_FORMS has them
-pub fn compare(original: &[u8], changed: &[u8], forms: &[String], names: &Names) -> Result<Content, String> {
+/// what root.jarc has that the game's own doesn't; forms: the transformations of mods, as FUSIONS_FORMS has them, given: the moves in FUSIONS_MOVES
+pub fn compare(original: &[u8], changed: &[u8], forms: &[String], given: &[String], names: &Names) -> Result<Content, String> {
     let both = |path: &str| -> Result<Option<(&[u8], &[u8])>, String> {
         let pair = (jarc::find(original, path)?.unwrap_or_default(), jarc::find(changed, path)?.unwrap_or_default());
         Ok(Some(pair).filter(|(before, after)| before != after))
@@ -197,6 +202,7 @@ pub fn compare(original: &[u8], changed: &[u8], forms: &[String], names: &Names)
 
     // a move: what the characters hold (EQUIPS) and what it does (MOVES, several rows for one id)
     let mut changed_moves: HashMap<u32, Vec<u8>> = HashMap::new();
+    let mut own_scenes: HashMap<u32, String> = HashMap::new();
     if let Some((before, after)) = both(MOVES)? {
         let by_id = |table: &[u8]| {
             let mut all: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
@@ -207,6 +213,9 @@ pub fn compare(original: &[u8], changed: &[u8], forms: &[String], names: &Names)
             }
             all
         };
+        let scenes = |table: &[u8]| -> HashMap<u32, String> { table.chunks_exact(MOVE_ROW).map(|row| (word(row, MOVE_IDS[0]), scene_of(row))).collect() };
+        let old_scenes = scenes(before);
+        own_scenes.extend(scenes(after).into_iter().filter(|(id, scene)| old_scenes.get(id) != Some(scene)));
         let old = by_id(before);
         changed_moves.extend(by_id(after).into_iter().filter(|(id, now)| old.get(id) != Some(now)));
     }
@@ -219,6 +228,16 @@ pub fn compare(original: &[u8], changed: &[u8], forms: &[String], names: &Names)
         if !same || does.is_some() {
             found.add(Kind::Move, index as u32, 0, &now);
             found.add(Kind::Move, index as u32, 0, does.map_or(&[], |does| does));
+        }
+    }
+
+    // who has it in battles, "<move>,<row>:<character>@<level>,...": the characters as every install has them
+    for text in given {
+        let Some((row, who)) = text.split_once(',').and_then(|(_, rest)| rest.split_once(':')) else { continue };
+        let Ok(row) = row.parse() else { continue };
+        for (character, level) in who.split(',').filter_map(|one| one.split_once('@')) {
+            let character = u32::from_str_radix(character, 16).map_or(0, |id| everywhere(names, id));
+            found.add(Kind::Move, row, 0, format!("{character:X}@{level},").as_bytes());
         }
     }
 
@@ -264,6 +283,10 @@ pub fn compare(original: &[u8], changed: &[u8], forms: &[String], names: &Names)
             let effect = effect.map_or_else(Vec::new, |row| without(row, &[name_at(EFFECT_LABEL)]));
             found.add(Kind::Form, number - SUPER_SAIYAN_EFFECT, 0, form.as_bytes());
             found.add(Kind::Form, number - SUPER_SAIYAN_EFFECT, 0, &effect);
+            // its film has the moments it takes effect, and is named by what is in it
+            if let Some(scene) = own_scenes.get(&UNUSED_FORMS[(number - SUPER_SAIYAN_EFFECT - 1) as usize]) {
+                found.add(Kind::Form, number - SUPER_SAIYAN_EFFECT, 0, scene.as_bytes());
+            }
         }
     }
     let entry = |((kind, id, other), content): ((Kind, u32, u32), Vec<u8>)| {

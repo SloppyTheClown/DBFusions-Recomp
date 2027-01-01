@@ -17,7 +17,7 @@ pub const FEATURES: [(&str, &str); 8] = [
     ("added_characters", "Show characters from mods in the Character List before you own them"),
     ("custom_colours", "Colour wheel and custom colour slots on the game's colour screens"),
     ("body_types", "Every body on Character Creation's Body Type (Height) page"),
-    ("pose_options", "Standing and second pose choices in the Changing Room, own victory pose"),
+    ("pose_options", "Standing, second and victory pose choices in the Changing Room and Character Creation, hair in the Changing Room"),
     ("battle_speed", "Hold Start in a battle: everything runs faster"),
 ];
 const FILE: &str = "features.json";
@@ -103,6 +103,13 @@ const FORMS_VARIABLE: &str = "FUSIONS_FORMS";
 /// tells the game's code which transformations there are, each as battle.rs writes it (an empty list: none)
 pub(super) fn set_forms(forms: &[String]) {
     set_variable(FORMS_VARIABLE, &forms.join(";"));
+}
+
+/// and the moves that characters have in battles (moves.rs)
+const MOVES_VARIABLE: &str = "FUSIONS_MOVES";
+
+pub(super) fn set_moves(moves: &[String]) {
+    set_variable(MOVES_VARIABLE, &moves.join(";"));
 }
 
 /// for the game's code

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 30 Dec 2026 20:45:40 -0500
+Subject: [PATCH] The pause menu stands beside the window opened from it
+
+---
+ crates/zakuro/src/menus.rs | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 252d6e0..f460b19 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -493,6 +493,11 @@ impl Menus {
+         self.menu_open || self.settings_open || self.game_settings.is_some()
+     }
+ 
++    /// where a window opens at first: at the left, and not over the bar with the hotkeys
++    pub fn below_bar(&self) -> egui::Pos2 {
++        egui::pos2(16.0, self.top_bar + 8.0)
++    }
++
+     /// closes what holds the game back and ends the pause too: whichever stopped the game, one Resume goes on with it
+     pub fn go_on(&mut self, paused: &mut bool) {
+         self.menu_open = false;
+@@ -817,10 +822,15 @@ impl Menus {
+             }
+             return actions;
+         }
++        // beside the window that was opened from it: on the Steam Deck (1024 points wide) each covered half of the other
++        let (side, shift) = match self.settings_open || self.game_settings.is_some() || self.cheats_open || self.multiplayer_open {
++            true => (egui::Align2::RIGHT_CENTER, Vec2::new(-16.0, 0.0)),
++            false => (egui::Align2::CENTER_CENTER, Vec2::ZERO),
++        };
+         egui::Window::new("Paused")
+             .collapsible(false)
+             .resizable(false)
+-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
++            .anchor(side, shift)
+             .show(&ctx, |ui| {
+                 ui.label(RichText::new(name).strong());
+                 if without_update {
+@@ -912,7 +922,7 @@ impl Menus {
+         let mut actions = Vec::new();
+         let before = settings.clone();
+         let mut open = self.multiplayer_open;
+-        egui::Window::new("Multiplayer").open(&mut open).default_width(380.0).show(ctx, |ui| {
++        egui::Window::new("Multiplayer").open(&mut open).default_pos(self.below_bar()).default_width(380.0).show(ctx, |ui| {
+             ui.label(
+                 RichText::new("Local wireless play goes through a room: over the internet one is found for you, in a network at home one of you opens it.")
+                     .weak(),
+@@ -1084,10 +1094,11 @@ impl Menus {
+         let before = settings.clone();
+         let mut open = self.settings_open;
+         // a tab can be taller than a screen has room for, so it scrolls, and it can be dragged to any size that fits
+-        let room = ctx.content_rect().height() - 16.0;
++        let room = ctx.content_rect().height() - 16.0 - self.top_bar;
+         egui::Window::new("Settings")
+             .id(egui::Id::new("settings"))
+             .open(&mut open)
++            .default_pos(self.below_bar())
+             .default_size([460.0, room])
+             .max_height(room)
+             .show(ctx, |ui| {
+@@ -1366,11 +1377,12 @@ impl Menus {
+         let before = game.clone();
+         let general: &Settings = settings;
+         let mut open = true;
+-        let room = ctx.content_rect().height() - 16.0;
++        let room = ctx.content_rect().height() - 16.0 - self.top_bar;
+         egui::Window::new(format!("Settings for {name}"))
+             .id(egui::Id::new("game settings"))
+             .open(&mut open)
+             .vscroll(true)
++            .default_pos(self.below_bar())
+             .default_size([420.0, room.min(540.0)])
+             .max_height(room)
+             .show(ctx, |ui| {

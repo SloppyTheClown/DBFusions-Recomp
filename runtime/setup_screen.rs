@@ -46,6 +46,8 @@ pub enum Problem {
     NoUpdate(Option<String>),
     /// there's no update, but the save was made with it
     UpdatedSave,
+    /// the folder for the saves can't be written to, and why
+    ReadOnly(PathBuf, String),
     /// anything else that kept the game from starting
     Failed(String),
     /// the game was running and ended, and the error if it was one
@@ -63,6 +65,7 @@ impl Problem {
             Problem::OtherGame(_) => "This is another game",
             Problem::NoUpdate(_) => "The game's update is missing",
             Problem::UpdatedSave => "Your save needs the game's update",
+            Problem::ReadOnly(..) => "The game can't save here",
             Problem::Failed(_) => "The game couldn't be started",
             Problem::Stopped(None) => "The game has ended",
             Problem::Stopped(Some(_)) => "The game stopped on an error",
@@ -84,6 +87,11 @@ impl Problem {
             Problem::UpdatedSave => "Your save was made with the update v2.2.0, and the game can't load it without that update. Add the update \
                 to go on with this save, or start a new one: your old save is then moved to the save_backups folder, where it's never deleted."
                 .into(),
+            Problem::ReadOnly(folder, why) => format!(
+                "Nothing can be written to {}, so your progress would be lost ({why}). Move the game to a folder of your own, not under Program Files, \
+                 or allow writing to this one, then press Try again.",
+                folder.display()
+            ),
             Problem::Failed(why) | Problem::Stopped(Some(why)) => why.clone(),
             Problem::Stopped(None) => "Your save is kept.".into(),
         }
@@ -117,6 +125,18 @@ fn header(data: &[u8]) -> Option<(u64, bool)> {
     let game = NcchHeader::parse(data.get(start as usize..)?).ok()?;
     let end = (game.exefs_offset + game.exefs_size).max(game.romfs_offset + game.romfs_size);
     Some((start + end, game.is_decrypted()))
+}
+
+/// can the game keep its saves in this folder? It stops on an error of its own when it can't, somewhere in the middle
+pub fn can_save(data: &Path) -> Result<(), Problem> {
+    // a file really written, as Windows' read-only mark on a folder means nothing and rights are only known by trying
+    let try_out = |folder: &Path| {
+        let file = folder.join(format!("can_write_{}.tmp", std::process::id()));
+        std::fs::create_dir_all(folder)?;
+        std::fs::write(&file, b"test")?;
+        std::fs::remove_file(&file)
+    };
+    [data.to_owned(), data.join("user")].iter().try_for_each(|folder| try_out(folder).map_err(|error| Problem::ReadOnly(folder.clone(), error.to_string())))
 }
 
 /// what is wrong with a game file, before the game is loaded from it, or which region's Dragon Ball Fusions it is
@@ -788,6 +808,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("roms")).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_written_to_is_named() {
+        let folder = folder("can_save");
+        assert_eq!(can_save(&folder), Ok(()));
+        for place in [folder.clone(), folder.join("user")] {
+            assert!(std::fs::read_dir(place).unwrap().flatten().all(|entry| entry.path().is_dir()), "the test file is still there");
+        }
+        // a file where the folder has to be can't be written into in any system
+        std::fs::remove_dir_all(folder.join("user")).unwrap();
+        std::fs::write(folder.join("user"), "a file").unwrap();
+        let problem = can_save(&folder).unwrap_err();
+        assert!(matches!(&problem, Problem::ReadOnly(named, _) if *named == folder.join("user")), "{problem:?}");
+        assert!(problem.to_string().starts_with("The game can't save here. "));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

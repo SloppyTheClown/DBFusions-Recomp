@@ -63,7 +63,7 @@ Add_To_Steam.bat keep everything in it (saves, mods, cheats, settings) and nothi
 save along, copy the contents of Documents\DbFusions into it first. Run Add_To_Steam.bat again after making it.
 Keys: X = A, Z = B, S = X, A = Y, Q/W = L/R, Enter = Start, Backspace = Select, arrows = D-pad, I/J/K/L = circle pad.
 The bar at the top has the other keys, they can be clicked too: Escape menu, F2 one screen or both, F5 save state, F8 load it, F1 pause,
-F9 next layout, F10 swap the screens (one screen only), F11 fullscreen. Tab, held down: high speed.
+F9 next layout, F10 swap the screens (one screen only), F11 fullscreen, F3 the frame rate. Tab, held down: high speed.
 With one screen, the Y key or the right stick's click makes the radar a large map and back.
 All these keys can be changed: Escape, Settings, Controls. The first start has one screen, later the layout you used last.
 On a controller the left stick moves and the right one turns the camera, on foot and in flight.
@@ -101,7 +101,9 @@ To go back: close the game and copy the files of one backup into user\savedata\0
 slots.json, that one goes into the save folder itself.
 
 Updates: the game asks GitHub once at a start whether there is a newer version, and shows a notice if there is. Nothing is
-downloaded until you choose it, and your ROMs, saves and mods stay. Settings > Updates turns the check off.
+downloaded until you choose it, and your ROMs, saves and mods stay. Settings > Misc > Updates turns the check off.
+There you also choose between public releases and dev builds. Dev builds (their version ends in -dev and a number) are for
+testers: newer, but hardly tested. Keep a copy of your saves. Choosing public releases again offers the way back.
 Menus are redrawn with smooth edges; Settings > Graphics > Smooth menu pictures shows them as the console did.
 The frames per second are at the right of the bar at the top; Settings turns them, or the bar, off.
 

@@ -23,9 +23,9 @@ pub mod button_files;
 #[path = "avatars.rs"]
 pub mod avatars;
 #[path = "battle.rs"]
-mod battle;
+pub mod battle;
 #[path = "characters.rs"]
-mod characters;
+pub mod characters;
 #[path = "character_editor.rs"]
 pub mod character_editor;
 #[path = "character_preview.rs"]
@@ -39,7 +39,7 @@ pub mod features;
 #[path = "jarc.rs"]
 pub mod jarc;
 #[path = "messages.rs"]
-mod messages;
+pub mod messages;
 #[path = "model_repair.rs"]
 pub mod model_repair;
 #[path = "mod_library.rs"]
@@ -47,7 +47,7 @@ pub mod library;
 #[path = "original_files.rs"]
 pub mod original_files;
 #[path = "parts.rs"]
-mod parts;
+pub mod parts;
 #[path = "fonts.rs"]
 pub mod fonts;
 #[path = "pictures.rs"]
@@ -56,6 +56,8 @@ mod pictures;
 pub mod portraits;
 #[path = "profiles.rs"]
 pub mod profiles;
+#[path = "moves.rs"]
+mod moves;
 #[path = "recipes.rs"]
 pub mod recipes;
 #[path = "mod_converter.rs"]
@@ -73,6 +75,7 @@ use battle::{BattleFusion, Form, Hair, Learner};
 use character_editor::JOIN_AUTOMATIC;
 pub use characters::names_of_mods;
 use characters::{Character, Condition, Energy, Fusion, Learned, OwnLook, Rank};
+use moves::{Move, OwnScene};
 use parts::{Changes, Creation, Field, Kind, Look, Part, Row, Rows, Tables, Value};
 
 /// the title id of the game the packages are for: Dragon Ball Fusions, of the player's region
@@ -251,6 +254,40 @@ enum Item {
         /// the colours go through the rainbow
         #[serde(default)]
         rainbow: bool,
+        /// or through these: {"stops": [{"at": 0, "color": "#FF2BC6"}, ...], "seconds": 3, "spread": 0, "aura": true, "body": 30}
+        gradient: Option<battle::Gradient>,
+        /// {"hair": {"vhair_001a": "hair_003a", "*": "@key"}}: what someone wears and what it becomes, "*" is everything else
+        #[serde(default)]
+        part_changes: BTreeMap<String, BTreeMap<String, String>>,
+        /// of the rest of the look: {"skin": "#FFCC00"}
+        #[serde(default)]
+        colors: BTreeMap<String, String>,
+        /// the game's effect that is the aura, or "none"
+        aura_effect: Option<Value>,
+        /// a film of its own for the move, and the scene of the game whose sounds it uses
+        scene: Option<String>,
+        sounds_of: Option<String>,
+        characters: Vec<Learner>,
+    },
+    /// a special move: a new one that starts as a copy of one of the game's ("like"), or changes to one ("replace")
+    Move {
+        key: String,
+        like: Option<Value>,
+        replace: Option<Value>,
+        name: Option<String>,
+        description: Option<String>,
+        /// Ki it costs
+        energy: Option<u32>,
+        power: Option<u32>,
+        /// what it does to who it hits, a row of ailment_param
+        effect: Option<Value>,
+        /// others of its row in ex_skill_param
+        #[serde(default)]
+        fields: Vec<Field>,
+        scene: Option<String>,
+        sounds_of: Option<String>,
+        /// who has it in battles, on top of their own moves
+        #[serde(default)]
         characters: Vec<Learner>,
     },
     /// a created character that the mod loader can put into the save, nothing by itself
@@ -530,7 +567,7 @@ impl LastStart {
 /// read_game: a file of the game's CPKs before the packages
 pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<CpkFile> {
     NEW_CHARACTERS.store(false, Ordering::Relaxed);
-    shared_content::set_forms(Vec::new());
+    shared_content::set_forms(Vec::new(), Vec::new());
     shared_content::set_names(Default::default());
     if program_id != game() {
         return Vec::new();
@@ -658,7 +695,9 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     // who gets which transformation, for mods/battle_forms
     let forms = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.forms.clone());
     features::set_forms(&forms);
-    shared_content::set_forms(forms);
+    let moves = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.moves.clone());
+    features::set_moves(&moves);
+    shared_content::set_forms(forms, moves);
     shared_content::set_names(who_is_who);
     match tables.map_or(Ok(Vec::new()), |tables| tables.finish()) {
         // whatever a package had for them is in there
@@ -670,9 +709,10 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
         Err(error) => {
             NEW_CHARACTERS.store(false, Ordering::Relaxed);
             features::set_forms(&[]);
-            shared_content::set_forms(Vec::new());
+            features::set_moves(&[]);
+            shared_content::set_forms(Vec::new(), Vec::new());
             shared_content::set_names(Default::default());
-            log::error!("mods: no parts, looks, rows, characters, fusions and transformations, they can't be put together: {error}");
+            log::error!("mods: no parts, looks, rows, characters, fusions, transformations and moves, they can't be put together: {error}");
             for (package, state) in in_tables {
                 last_start.add(&package, &state, &format!("the changes of all mods together can't be made: {error}"));
             }
@@ -725,7 +765,7 @@ fn tables(
             None => read_game(path),
         }
     };
-    let has_texts = packages.iter().any(|package| !package.changes.characters.is_empty() || !package.changes.forms.is_empty());
+    let has_texts = packages.iter().any(|package| !package.changes.characters.is_empty() || !package.changes.forms.is_empty() || !package.changes.moves.is_empty());
     let system = if has_texts { archive(parts::SYSTEM) } else { None };
     let mut tables = Tables::new(archive(parts::ROOT)?, system, data_dir, pictures);
     if has_texts {
@@ -885,6 +925,12 @@ fn read(path: &Path) -> Result<Package, String> {
         }
         data.unpacked().map_err(|error| format!("{}: {error}", data.name))
     };
+    let own_scene = |key: &str, file: Option<Arc<Zipped>>, sounds_of: Option<String>| -> Result<Option<OwnScene>, String> {
+        let Some(data) = file else {
+            return if sounds_of.is_none() { Ok(None) } else { Err(format!("{key}: \"sounds_of\" is for a \"scene\" of its own")) };
+        };
+        Ok(Some(OwnScene { file: data.unpacked().map_err(|error| format!("{}: {error}", data.name))?, sounds_of }))
+    };
     let mut files = Vec::new();
     let mut changes = Changes::default();
     let (mut avatars, mut pictures, mut needed) = (Vec::new(), Vec::new(), Vec::new());
@@ -898,6 +944,7 @@ fn read(path: &Path) -> Result<Package, String> {
         | Item::ExFusion { key, .. }
         | Item::BattleFusion { key, .. }
         | Item::Transformation { key, .. }
+        | Item::Move { key, .. }
         | Item::Avatar { key, .. }
         | Item::Texture { key, .. }
         | Item::Feature { key, .. }) = &item;
@@ -970,10 +1017,16 @@ fn read(path: &Path) -> Result<Package, String> {
             #[rustfmt::skip]
             Item::Transformation {
                 key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow,
-                characters: learners,
+                gradient, part_changes, colors, aura_effect, scene, sounds_of, characters: learners,
             } => changes.forms.push(Form {
-                key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow, learners,
+                scene: own_scene(&key, scene.map(|file| zipped(&file)).transpose()?, sounds_of)?,
+                key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow,
+                gradient, part_changes, colors, aura_effect, learners,
             }),
+            Item::Move { key, like, replace, name, description, energy, power, effect, fields, scene, sounds_of, characters: learners } => {
+                let scene = own_scene(&key, scene.map(|file| zipped(&file)).transpose()?, sounds_of)?;
+                changes.moves.push(Move { key, like, replace, name, description, energy, power, effect, fields, scene, learners });
+            }
             Item::Avatar { key, name, file } => {
                 let avatar = zipped(&file)?;
                 if avatar.size as usize != avatars::AVATAR_SIZE {

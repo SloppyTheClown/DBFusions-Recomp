@@ -122,6 +122,15 @@ int fusions_form_shared(Context *ctx, int level) {
     if (!shared) LOG("transformation %d is off in this battle\n", level);
     return shared;
 }
+/* the same for a move that a mod gives; row: its place in ex_skill_equip_param */
+int fusions_move_shared(Context *ctx, int row) {
+    if (!mem_read8(ctx, NETWORK) || !mem_read8(ctx, NETWORK + 3)) return 1;
+    read_state();
+    int shared = !now.no_move;
+    for (int i = 0; i < now.moves; i++) if (now.move[i] == row) shared = 0;
+    if (!shared) LOG("move %d is off in this battle\n", row);
+    return shared;
+}
 
 /* ---- the teams ---- 0x3EA808(cost limit, whose, team or -1 = is there any) -> 1 when it can fight */
 RECOMP_OVERRIDE(0x003EA808) {

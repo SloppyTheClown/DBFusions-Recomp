@@ -25,7 +25,7 @@ from grown_files import grown  # noqa: E402
 DUMP = BUILDS / 't_zakuro_port/release/examples/dump_romfs_file.exe'
 WORK = ASSETS / 'modpacks/test'
 # the copy scripts/port.sh plays from: next to a Japanese game the port would add that one's uncensored files
-ROM = BUILDS / 'play/game' / GAME.name
+ROM = next((BUILDS / 'play/game').glob('*.3ds'), BUILDS / 'play/game' / GAME.name)
 BASE, PATCH = modpack.GAME_CPKS
 failures = []
 _raised = {}

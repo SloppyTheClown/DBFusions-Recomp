@@ -7,12 +7,12 @@ heights. All addresses are v2.2.0's. Made 2026-12-21, first pass.
 The first step of Character Creation is called "Body Type" ("Choose your body type!"). Its list keeps the game's four heights at
 the top and adds 15 more bodies under them: Fat Bottom, Small Girl, Chumbawumba, Stocky, Big And Muscular, Small Creature,
 Big Boned, Child, Tiny, Giant, Fat, Very Fat, Short And Wide, Core Day, Gorilla. The loader's character editor uses the same
-names. Two bodies the game's characters have are left out of the list because they looked like the game's own Small and Huge
+names. Behind each name are characters of the game with that body, "Core Day (Champa)". Their names are the game's own texts, so they are right in every
+language; ours are in the game's six languages (English, German, Spanish, French, Italian, Japanese; [how](../game_texts/README.md)). Two bodies the game's characters have are left out of the list because they looked like the game's own Small and Huge
 heights (size 5 class 0, size 3 class 2); the loader can still give them to a character.
 
-A body is two values: the look's size (0-18) and the character's body class (0 normal, 1 heavy, 2 huge). The preview shows the
-size; the class is written into the new character when creation ends, so a heavy or huge body shows its full shape only after
-that.
+A body is two values: the look's size (0-18) and the character's body class (0 normal, 1 heavy, 2 huge). The preview shows
+both (`fusions_body_class`, put into the preview's character by [pose_options](../pose_options/README.md) through 0x537D8C).
 
 The game started with `FUSIONS_OVERRIDE=original` does not have it, and the mod loader can switch it off (`body_types`).
 `FUSIONS_BODY_LOG=1` writes up to 100 lines of what it does to stderr.

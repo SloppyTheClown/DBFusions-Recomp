@@ -500,6 +500,11 @@ fn describe_item(item: &Item, entry: &Entry, slots: Option<&Slots>) -> Content {
         Item::Transformation { name, characters, .. } => {
             content("Transformations", name, format!("for {} in battles", count(characters.len(), "character")))
         }
+        Item::Move { key, name, replace, characters, .. } => {
+            let what = replace.as_ref().map_or_else(|| "new".to_string(), |who| format!("changes move {}", id_text(who)));
+            let who = if characters.is_empty() { String::new() } else { format!(", for {} in battles", count(characters.len(), "character")) };
+            content("Special moves", name.as_ref().unwrap_or(key), what + &who)
+        }
         Item::Avatar { name, .. } => content("Avatars", name, "can be put into your save".to_string()),
         Item::Texture { file, .. } => content("Textures", textures::name_of(file).unwrap_or(file), String::new()),
         Item::Feature { feature, .. } => content("Game features", features::title(feature).unwrap_or(feature), "on while this mod is".to_string()),
@@ -569,8 +574,9 @@ fn claims(item: &Item, choices: &BTreeMap<String, Place>) -> HashSet<String> {
             let texts = has.into_iter().filter(|(_, is_there)| *is_there).map(|(what, _)| format!("the {what} of character {}", id_text(who)));
             texts.chain(fields.iter().map(|changed| field(BASE_TABLE, who, changed.at))).collect()
         }
+        Item::Move { replace: Some(who), .. } => HashSet::from([format!("the move {}", id_text(who))]),
         Item::Texture { file, .. } => textures::name_of(file).map(|name| format!("the texture {name}")).into_iter().collect(),
-        Item::Character { .. } | Item::Transformation { .. } | Item::Avatar { .. } | Item::Feature { .. } => HashSet::new(),
+        Item::Character { .. } | Item::Transformation { .. } | Item::Move { .. } | Item::Avatar { .. } | Item::Feature { .. } => HashSet::new(),
         Item::Rows { table, rows, .. } => {
             rows.iter().flat_map(|row| row.fields.iter().map(|changed| field(table, &row.id, changed.at))).collect()
         }

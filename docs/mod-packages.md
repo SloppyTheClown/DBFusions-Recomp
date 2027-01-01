@@ -96,12 +96,45 @@ The package form, how the port serves files from zips, the tool, the tests.
 A **transformation** is a Special Move its characters have in every battle, on top of the moves they equipped. The save doesn't change.
 * `characters` (1 to 32) with the level each needs. `0x0` is the created hero. Enemies with the same character have the move too.
 * `boost`: percent more power and guard (0 to 1600, default 100, Super Saiyan's). `speed`: percent (-100 to 1600, default 0).
-  `turns`: 1 to 99, default 3. `energy`: Ki it costs, 0 to 10, default 5.
+  `turns`: 1 to 99, default 3; 0 lasts the whole battle. `energy`: Ki it costs, 0 to 10, default 5.
 * `hair`: `own` (default), `super_saiyan` (the hair and colours Super Saiyan gives; no colours then) or a hair: the game's name for it,
   `"0x..."` or `@key` of a `part`. `hair_color`, `hair_color_2` (many hairs have a second colour) and `eyes`: without them the character's own.
-* `aura`: colour of the flames, `glow`: of the shine on the body (default: same as `aura`). `rainbow: true` lets both change through all colours.
+* `aura`: colour of the flames, `glow`: dyes the body, all but a bright rim, by multiplying; white leaves it as
+  it is, dark or strong colours darken it (default: same as `aura`). `rainbow: true` lets both change through all colours.
+* `gradient`: colours that aura and body run through, round and round:
+  `{"stops": [{"at": 0, "color": "#FF2BC6"}, {"at": 50, "color": "#20F0FF"}], "seconds": 2, "spread": 25, "aura": true, "body": 0}`. `stops`: 2 to 12
+  colours, `at` is the place in the round in percent (0 to 99); after the last one it goes back to the first. `seconds`: one round, 0.2 to 60 (default 3).
+  `spread`: percent of a round each flame is ahead of the one before (default 0). `aura`: do the flames have it (default true)? `body`: how strongly it dyes
+  the body in percent (default 30; 0: the body keeps `glow`). It goes before `rainbow`, which is six colours, 3 seconds, spread 9, body 30.
+* `part_changes`: what else is worn in the form, `{"<slot>": {"<worn before>": "<worn in the form>"}}`. Slots: `body`, `leg`, `head`, `hair`,
+  `face`, `exfp`, `item`. `"*"` stands for every part that has no line of its own, `"none"` takes a part off (not the body). A list of hairs
+  like the one Super Saiyan has goes here too, with `"hair": "own"`: `{"hair": {"vhair_002a": "vhair_003a"}}`.
+* `parts` of a character in `characters` (`{"character": "0x100", "parts": {"body": "@cape"}}`) is for this character alone and goes before `part_changes`.
+* `colors`: `skin`, `gloves`, `top`, `top_2`, `bottom`, `bottom_2`, `boots`, `boots_2`, `tail`, each `"#RRGGBB"`.
+* `aura_effect`: another effect of the game as aura, by its id (`"0x4F52D0A4"` is the usual one), or `"none"`. An effect of the mod's own has to be in
+  the effects the game has loaded, `effect/_common/ptc_com.jptc`.
+* A part `@<mod id>/<key>` of a mod that isn't there leaves that slot as it is; the rest of the form works.
+* `part_changes`, `parts`, `colors`, `aura_effect` and 0 turns are new (2026-12-31): older versions of the port refuse the whole mod.
+  `gradient` is newer still (from 0.3.2-dev-1 on).
+* The mod creation tool (DBFusions-Studio) writes all of this. All lists of one form together have to fit in about 8,000 letters.
 * `label`: 1 to 8 letters over the fighter's head; default: the first letters of the name's words.
 * The game has room for **4 transformations** of mods at the same time. One more is left out, with a line in the log.
+
+* `scene`, `sounds_of`: a film of its own, as for a `move` below.
+
+```json
+{"key": "wave", "type": "move", "like": "0x9d52f93f", "name": "Big Wave", "description": "Enemies\nA bigger one", "energy": 5, "power": 700,
+ "scene": "files/wave.jarc", "sounds_of": "spc_as_0380", "characters": [{"character": "0x100", "level": 10}]}
+```
+A **move** is a special move: `like` makes a new one that starts as a copy of a move of the game, `replace` changes the game's. The id is `ex_skill_param.bin` +A0.
+* `characters` (up to 32, at least one for a new move) have it in every battle on top of what they equipped, as with a transformation; the save doesn't
+  change, so nothing is lost when the mod goes. A fighter has room for 7 moves, what doesn't fit is left out. Up to 64 moves of all mods can have `characters`.
+* `name`, `description` (first line: who it is for), `energy` (Ki, 0 to 10), `power` (0 to 9999, the game's go to about 1000), `effect` (a row of
+  `ailment_param.bin`, 0 none). `fields`: other bytes of its row from 0xAC on, as in `rows`. What is left out stays as it is in the game.
+* `scene`: the film of the move, a `.jarc` like those in `special/`. It gets a name of its own in the game, no file is replaced. `sounds_of` is the scene of
+  the game whose sounds it uses (default: the one the move had). DBFusions-Studio makes these files.
+* In multiplayer battles only moves that everyone in the room has are given, film included.
+* New in 0.3.2-dev-1, together with `scene` of a transformation: older versions refuse the whole mod.
 
 A **battle_fusion** gives both characters the move "Fusion" when they are in the same team. After 3 turns, or when the battle ends, they split.
 * `result` is a real character of its own, so its stats decide how strong the fusion is. Usually a new `character` in the same package.
@@ -161,6 +194,7 @@ and the file stays as it is.
 | File | What |
 |---|---|
 | `characters.rs` | new characters and EX fusions |
+| `moves.rs` | special moves: rows in the game's tables, their films, and who has them in battle |
 | `battle.rs` | transformations and fusions in battle: rows in the game's tables, and what `mods/battle_forms` needs to know |
 | `messages.rs` | adds names and profiles to the game's texts |
 | `parts.rs` | new parts, looks and rows: gives the numbers, changes the tables |

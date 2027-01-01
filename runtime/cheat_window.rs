@@ -105,7 +105,7 @@ impl Menus {
         let mut actions = Vec::new();
         let mut asked = Vec::new();
         let mut open = self.cheats_open;
-        egui::Window::new("Cheats").open(&mut open).default_width(420.0).show(ctx, |ui| {
+        egui::Window::new("Cheats").open(&mut open).default_pos(self.below_bar()).default_width(420.0).show(ctx, |ui| {
             // Zakuro's own, tested on this build of the game
             if !enhancements.is_empty() {
                 ui.label(RichText::new("Enhancements").strong());

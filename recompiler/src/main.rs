@@ -218,7 +218,6 @@ extern "C" {
     // mods/one_screen
     fn fusions_one_screen_frame(top_only: i32) -> i32;
     fn fusions_one_screen_map() -> i32;
-    fn fusions_one_screen_map_seen() -> f32;
     fn fusions_one_screen_message() -> i32;
     fn fusions_one_screen_search_place(of_moves: i32, at: *mut f32) -> i32;
     // mods/character_pictures
@@ -411,7 +410,6 @@ impl zakuro::GameOverlay for Cutscenes {
         match unsafe { fusions_one_screen_map() } {
             0 => None,
             2 => Some(zakuro::ShownMap::Battle),
-            3 => Some(zakuro::ShownMap::Warp),
             _ => Some(zakuro::ShownMap::Field),
         }
     }
@@ -419,11 +417,6 @@ impl zakuro::GameOverlay for Cutscenes {
     fn shows_message(&mut self) -> bool {
         // SAFETY: as above
         unsafe { fusions_one_screen_message() != 0 }
-    }
-
-    fn map_seen(&mut self) -> f32 {
-        // SAFETY: as above
-        unsafe { fusions_one_screen_map_seen() }
     }
 
     /// Special Move Storage has two lists: its moves, box 0, and the characters who can learn one, box 1 as on every other page

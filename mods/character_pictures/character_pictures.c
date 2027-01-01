@@ -496,11 +496,14 @@ RECOMP_OVERRIDE(0x003857E0) {
     TAIL_CALL(RECOMP_ORIGINAL(0x003857E0));
 }
 
+void fusions_creation_character(Context *ctx, uint32_t character); /* mods/pose_options: Character Creation's preview */
+
 /* (motions, character, 1, 0, 1, ...): 0x386710 makes the character's motion player once it has copied gender, poses, race and body
  * class from the look record into the character. motion_change_param.bin is matched against them when a motion plays (0x587720) */
 enum { CHARACTER_GENDER = 0x16C, CHARACTER_POSE = 0x170, CHARACTER_SECOND_POSE = 0x174, CHARACTER_BODY_CLASS = 0x184 };
 RECOMP_OVERRIDE(0x00537D8C) {
     uint32_t character = ctx->r[1];
+    fusions_creation_character(ctx, character);
     if (is_our_character(ctx, character)) {
         if (job.changes.pose != KEEP) mem_write32(ctx, character + CHARACTER_POSE, (uint32_t)job.changes.pose);
         if (job.changes.second_pose != KEEP) mem_write32(ctx, character + CHARACTER_SECOND_POSE, (uint32_t)job.changes.second_pose);

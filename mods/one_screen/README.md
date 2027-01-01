@@ -32,10 +32,15 @@ All addresses are v2.2.0's. Made 2026-12-23.
 * **The turning star** of a conversation that waits for a button without a text is in the lower right corner (`fusions_one_screen_waits`).
 * **Conversations and cutscenes:** the answers are beside the question's box, at the other edge of the screen; where a character stands there (creation, shop) above it at its own edge. Nothing else of a conversation's
   bottom screen comes along, whatever it is.
-* **Pause Menu** and its pages (Team Member with moves, learning and forgetting them, Event List, Spec. Move List, Warp, Character List with its
+* **Pause Menu** and its pages (Team Member with moves, learning and forgetting them, Event List, Spec. Move List, Character List with its
   sorting, Training List, Options, Save): the lists beside or below what the top screen shows of the selected line, both smaller, some on a card.
   The Character List is one row over the whole width. The search box is right above it, on Special Move Storage right below the list, on Special Move Learning beside "Teachable Characters". Special Move Storage asks its
-  questions in the place of the card, and the search box is gray meanwhile. Warp's map is in the glass of the radar, which is black until the map is there; its heading is small in a corner of it.
+  questions in the place of the card, and the search box is gray meanwhile.
+* **Warp:** the map as large as the picture is high on the right, the list of places on a card on the left, the floors above it.
+* **Dragon Ball History:** the picture as large as it goes beside the list or, while a story is read, beside its text. **Y** puts the texts away and the picture
+  alone fills the screen; Y again brings them back. It works in the list too, to look through the pictures. The story's text is as large as its card has room for,
+  whatever the language (`fit_history`).
+* **Adventure Bonus:** the three cards and everything behind them (characters and moves to choose from) in full size instead of two halves.
 * **EX Fusion Machine:** the characters are one row along the bottom, the profile and the heading above it on the left, the model in the free
   space on the right. Picking the second person has the first one, the requirements and the energy to the right of the row. The tree of a
   first person who isn't the hero has a page of its own (376A86AC). The animation has nothing over it, and messages like "... learned!" lie on a
@@ -71,7 +76,8 @@ menu and the list of things drawn at those pictures (`screen_dump.c`).
 | `place_box` | finds a text box by its panes (`PartRoot_0/Button_0/HorizontalBar_0/Null_message`), not by its name: the quiz has boxes of its own |
 | `place_answers` | finds the lowest answer shown and puts them all right above the box of the question, however many there are |
 | `fusions_one_screen_search_place` | tells the port where the search box goes: 1 = its upper edge is there, 2 = its lower one, 4 more = it waits, gray, 8 = not shown |
-| `fusions_one_screen_map_seen` | how much of Warp's map is there, 0 to 1, for the black glass |
+| `HISTORY_ART`, `HISTORY_STORY` | pages of our own making: History with its texts away, and with a story open. `PLACES` and `BACKDROPS` treat them like the game's pages |
+| `turn_question_box` | the box of a question over a bottom screen page is mirrored, its round end at the screen's left edge |
 | `scale_depth` | a pane with a 3D model, in it or up to eight panes below it, needs its depth made smaller too (bit 0x40 at pane +0x2BC). Without it the characters changed their shape as they turned |
 | `NOT_BEGUN` in r12 | the host can stop the game at the first instruction of the function we call, whose address is also where our call returns to. With the mark still there it has not run yet. Without it the picture stayed black: the flicker of 2026-12-24 |
 | `fusions_one_screen_busy`, called by `skip_cutscene.c` in 0x37A028 and 0x499828 | a conversation or a scene is on, no map then |

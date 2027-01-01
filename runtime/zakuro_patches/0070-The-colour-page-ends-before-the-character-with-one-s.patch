@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 30 Dec 2026 20:33:17 -0500
+Subject: [PATCH] The colour page ends before the character with one screen,
+ its headings are free of the cells
+
+---
+ crates/zakuro/src/colour_panel.rs | 46 ++++++++++++++++++++-----------
+ 1 file changed, 30 insertions(+), 16 deletions(-)
+
+diff --git a/crates/zakuro/src/colour_panel.rs b/crates/zakuro/src/colour_panel.rs
+index cb506dc..45bf629 100644
+--- a/crates/zakuro/src/colour_panel.rs
++++ b/crates/zakuro/src/colour_panel.rs
+@@ -93,6 +93,8 @@ pub struct ColourPicker {
+     selected: Option<Look>,
+     entry: Option<Look>,
+     shown: Option<Look>,
++    /// the page is on the top screen, beside the character
++    beside_character: bool,
+     /// the first row of the game's sets in sight
+     sets_top: usize,
+     held_before: PadState,
+@@ -130,7 +132,9 @@ const PAGE: Rect = Rect { min: Pos2::new(6.0, 35.0), max: Pos2::new(314.0, 199.0
+ /// the "Custom Color" / "Confirm" button, as wide as the game's rows of swatches
+ const BUTTON: Rect = Rect { min: Pos2::new(52.0, 204.0), max: Pos2::new(264.0, 232.0) };
+ const TAB_HEIGHT: f32 = 14.0;
+-const LABEL: f32 = 10.0;
++/// a heading's line, and how much higher the first one is: the chosen set's tick goes beyond its cell
++const LABEL: f32 = 12.0;
++const TICK: f32 = 2.0;
+ const CELL: f32 = 12.0;
+ const GAP: f32 = 3.0;
+ const SLOT_GAP: f32 = 2.5;
+@@ -140,6 +144,8 @@ const SETS_ROWS: usize = 3;
+ const WHEEL_LARGEST: f32 = 108.0;
+ /// the right column (sets, own sets, slots) starts here
+ const RIGHT: f32 = 138.0;
++/// and ends here on the top screen, where the character's feet begin behind the page's last cells (column 240, seen 2026-12-30)
++const RIGHT_END_BESIDE_CHARACTER: f32 = 290.0;
+ 
+ // the game's look: white cells w/ a red shadow, a yellow glow on the focused one, dark text, white outlined in black on the page
+ const SHADOW: Color32 = Color32::from_rgb(220, 20, 20);
+@@ -168,12 +174,13 @@ struct Layout {
+ }
+ 
+ impl Layout {
+-    fn new(panel: &ColourPanel) -> Self {
++    fn new(panel: &ColourPanel, beside_character: bool) -> Self {
+         let count = panel.channels.len();
+         let mut tabs = Vec::new();
+         let mut top = PAGE.top() + 2.0;
+         if count > 1 {
+-            let width = ((PAGE.width() - 4.0) / count as f32 - 2.0).min(76.0);
++            let end = if beside_character { RIGHT_END_BESIDE_CHARACTER } else { PAGE.right() - 2.0 };
++            let width = ((end - PAGE.left() - 2.0) / count as f32 - 2.0).min(76.0);
+             for at in 0..count {
+                 let left = PAGE.left() + 2.0 + at as f32 * (width + 2.0);
+                 tabs.push(Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, TAB_HEIGHT)));
+@@ -186,9 +193,11 @@ impl Layout {
+         let now = Rect::from_min_size(Pos2::new(wheel.left(), wheel.bottom() + 4.0), Vec2::new(bar.right() - wheel.left(), 12.0));
+         let stripes = panel.swatches.iter().map(Vec::len).max().unwrap_or(1).max(count).max(1);
+         let set_cell = Vec2::new(CELL.max(STRIPE * stripes as f32), CELL);
+-        let width = PAGE.right() - RIGHT - 2.0;
+-        let per_row = |cell: f32, gap: f32| (((width + gap) / (cell + gap)).floor() as usize).max(1);
+-        let sets_label = Pos2::new(RIGHT, top);
++        let widest = PAGE.right() - RIGHT - 2.0;
++        let width = if beside_character { RIGHT_END_BESIDE_CHARACTER - RIGHT } else { widest };
++        let fit = |width: f32, cell: f32, gap: f32| (((width + gap) / (cell + gap)).floor() as usize).max(1);
++        let per_row = |cell: f32, gap: f32| fit(width, cell, gap);
++        let sets_label = Pos2::new(RIGHT, top - TICK);
+         let sets_at = Pos2::new(RIGHT, top + LABEL);
+         let sets_per_row = per_row(set_cell.x, GAP);
+         let sets_rows = panel.swatches.len().div_ceil(sets_per_row).clamp(1, SETS_ROWS);
+@@ -206,7 +215,8 @@ impl Layout {
+             sets_per_row,
+             mine_label,
+             mine_at,
+-            mine_most: per_row(set_cell.x, GAP).saturating_sub(1).max(1),
++            // as many on either screen, or some saved on one couldn't be reached on the other: they fit in the narrower page too
++            mine_most: fit(widest, set_cell.x, GAP).saturating_sub(1).max(1),
+             slots_label,
+             slots_at: slots_label + Vec2::new(0.0, LABEL),
+             slots_per_row: per_row(CELL, SLOT_GAP),
+@@ -255,7 +265,7 @@ impl ColourPicker {
+                 if self.custom {
+                     self.choices.push(ColourChoice::Page(false));
+                 }
+-                *self = Self { id: new.id, held_before: self.held_before, choices: std::mem::take(&mut self.choices), ..Self::default() };
++                *self = Self { id: new.id, held_before: self.held_before, beside_character: self.beside_character, choices: std::mem::take(&mut self.choices), ..Self::default() };
+                 self.on_button = new.picked.is_none();
+             }
+             None => {
+@@ -454,7 +464,7 @@ impl ColourPicker {
+     /// the game's sets scroll so the focused one is in sight
+     fn keep_in_sight(&mut self, panel: &ColourPanel) {
+         if let Some(Focus::Set(index)) = self.focus {
+-            let row = index / Layout::new(panel).sets_per_row;
++            let row = index / Layout::new(panel, self.beside_character).sets_per_row;
+             if row < self.sets_top {
+                 self.sets_top = row;
+             } else if row >= self.sets_top + SETS_ROWS {
+@@ -631,7 +641,7 @@ impl ColourPicker {
+             };
+             let focus = self.focus.unwrap_or(Focus::Wheel);
+             if let Some(direction) = self.step(direction) {
+-                let layout = Layout::new(&panel);
++                let layout = Layout::new(&panel, self.beside_character);
+                 let to = self.moved(&panel, &layout, focus, direction);
+                 self.focus = Some(to);
+                 if let Focus::Tab(index) = to {
+@@ -669,6 +679,7 @@ impl ColourPicker {
+ 
+     /// the page over the bottom screen at (x, y, width, height), in points, w/ the button's corner somewhere else if that is given
+     pub fn ui(&mut self, ctx: &egui::Context, at: (f32, f32, f32, f32), button_at: Option<Rect>) {
++        self.beside_character = button_at.is_some();
+         let Some(panel) = self.panel.clone() else { return };
+         let (x, y, width, height) = at;
+         let scale = (width / SCREEN.x).min(height / SCREEN.y);
+@@ -705,7 +716,7 @@ impl ColourPicker {
+         if !self.custom {
+             return;
+         }
+-        let layout = Layout::new(&panel);
++        let layout = Layout::new(&panel, self.beside_character);
+         let page = to_screen(PAGE);
+         egui::Area::new(egui::Id::new("colour page")).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+             ui.allocate_exact_size(page.size(), Sense::hover());
+@@ -1070,10 +1081,12 @@ mod tests {
+     /// every part of the page is inside it, for one to seven channels and few or many sets (user test 2026-12-21: cut off)
+     #[test]
+     fn the_page_fits_its_screen() {
+-        for channels in [1, 2, 3, 4, 7] {
++        for (channels, beside) in [1, 2, 3, 4, 5, 6, 7].into_iter().flat_map(|channels| [(channels, false), (channels, true)]) {
+             for sets in [0, 12, 72] {
+-                let panel = panel(channels, sets);
+-                let layout = Layout::new(&panel);
++                let mut panel = panel(channels, sets);
++                let layout = Layout::new(&panel, beside);
++                // the row of own sets when it's full too
++                panel.sets = vec![panel.sets[0].clone(); layout.mine_most];
+                 let mut rects = layout.tabs.clone();
+                 rects.extend([layout.wheel, layout.bar, layout.now]);
+                 rects.extend((0..sets).filter_map(|index| layout.set_rect(index, 0)));
+@@ -1081,6 +1094,7 @@ mod tests {
+                 rects.extend((0..panel.slots.len()).map(|index| layout.slot_rect(index)));
+                 for rect in rects {
+                     assert!(PAGE.contains_rect(rect), "{channels} channels, {sets} sets: {rect:?} is outside the page");
++                    assert!(!beside || rect.left() < RIGHT || rect.right() <= RIGHT_END_BESIDE_CHARACTER, "{channels} channels: {rect:?} is over the character");
+                 }
+                 assert!(layout.mine_most >= 3, "room for some sets of the player's own");
+             }
+@@ -1193,7 +1207,7 @@ mod tests {
+     fn the_focus_stays_on_the_page() {
+         for channels in [1, 3] {
+             let panel = panel(channels, 30);
+-            let layout = Layout::new(&panel);
++            let layout = Layout::new(&panel, false);
+             let picker = ColourPicker { panel: Some(panel.clone()), custom: true, ..ColourPicker::default() };
+             let mut focus = Focus::Wheel;
+             let mut seen = Vec::new();
+@@ -1283,7 +1297,7 @@ mod tests {
+         assert!(picker.is_open());
+         assert_eq!(picker.take_choices(), vec![ColourChoice::Page(true)]);
+         frame(&mut picker, Vec::new());
+-        let layout = Layout::new(&panel(2, 12));
++        let layout = Layout::new(&panel(2, 12), false);
+         click(&mut picker, (layout.set_rect(3, 0).unwrap().center().to_vec2() * 2.0).to_pos2());
+         assert_eq!(picker.selected, Some(Look::Set(3)));
+         assert_eq!(picker.take_choices(), vec![ColourChoice::Swatch(3)]);

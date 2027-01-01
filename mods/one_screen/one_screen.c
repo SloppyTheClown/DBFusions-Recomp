@@ -124,9 +124,10 @@ static struct {
     uint32_t page;                  /* the page on top of that menu, for fusions_one_screen_map and the pictures behind the lists */
     uint32_t below;                 /* the page below the texts and questions, or the same one */
     uint32_t kept_from, kept_to;    /* orders of the page below a question that are drawn all the same */
-    int warps;                      /* that page is "Warp" */
     int warp_asked;                 /* pictures left in which "Warp" stays out of sight after its question */
-    float map_seen;                 /* how much of its map is to be seen, 0 to 1: it is loaded, and comes slowly */
+    int art_only;                   /* "Dragon Ball History" shows its pictures without the texts: until it is opened anew, */
+    int history_seen;               /* the picture it was seen in last, */
+    uint32_t held;                  /* and the buttons that were held there */
     int changing;                   /* the menu being placed is the changing room's */
     int busy;                       /* and for a conversation or a story scene */
     int pictures;                   /* of the top screen drawn until now */
@@ -185,22 +186,16 @@ int fusions_one_screen_frame(int top_only) {
 int fusions_one_screen_message(void) { return wanted() && screen.no_scene > 10 && screen.message > 0 && !screen.busy; }
 
 /* for the port, once a shown frame after the one above: does the bottom screen show the field's map and nothing else that matters, so
- * that it goes into the corner of the top one: 1 for the field's map, 2 for a battle's round one. 3: the top screen itself has
- * the map of the page "Warp", which only needs the radar around it */
+ * that it goes into the corner of the top one: 1 for the field's map, 2 for a battle's round one */
 int fusions_one_screen_map(void) {
     static int last;
     if (battle_on_top()) return 2;
-    if (menus_on_top() && screen.warps && screen.no_scene < 3 && !screen.faded) return 3;
     int shown = wanted() && screen.radar > 0 && screen.no_scene < 3 && !screen.faded && !screen.menu && !screen.busy && !screen.choices;
     if (shown != last) LOG("picture %d: map %s (radar %d faded %d menu %d busy %d choices %d)\n", screen.pictures, shown ? "shown" : "gone", screen.radar,
         screen.faded, screen.menu, screen.busy, screen.choices);
     last = shown;
     return shown;
 }
-
-/* for the port, with the 3 of the one above: how much of the map is to be seen. The glass is black without it, the field was to be seen through
- * the radar (user, 2026-12-25) */
-float fusions_one_screen_map_seen(void) { return screen.map_seen; }
 
 /* Is the player flying about? Outdoors it always does: the circle pad turns the camera there and the D-pad moves, indoors the circle pad walks.
  * The port exchanged the two sticks for that from 2026-12-23 to 12-25. The controls are the console's again until there is a better idea
@@ -307,14 +302,15 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define NOTICES_PAGE 0x18CBF136u    /* the notifications after loading come up above this one */
 #define RACE_PAGE 0x5586C692u
 #define GENDER_PAGE 0xCC8F9728u
-#define WARP_ASKS 2u                 /* not the game's either: the page "Warp" while it asks "Warp to this point?" */
-#define WARP_LEAVES 5u               /* and right after that question, until it is certain that the page stays */
+#define WARP_LEAVES 5u               /* not the game's either: the page "Warp" right after its question, until it is certain that the page stays */
 #define MOVES_ASKS 3u                /* and "Special Move Storage" while it asks what to do with one */
 #define EMPTY_WAIT 4u                /* a conversation that waits for a button without a text, see fusions_one_screen_waits */
 #define CHANGING_ROOM 1u             /* not the game's: the same menu for clothes and the like, it has no line for the race */
 #define CREATION_MENU 0x56DB2348u   /* the first page of the character's creation; every choice has a page of its own above it */
 #define PHOTO_FUSION_PAGE 0x94D94220u
 #define ROOM_PAGE 0xE0B19D16u       /* the Multiplayer room */
+#define HISTORY_ART 7u               /* "Dragon Ball History" with its texts put away, in the list and in a story, */
+#define HISTORY_STORY 8u             /* and while a story is read */
 #define ROOM_PAGES 6u                /* not the game's: the room and the pages of choices after it, see is_room_page */
 #define LOCAL_PAGE 0xEAB27167u      /* "Local Multiplayer": battle or trade, */
 #define ONLINE_PAGE 0x7B486264u     /* the other two of the table 0x5E3A4C, */
@@ -358,6 +354,10 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define REMATCH_PAGE 0xE0E646F0u        /* then "Rematch Menu" with the same profile */
 #define PLAYERS_MET_PAGE 0xC014A5ACu    /* everyone met online, with their profiles */
 
+#define HISTORY_PAGE 0xE9BFDC3Au        /* "Dragon Ball History": pictures of the series, each with a story */
+#define BONUS_PAGE 0x10C1EB7Bu          /* "Adventure Bonus": three cards to pick from, */
+#define BONUS_WON_PAGE 0xE4B83995u      /* and the band that says what it was, above it */
+
 #define LOGOS_PAGE 0x7AE797C4u      /* the makers' logos, nothing to choose there */
 
 /* layouts */
@@ -399,6 +399,13 @@ static void place_logo(Context *ctx, uint32_t root, int smaller) {
 #define EVENTS_BACKGROUND 0xED7A6A69u
 #define EVENTS_LIST 0x74733BD3u
 #define BUY_ENERGY 0xBE29D11Fu      /* top screen: the energy a piece costs and the energy there is */
+#define HISTORY_HEAD 0x52EED734u
+#define HISTORY_LIST 0xCBE7868Eu
+#define BONUS_GIVER 0x1D9467B5u     /* top screen: who gives the bonus, */
+#define BONUS_NUMBERS 0xFFB1C523u   /* bottom screen, in front of the cards */
+#define BONUS_BAND 0xE5EC7051u
+#define BONUS_MOVE_PAGE 0xAFB7F36Du     /* "Choose a Special Move to learn." after a card with a move; who can learn it is on the top screen */
+#define LEARNERS_HEADING "Part_kirikae_obi01/Null_midasi"
 #define TRAINING_HEADING 0x11669F43u
 #define TRAINING_LIST 0x886FCEF9u
 
@@ -487,6 +494,24 @@ struct change {
     { page, TOP_PAGE, 1, "PartRoot_0/Part_window_dra01", {0, 0, 1}, {0, 0, 0} }, \
     { page, TOP_PAGE, 1, "PartRoot_0/Null_model_char", {0, 0, 1}, {SHOP_CHARACTER_X, 0, 1} }, \
     { page, TOP_PAGE, 1, "PartRoot_0/Null_model_char/Model_status_char_bottom01", {0, 0, 1}, {SHOP_STAR_X, 0, 1} }
+#define WARP_MAP "Part_adv_map_parts01/Null_0/"
+#define WARP_MAP_X 84               /* the map's middle, from the screen's */
+
+/* "Dragon Ball History" (user, 2026-12-30: the artwork as large as possible, and a button that puts the texts away). The list on a card at the left
+ * and the picture at the right edge; a story beside its picture, so that neither covers the other; without the texts the picture in its full
+ * height. Its texture is as wide as the screen, with black at both sides of the 291 columns that are painted. The cards lie over that black. */
+#define HISTORY_SCALE 0.62f         /* of a story's text, less where its lines are longer: fit_history */
+#define HISTORY_BUTTON "Part_midasi01/Null_0/Text_help_1"  /* a line of the heading that this page doesn't use, see fusions_one_screen_text */
+#define HISTORY_HEADING(page, seen) \
+    { page, HISTORY_HEAD, 0, "Part_window_dra01", {0, 0, 1}, {0, 0, 0} }, \
+    { page, HISTORY_HEAD, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, (seen) * 0.36f} }, \
+    { page, HISTORY_HEAD, 0, "Part_midasi01/Null_0/Text_midaisi_0", {9, 0, 1}, {9, 0, seen} }, \
+    { page, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} }
+#define HISTORY_TEXT(page, seen) \
+    { page, MESSAGE, 0, "Button_0/Null_message", {0, 0, 1}, {0, 0, seen} }, \
+    { page, MESSAGE, 0, "Button_0/Null_cursor", {0, 0, 1}, {-32, 23, 1} }, \
+    { page, MESSAGE, 0, "?Button_0", {160, 120, 1}, {311, 124, HISTORY_SCALE} }
+
 /* The EX fusion's three lists of characters, like the Character List (user, 2026-12-28): name and values on the left, one row of cards along the
  * lower edge, the character in the space at the upper right. Until then the cards were in front of the character. */
 #define FUSION_LIST(page, x) \
@@ -703,24 +728,59 @@ static const struct change PLACES[] = {
     { LEARN_PAGE, FORGET_LIST, 0, "Null_window", {-160, -7, 1}, {-160, 28, 0.62f} },
 
     { WARP_PAGE, WARP_BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
-    /* the map in the glass of the radar that the port paints around it (fusions_one_screen_map gives 3; the glass is where radar.rs has it for that:
-     * its middle at 283, 152). The map's own middle is 28 to the right in its layouts. Under the question both are away. */
-    { WARP_ASKS, TOP_BACKGROUND, 1, "", {200, 120, 1}, {OUT_OF_PICTURE, 152, 0.35f} },
-    { WARP_ASKS, WARP_FRAME, 1, "", {200, 120, 1}, {OUT_OF_PICTURE, 152, 0.35f} },
+    /* The map in its full size over the whole picture (user, 2026-12-30: "as large as we can get it"): it is 240 wide in the game too, with a bar of
+     * floors beside it that the numbers above our list already are. So it only goes to the side, into the space right of the list. The question
+     * comes over it. (Until then it was in the glass of the radar, a third as large.) */
     { WARP_LEAVES, WARP_LISTS, 0, "", {160, 120, 1}, {OUT_OF_PICTURE, 120, 1} },
     { WARP_PAGE, WARP_LISTS, 0, "", {160, 120, 1}, {160, 120, 1} },
-    { WARP_PAGE, TOP_BACKGROUND, 1, "", {200, 120, 1}, {273.2f, 152, 0.35f} },
-    { WARP_PAGE, WARP_FRAME, 1, "", {200, 120, 1}, {273.2f, 152, 0.35f} },
+    { WARP_PAGE, TOP_BACKGROUND, 1, WARP_MAP "Part_map_back01/Null_0/Picture_map", {28, 13, 1}, {WARP_MAP_X, 13, 1} },
+    { WARP_PAGE, TOP_BACKGROUND, 1, WARP_MAP "Null_icon", {28, 13, 1}, {WARP_MAP_X, 13, 1} },
     { WARP_PAGE, WARP_FRAME, 1, "Null_0/Null_map_waku", {0, 0, 1}, {0, 0, 0} },
     { WARP_PAGE, WARP_FRAME, 1, "Null_0/Null_areamap", {-172, 0, 1}, {-172, 0, 0} },
-    /* the floor ("1 1F"): its bar begins under the radar's frame, below the glass's round corner, which hid the number; what is written in it
-     * right at the edge (user, 2026-12-25, asked three times to have it at the left) */
-    { WARP_PAGE, WARP_FRAME, 1, "Null_0/Part_map_info01", {-77, -107, 1}, {-94, -87, 0.7f} },
-    { WARP_PAGE, WARP_FRAME, 1, "Null_0/Part_map_info01/Picture_map_info_back01/Picture_map_info_iconback01", {-54, 0, 1}, {-43, 0, 1} },
-    { WARP_PAGE, WARP_FRAME, 1, "Null_0/Part_map_info01/Picture_map_info_back01/Text_0", {9, 0, 1}, {20, 0, 1} },
+    { WARP_PAGE, WARP_FRAME, 1, "Null_0/Part_map_info01", {-77, -107, 1}, {134, -107, 1} },
     { WARP_PAGE, HEADING, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
-    { WARP_PAGE, WARP_LISTS, 0, "List_0", {-7, 33, 1}, {-83, 24, 0.66f} },
-    { WARP_PAGE, WARP_LISTS, 0, "Part_button_tab_set01", {0, -66, 1}, {-79, -49, 0.48f} },
+    { WARP_PAGE, WARP_LISTS, 0, "List_0", {-7, 33, 1}, {-79, 28, 0.7f} },
+    { WARP_PAGE, WARP_LISTS, 0, "Part_button_tab_set01", {0, -66, 1}, {-75, -51, 0.51f} },
+
+    HISTORY_HEADING(HISTORY_ART, 0),
+    HISTORY_TEXT(HISTORY_ART, 0),
+    { HISTORY_ART, HISTORY_HEAD, 0, HISTORY_BUTTON, {0, 0, 1}, {323, 208, 0.62f}, FROM_LEFT }, /* in the black beside the picture */
+    { HISTORY_ART, TOP_PAGE, 1, "Null_0", {0, 0, 1}, {0, 0, 1} },
+    { HISTORY_ART, TOP_PAGE, 1, "Part_eventlist_text_parts01", {0, 105, 1}, {0, -108, 0} },
+    { HISTORY_ART, HISTORY_LIST, 0, "List_0", {-14, 5, 1}, {-14, 5, 0} },
+    { HISTORY_ART, HISTORY_LIST, 0, "Part_button_shortcut_a01", {0, 0, 1}, {0, 0, 0} },
+    HISTORY_HEADING(HISTORY_STORY, 0),
+    HISTORY_TEXT(HISTORY_STORY, 1),
+    { HISTORY_STORY, HISTORY_HEAD, 0, HISTORY_BUTTON, {0, 0, 1}, {207, 212, 0.75f}, FROM_LEFT },
+    { HISTORY_STORY, TOP_PAGE, 1, "Null_0", {0, 0, 1}, {-86, 4, 0.77f} },
+    { HISTORY_STORY, TOP_PAGE, 1, "Part_eventlist_text_parts01", {0, 105, 1}, {0, -108, 1} },
+    HISTORY_HEADING(HISTORY_PAGE, 1),
+    { HISTORY_PAGE, HISTORY_HEAD, 0, HISTORY_BUTTON, {0, 0, 1}, {89, 208, 0.7f}, FROM_LEFT },
+    { HISTORY_PAGE, TOP_PAGE, 1, "Null_0", {0, 0, 1}, {84, 18, 0.8f} },
+    { HISTORY_PAGE, TOP_PAGE, 1, "Part_eventlist_text_parts01", {0, 105, 1}, {0, -108, 0} }, /* the name of the line that is picked */
+    { HISTORY_PAGE, HISTORY_LIST, 0, "List_0", {-14, 5, 1}, {-80, 6, 0.66f} },
+    { HISTORY_PAGE, HISTORY_LIST, 0, "Part_button_shortcut_a01", {0, 0, 1}, {-182, 18, 0.8f} },
+
+    /* who gives the bonus at the left above the box, the cards at the right as large as the box leaves room */
+    { BONUS_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
+    { BONUS_PAGE, TOP_PAGE, 1, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { BONUS_PAGE, BONUS_GIVER, 1, "Model_char", {110, 0, 0.3f}, {-110, 0, 0.3f} },
+    { BONUS_PAGE, HEADING, 0, "Part_window_dra01", {0, 0, 1}, {0, 0, 0} },
+    { BONUS_PAGE, HEADING, 0, "Part_midasi01/Null_0", {-135, -103, 1}, {60, -92, 0.8f} },
+    { BONUS_PAGE, HEADING, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-4, -4, 0} },
+    { BONUS_PAGE, LISTS, 0, "", {160, 120, 1}, {285, 100, 0.74f} },
+    { BONUS_PAGE, BONUS_NUMBERS, 0, "", {160, 120, 1}, {285, 100, 0.74f} },
+    { BONUS_PAGE, MAXIMUMS_COVER, 0, "Null_0/Part_msg_back01", {0, 0, 1}, {0, 0, 0} },
+    { BONUS_PAGE, MAXIMUMS_COVER, 0, "Null_0/Part_cursor02", {143, 105, 1}, {223, 105, 1} },
+    { BONUS_WON_PAGE, BONUS_BAND, 0, "", {160, 120, 1}, {200, 100, 1} },
+    /* the moves at the left, who can learn the one that is picked at the right; until 2026-12-30 the moves lay over the characters */
+    { BONUS_MOVE_PAGE, FORGET_HELP, 0, "Part_window_dra01", {0, 0, 1}, {0, 0, 0} },
+    { BONUS_MOVE_PAGE, FORGET_HELP, 0, "Part_midasi01/Null_0/Null_midasi_back", {-4, -4, 1}, {-12, -8, 0.36f} },
+    { BONUS_MOVE_PAGE, FORGET_LIST, 0, "List_0", {-20, -5, 1}, {-71, 5, 0.74f} },
+    { BONUS_MOVE_PAGE, TOP_PAGE, 1, "List_0", {1, 7, 1}, {89, 9, 0.6f} },
+    { BONUS_MOVE_PAGE, TOP_PAGE, 1, LEARNERS_HEADING, {0, -99, 1}, {89, -49, 0.7f} },
+    { BONUS_MOVE_PAGE, TOP_PAGE, 1, LEARNERS_HEADING "/midasi02_Picture_line_out01", {0, 0, 1}, {0, 0, 0} }, /* the line across the whole screen */
+    { BONUS_WON_PAGE, BONUS_BAND, 0, "Part_window_obi01", {0, 0, 1}, {0, 0, 1, 1.25f} }, /* from edge to edge */
 
     { CHARACTERS_PAGE, BACKGROUND, 0, "", {160, 120, 1}, {160, 120, 0} },
     { CHARACTERS_PAGE, STATUS, 1, "Part_status01/Model_char", {0, 0, 1}, {-23, -32, 0.65f} },
@@ -897,8 +957,9 @@ static int is_for(const struct change *change, uint32_t page, uint32_t first_pag
     /* a switch, so that two of our own numbers that are the same don't compile: WARP_LEAVES had EMPTY_WAIT's for a while, and a conversation
      * that waits without a text had no star (user, 2026-12-29) */
     switch (change->page) {
-    case WARP_ASKS: return page == WARP_PAGE && (screen.asks || screen.warp_asked);
     case WARP_LEAVES: return page == WARP_PAGE && !screen.asks && screen.warp_asked;
+    case HISTORY_ART: return page == HISTORY_PAGE && screen.art_only;
+    case HISTORY_STORY: return page == HISTORY_PAGE && screen.asks;
     case MOVES_ASKS: return page == MOVES_PAGE && screen.asks;
     case EMPTY_WAIT: return screen.waits > 0;
     case CHANGING_ROOM: return first_page == CREATION_MENU && screen.changing;
@@ -907,21 +968,35 @@ static int is_for(const struct change *change, uint32_t page, uint32_t first_pag
     return change->page == ANY_PAGE || change->page == page || (change->page == CREATION_MENU && first_page == CREATION_MENU);
 }
 
-/* A "HorizontalBar" (class 0x6DFBD0) has its left end, its middle and its right end as three pictures in itself. The game works out their places once,
- * from the bar's width; the middle is made narrower and the ends come closer. (Seen in memory, 2026-12-23.) */
-enum { BAR_CLASS = 0x6DFBD0, BAR_LEFT = 0x2E0, BAR_MIDDLE = 0x570, BAR_RIGHT = 0x800 };
+/* A "HorizontalBar" (class 0x6DFBD0) has three pictures: its left end, its middle and its right end. The game works out their places once, from the
+ * bar's width; the middle is made narrower and the ends come closer. (Seen in memory, 2026-12-23.)
+ * They are a block of memory of their own, most of the time right behind the bar but not always equally far (0x278, 0x2E0 and 0x310 seen), so only
+ * the bar's own pointers count. With fixed distances this wrote into the heap's lists, and the game stood still when the character's creation
+ * closed (user, 2026-12-31). */
+enum { BAR_CLASS = 0x6DFBD0, BAR_PARTS = 0x1A8, BAR_PART_COUNT = 0x1AC, BAR_HAS_PARTS = 3 };
+/* the panes of the left end, the middle and the right end; 0 if this isn't a bar with all of them */
+static int bar_parts(Context *ctx, uint32_t bar, uint32_t part[BAR_HAS_PARTS]) {
+    if (!bar || mem_read32(ctx, bar) != BAR_CLASS || mem_read32(ctx, bar + BAR_PART_COUNT) != BAR_HAS_PARTS) return 0;
+    uint32_t parts = mem_read32(ctx, bar + BAR_PARTS);
+    for (int i = 0; i < BAR_HAS_PARTS; i++) {
+        part[i] = parts ? mem_read32(ctx, parts + 4 * i) : 0;
+        if (!part[i]) return 0;
+    }
+    return 1;
+}
 static void set_bar_width(Context *ctx, uint32_t bar, float game, float width) {
     enum { SCISSOR_CLASS = 0x6DF54C };  /* what is outside of it isn't drawn: its own size counts */
     if (mem_read32(ctx, bar) == SCISSOR_CLASS) {
         write_float(ctx, bar + PANE_WIDTH, width);
         return;
     }
-    if (mem_read32(ctx, bar) != BAR_CLASS) return;
-    float end = read_float(ctx, bar + BAR_LEFT + PANE_WIDTH), middle = game - 2 * end;
-    if (middle <= 0) return;
-    write_float(ctx, bar + BAR_LEFT + PANE_X, -(width - end) / 2);
-    write_float(ctx, bar + BAR_MIDDLE + PANE_SCALE_X, (width - 2 * end) / middle);
-    write_float(ctx, bar + BAR_RIGHT + PANE_X, (width - end) / 2);
+    uint32_t part[BAR_HAS_PARTS];
+    if (!bar_parts(ctx, bar, part)) return;
+    float end = read_float(ctx, part[0] + PANE_WIDTH), middle = game - 2 * end;
+    if (end <= 0 || middle <= 0) return;    /* not set up yet */
+    write_float(ctx, part[0] + PANE_X, -(width - end) / 2);
+    write_float(ctx, part[1] + PANE_SCALE_X, (width - 2 * end) / middle);
+    write_float(ctx, part[2] + PANE_X, (width - end) / 2);
 }
 
 /* A model that is smaller only across and down keeps its whole depth, which comes to the side when it turns: a head as long as a loaf (user,
@@ -955,6 +1030,11 @@ static void move_pane(Context *ctx, uint32_t pane, const struct change *change, 
     }
     if (change->our_width) set_bar_width(ctx, pane, change->game_width, ours ? change->our_width : change->game_width);
     if (hides) {
+        /* put away where another page of ours had it (a story's title, then Y): back to the game's place as well */
+        if (!ours && read_float(ctx, pane + PANE_X) == own->x && read_float(ctx, pane + PANE_Y) == own->y) {
+            write_float(ctx, pane + PANE_X, to->x);
+            write_float(ctx, pane + PANE_Y, to->y);
+        }
         write_float(ctx, pane + PANE_SCALE_X, to->scale);
         write_float(ctx, pane + PANE_SCALE_Y, to->scale);
     } else {
@@ -1028,6 +1108,26 @@ static void place_box(Context *ctx, uint32_t root, int side, int ours) {
     float x = side < 0 ? 150 : 250;
     if (ours) place(ctx, root, x, 150, DIALOGUE);
     else if (read_float(ctx, root + PANE_SCALE_Y) == DIALOGUE && read_float(ctx, root + PANE_X) == x) place(ctx, root, 200, 120, 1);
+}
+
+/* The box of a question on the bottom screen, which is always in the lower left corner here. Some have their round end at the left (Warp's), others
+ * at the right, where the bottom screen's edge cuts it off. Here nothing did: a straight cut in the middle of the picture (the shop's, 2026-12-30).
+ * Those are turned round, so that the end is at the left edge like the others', and what is written in them back again. */
+enum { BOX_X = 11,                  /* the box's middle, right or left of the layout's */
+       BOX_WRITING = 29 };          /* its writing is that much further right in a box with its end at the left */
+static void turn_question_box(Context *ctx, uint32_t root, int ours) {
+    uint32_t box = pane_at(ctx, root, "PartRoot_0/Button_0/HorizontalBar_0");
+    if (!box) return;
+    int turned = read_float(ctx, box + PANE_SCALE_X) < 0;
+    if (ours ? turned || read_float(ctx, box + PANE_X) != BOX_X : !turned) return;
+    write_float(ctx, box + PANE_X, ours ? -BOX_X : BOX_X);
+    write_float(ctx, box + PANE_SCALE_X, ours ? -1 : 1);
+    uint32_t node = mem_read32(ctx, box + PANE_FIRST_CHILD);
+    for (int i = 0; node && i < PANE_MOST_CHILDREN; i++) {
+        write_float(ctx, node - 4 + PANE_X, ours ? -BOX_WRITING : 0);   /* the game has 0 for all of them */
+        write_float(ctx, node - 4 + PANE_SCALE_X, ours ? -1 : 1);
+        node = mem_read32(ctx, node - 4 + PANE_NEXT);
+    }
 }
 
 /* The answers are at the edge of the screen, beside the box with the question: at the right one, or at the left one when the box is on the right (user,
@@ -1127,6 +1227,96 @@ static void note_warp_question(Context *ctx, uint32_t menu, uint32_t depth) {
     }
 }
 
+/* ---- the button that puts the texts of "Dragon Ball History" away ---- */
+enum { PAD_OBJECT = 0x6FEC3C, PAD_STATUS = 0x54,    /* what is held, as in battle_speed.c */
+       PAD_Y = 0x800,
+       HISTORY_CLOSED = 30 };                       /* pictures without the page until its texts are back */
+static void note_history(Context *ctx, uint32_t menu, uint32_t depth) {
+    if (page_below_messages(ctx, menu, depth - 1) != HISTORY_PAGE) return;
+    if (screen.pictures - screen.history_seen > HISTORY_CLOSED) screen.art_only = 0;
+    screen.history_seen = screen.pictures;
+    uint32_t object = mem_read32(ctx, PAD_OBJECT), pad = object ? mem_read32(ctx, object + PAD_STATUS) : 0, held = pad ? mem_read32(ctx, pad) : 0;
+    if (wanted() && held & ~screen.held & PAD_Y) screen.art_only = !screen.art_only;
+    screen.held = held;
+}
+
+static void show_history_button(Context *ctx, uint32_t root, int ours) {
+    uint32_t pane = pane_at(ctx, root, HISTORY_BUTTON);
+    if (!pane) return;
+    uint32_t shown = mem_read8(ctx, pane + PANE_SHOWN);
+    mem_write8(ctx, pane + PANE_SHOWN, (uint8_t)(ours ? shown | 1 : shown & ~1u));
+}
+
+/* Its text has to be set by the game, 0x13CBE0. That is called before the update of the menu (0x370E50, replaced in skip_notifications.c) and comes
+ * back to its beginning; what it needs then is on the game's stack, as the host can stop the game in between and go on without us. */
+#define MENU_UPDATE 0x00370E50u
+#define SET_TEXT 0x0013CBE0u            /* pane, UTF-16 text, 1, 0 */
+#define TEXT_MAGIC 0x74786574u          /* "text" */
+enum { TEXT_FRAME_MAGIC = 0x00, TEXT_FRAME_ENTRY = 0x04, TEXT_FRAME_REGISTERS = 0x08, TEXT_FRAME_RETURN = 0x18, TEXT_FRAME_TEXT = 0x20, TEXT_FRAME_SIZE = 0x60 };
+
+/* <7=28> is the picture of the button Y (message/icon.jarc). mods/game_texts */
+static const char *const HISTORY_BUTTON_TEXT[] = {"<7=28> Text", "<7=28> Text", "<7=28> Texto", "<7=28> Texte", "<7=28> Testo", "<7=28> 文章"};
+const char *fusions_own_text(Context *ctx, const char *const *lines);
+int fusions_write_own(Context *ctx, uint32_t at, int room, const char *text);
+
+int fusions_one_screen_text_is_set(Context *ctx) {
+    uint32_t sp = ctx->r[13];
+    if (mem_read32(ctx, sp + TEXT_FRAME_MAGIC) != TEXT_MAGIC || mem_read32(ctx, sp + TEXT_FRAME_ENTRY) != sp + TEXT_FRAME_SIZE) return 0;
+    for (int i = 0; i < 4; i++) ctx->r[i] = mem_read32(ctx, sp + TEXT_FRAME_REGISTERS + 4 * i);
+    ctx->r[14] = mem_read32(ctx, sp + TEXT_FRAME_RETURN);
+    mem_write32(ctx, sp + TEXT_FRAME_MAGIC, 0);
+    ctx->r[13] = sp + TEXT_FRAME_SIZE;
+    return 1;
+}
+
+/* the pane that needs a text, or 0: one without a text has no height */
+static uint32_t empty_history_button(Context *ctx, uint32_t menu) {
+    if (!wanted() || mem_read32(ctx, menu) != MENU_CLASS) return 0;
+    uint32_t depth = mem_read32(ctx, menu + MENU_DEPTH);
+    if (!depth || depth > MENU_MOST_PAGES || page_below_messages(ctx, menu, depth - 1) != HISTORY_PAGE) return 0;
+    for (int i = 0; i < MENU_LAYOUT_COUNT; i++) {
+        uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i), root = layout ? mem_read32(ctx, layout + LAYOUT_ROOT) : 0;
+        if (!root || !(mem_read8(ctx, layout + LAYOUT_FLAGS) & LAYOUT_IN_USE) || mem_read32(ctx, layout + LAYOUT_HASH) != HISTORY_HEAD) continue;
+        uint32_t pane = pane_at(ctx, root, HISTORY_BUTTON);
+        return pane && read_float(ctx, pane + PANE_HEIGHT) == 0 ? pane : 0;
+    }
+    return 0;
+}
+
+/* 1: the text is being set, and *went_to says where the game is now */
+int fusions_one_screen_text(Context *ctx, uint32_t *went_to) {
+    uint32_t pane = empty_history_button(ctx, ctx->r[0]);
+    if (!pane) return 0;
+    uint32_t sp = ctx->r[13] - TEXT_FRAME_SIZE;
+    mem_write32(ctx, sp + TEXT_FRAME_MAGIC, TEXT_MAGIC);
+    mem_write32(ctx, sp + TEXT_FRAME_ENTRY, ctx->r[13]);
+    for (int i = 0; i < 4; i++) mem_write32(ctx, sp + TEXT_FRAME_REGISTERS + 4 * i, ctx->r[i]);
+    mem_write32(ctx, sp + TEXT_FRAME_RETURN, ctx->r[14]);
+    int letters = fusions_write_own(ctx, sp + TEXT_FRAME_TEXT, (TEXT_FRAME_SIZE - TEXT_FRAME_TEXT) / 2 - 1, fusions_own_text(ctx, HISTORY_BUTTON_TEXT));
+    mem_write16(ctx, sp + TEXT_FRAME_TEXT + 2 * letters, 0);
+    ctx->r[0] = pane;
+    ctx->r[1] = sp + TEXT_FRAME_TEXT;
+    ctx->r[2] = 1;
+    ctx->r[3] = 0;
+    ctx->r[13] = sp;
+    ctx->r[14] = MENU_UPDATE;
+    ctx->r[15] = SET_TEXT;
+    ctx->thumb = 0;
+    *went_to = recomp_call(ctx);
+    return 1;
+}
+
+/* The lines of a story end where they do in the game's file, in the other languages later than in English: as large as the card has room for.
+ * The pane is as wide as its longest line. */
+#define HISTORY_LINES "Button_0/Null_message/Text_0"
+enum { HISTORY_ROOM = 164 };        /* columns of the card for the text */
+static void fit_history(Context *ctx, uint32_t root, int ours) {
+    uint32_t pane = pane_at(ctx, root, HISTORY_LINES);
+    if (!pane) return;
+    float columns = read_float(ctx, pane + PANE_WIDTH) * HISTORY_SCALE;
+    place(ctx, pane, read_float(ctx, pane + PANE_X), read_float(ctx, pane + PANE_Y), ours && columns > HISTORY_ROOM ? HISTORY_ROOM / columns : 1);
+}
+
 static void place_menu(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
     screen.changing = is_changing_room(ctx, menu);
     screen.asks = page_at(ctx, menu, depth - 1) == MESSAGE_PAGE;
@@ -1149,6 +1339,8 @@ static void place_menu(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
         if (name == LISTS && page == LEARN_PAGE && !(mem_read8(ctx, root + PANE_SHOWN) & 1)) screen.forgets = 1;
         int side = flags & LAYOUT_IS_TOP ? box_side(ctx, root) : 0;
         if (side) place_box(ctx, root, side, ours);
+        if (name == MESSAGE && !(flags & LAYOUT_IS_TOP)) turn_question_box(ctx, root, ours);
+        if (name == HISTORY_HEAD && page == HISTORY_PAGE) show_history_button(ctx, root, ours);
         if (name == ANSWERS && !(flags & LAYOUT_IS_TOP)) place_answers(ctx, menu, root, page, page_at(ctx, menu, 0), ours);
         for (int k = 0; k < PLACE_COUNT; k++) {
             const struct change *change = &PLACES[k];
@@ -1175,6 +1367,7 @@ static void place_menu(Context *ctx, uint32_t menu, uint32_t depth, int ours) {
                 if (!ours && more) place(ctx, pane, change->game.x, change->game.y, (float)BUY_GAME_ROWS / BUY_OUR_ROWS);
             }
         }
+        if (name == MESSAGE && page == HISTORY_PAGE && !(flags & LAYOUT_IS_TOP)) fit_history(ctx, root, ours);
         if (!(flags & LAYOUT_IS_TOP)) place_back_button(ctx, root, left_box, ours);
     }
 }
@@ -1197,10 +1390,11 @@ static uint32_t lowest_order(Context *ctx, uint32_t menu, uint32_t depth) {
 /* The heading of "Special Move Storage" and what the move does stay under its questions, which take the place of the list (user, 2026-12-25) */
 static void keep_below_question(Context *ctx, uint32_t menu) {
     screen.kept_from = screen.kept_to = 0;
-    if (!screen.lowest_order || screen.below != MOVES_PAGE) return;
+    if (!screen.lowest_order || (screen.below != MOVES_PAGE && screen.below != HISTORY_PAGE && screen.below != BONUS_MOVE_PAGE)) return;
+    uint32_t kept = screen.below == MOVES_PAGE ? HEADING : screen.below == BONUS_MOVE_PAGE ? FORGET_LIST : HISTORY_HEAD; /* the last one for its button */
     for (int i = 0; i < MENU_LAYOUT_COUNT; i++) {
         uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i);
-        if (!layout || mem_read32(ctx, layout + LAYOUT_HASH) != HEADING || mem_read32(ctx, layout + LAYOUT_PAGE_DEPTH)) continue;
+        if (!layout || mem_read32(ctx, layout + LAYOUT_HASH) != kept || (mem_read32(ctx, layout + LAYOUT_PAGE_DEPTH) && screen.below != BONUS_MOVE_PAGE)) continue; /* that one lies on another page */
         if ((mem_read8(ctx, layout + LAYOUT_FLAGS) & (LAYOUT_IN_USE | LAYOUT_IS_TOP)) != LAYOUT_IN_USE) continue;
         screen.kept_from = BOTTOM_MENUS | mem_read32(ctx, layout + LAYOUT_ORDER);
         screen.kept_to = screen.kept_from + 0x100; /* the next layout's */
@@ -1389,6 +1583,7 @@ void fusions_one_screen_menu(Context *ctx, uint32_t menu) {
     uint32_t depth = mem_read32(ctx, menu + MENU_DEPTH);
     if (!depth || depth > MENU_MOST_PAGES) return;
     note_page(ctx, menu, depth);
+    note_history(ctx, menu, depth);
     if (screen.no_scene > 10 && page_at(ctx, menu, 0) == MESSAGE_PAGE) {
         for (int i = 0; i < MENU_LAYOUT_COUNT; i++) {
             uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i);
@@ -1417,7 +1612,6 @@ void fusions_one_screen_menu(Context *ctx, uint32_t menu) {
     place_menu(ctx, menu, depth, wanted());
     screen.page = page_at(ctx, menu, depth - 1);
     screen.below = page_below_messages(ctx, menu, depth - 1);
-    screen.warps = screen.page == WARP_PAGE && !screen.warp_asked;
     screen.on = ON_FRAMES;
     screen.lowest_order = lowest_order(ctx, menu, depth);
     keep_below_question(ctx, menu);
@@ -1560,7 +1754,6 @@ enum { GOAL_BAR_OURS = 344 };        /* the game's is 280 wide; ours is so wide 
 #define TYPES_PICTURE "Part_type_all01"
 /* in a pane, bits that its picture is drawn with: 0x547144 */
 enum { PANE_DRAWN = 0x1A4, DRAWN_MIRRORED = 2, PANE_SEEN_X = 0x174, PANE_SEEN_SCALE_X = 0x17C }; /* and where that is on the screen */
-enum { BAR_PARTS = 0x1A8, BAR_PART_COUNT = 0x1AC };  /* pointers to the panes of the left end, the middle and the right end */
 /* The teams are below the list of commands, on either side of the order of turns and as far from their edge ("Lv. 100" needs the room), in
  * the same places while the turns go on (user, 2026-12-23). A row's middle is not the list's. */
 #define ENEMIES { 195, 37, 0.56f }
@@ -1607,12 +1800,10 @@ enum { BATTLE_TOP_PLACE_COUNT = sizeof BATTLE_TOP_PLACES / sizeof *BATTLE_TOP_PL
 /* The bar's ends change places, each as in a mirror. The game sets the parts anew in every update, so this changes what that came to, for the
  * drawing only: their places and sizes on the screen. */
 static void turn_goal_bar(Context *ctx, uint32_t bar) {
-    if (!bar || mem_read32(ctx, bar) != BAR_CLASS || mem_read32(ctx, bar + BAR_PART_COUNT) != 3) return;
-    uint32_t parts = mem_read32(ctx, bar + BAR_PARTS), part[3];
+    uint32_t part[BAR_HAS_PARTS];
+    if (!bar_parts(ctx, bar, part)) return;
     float x = read_float(ctx, bar + PANE_SEEN_X), scale = read_float(ctx, bar + PANE_SEEN_SCALE_X), width[3];
     for (int i = 0; i < 3; i++) {
-        part[i] = parts ? mem_read32(ctx, parts + 4 * i) : 0;
-        if (!part[i]) return;
         width[i] = read_float(ctx, part[i] + PANE_WIDTH);
     }
     if (width[1] <= 0) return;
@@ -1782,7 +1973,7 @@ enum {
 };
 #define DRAW_MATERIAL 0x0050DCFCu   /* r0 the material, r1 the first corner, r2 how many */
 
-enum backdrop_kind { CARD, STRIP };
+enum backdrop_kind { CARD, STRIP, DARK_CARD };
 enum { STRIP_FADES = 15 };          /* columns at either end in which a strip fades out */
 static const struct backdrop {
     uint32_t page, layout;
@@ -1794,7 +1985,9 @@ static const struct backdrop {
     { TEAM_PAGE, LISTS, "Part_team01/Part_window_obi01/List_char01", STRIP, 190, 0, 352, 42 }, /* between the title and the types' picture, 4 lines above the team and below it (half of before: user, 2026-12-25) */
     { EVENTS_PAGE, EVENTS_LIST, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 214, 56, 397, 200 },
     { MOVES_PAGE, LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 4, 58, 196, 172 },
-    { WARP_PAGE, WARP_LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 3, 50, 160, 196 },
+    { WARP_PAGE, WARP_LISTS, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 3, 46, 168, 200 },
+    { HISTORY_PAGE, HISTORY_LIST, "List_0/Part_scrollbar01/VerticalScrollBar_0", CARD, 3, 38, 168, 238 },   /* as high as the picture, whose black it covers */
+    { HISTORY_STORY, MESSAGE, "Button_0/Null_message/Text_0", DARK_CARD, 222, 28, 398, 220 },
     { CHARACTERS_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
     { FUSION_FIRST_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
     { FUSION_UNDO_PAGE, LISTS, "List_0/Part_scrollbar02/HorizontalScrollBar_0", CARD, 32, 180, 412, 252 },
@@ -1804,6 +1997,7 @@ static const struct backdrop {
 enum { BACKDROP_COUNT = sizeof BACKDROPS / sizeof *BACKDROPS };
 /* like the box of an event: red, green, blue, alpha */
 static const uint8_t CARD_BORDER[4] = { 255, 236, 130, 255 }, CARD_TOP[4] = { 255, 206, 34, 236 }, CARD_BOTTOM[4] = { 250, 168, 0, 236 };
+static const uint8_t LIST_TOP[4] = { 38, 40, 52, 244 }, LIST_BOTTOM[4] = { 14, 14, 20, 244 };  /* behind white text */
 static const uint8_t STRIP_COLOR[4] = { 255, 190, 0, 235 }, STRIP_LINE[4] = { 255, 240, 150, 255 };
 
 struct solids { Context *ctx; uint32_t corners, colors; int count; float alpha; };
@@ -1870,7 +2064,7 @@ static void add_band(struct solids *solids) {
     const float BAND_LEAST = 34 / DIALOGUE, BAND_EDGE = 16 / DIALOGUE;      /* in the text's own size */
     Context *ctx = solids->ctx;
     uint32_t menu = screen.last_menu;
-    if (screen.below == ALLY_PAGE) return;      /* its text stands beside the new ally's values */
+    if (screen.below == ALLY_PAGE || screen.below == HISTORY_PAGE) return;  /* its text stands beside the new ally's values, or on a card beside a picture */
     for (int i = 0; menu && i < MENU_LAYOUT_COUNT; i++) {
         uint32_t layout = mem_read32(ctx, menu + MENU_LAYOUTS + 4 * i);
         if (!layout || mem_read32(ctx, layout + LAYOUT_HASH) != MESSAGE) continue;
@@ -1898,6 +2092,12 @@ static const uint8_t FLASH_COLOR[4] = { 255, 254, 216, 255 };
 
 /* Puts them, or the flash after a transformation (battle_camera.c), into the table; gives the material and sets r0 to r2 for DRAW_MATERIAL, or 0
  * when there is nothing of it. */
+static int is_page_of(uint32_t backdrop) {
+    if (backdrop == HISTORY_PAGE) return screen.page == HISTORY_PAGE && !screen.art_only;
+    if (backdrop == HISTORY_STORY) return screen.page == MESSAGE_PAGE && screen.below == HISTORY_PAGE && !screen.art_only;
+    return backdrop == screen.page || (backdrop == MOVES_PAGE && screen.below == MOVES_PAGE);
+}
+
 static uint32_t prepare_backdrops(Context *ctx, int flash) {
     if (flash ? fusions_battle_flash() <= 0 : !menus_on_top() || battle_on_top()) return 0;
     uint32_t material = mem_read32(ctx, FLAT_DRAWING + FLAT_SOLID);
@@ -1913,7 +2113,7 @@ static uint32_t prepare_backdrops(Context *ctx, int flash) {
     }
     for (int i = 0; !flash && i < BACKDROP_COUNT; i++) {
         const struct backdrop *drop = &BACKDROPS[i];
-        if (drop->page != screen.page && !(drop->page == MOVES_PAGE && screen.below == MOVES_PAGE)) continue;
+        if (!is_page_of(drop->page)) continue;
         solids.alpha = seen_alpha(ctx, screen.last_menu, drop->layout, drop->pane, 0);
         if (!(solids.alpha > 0.01f && solids.alpha <= 1)) continue;
         if (drop->kind == STRIP) {
@@ -1921,8 +2121,9 @@ static uint32_t prepare_backdrops(Context *ctx, int flash) {
             add_strip(&solids, drop->left, drop->top, drop->right, drop->top + 1.5f, STRIP_LINE, STRIP_FADES);
             add_strip(&solids, drop->left, drop->bottom - 1.5f, drop->right, drop->bottom, STRIP_LINE, STRIP_FADES);
         } else {
+            int dark = drop->kind == DARK_CARD;
             add_card(&solids, drop->left, drop->top, drop->right, drop->bottom, 8, CARD_BORDER, CARD_BORDER);
-            add_card(&solids, drop->left + 1.5f, drop->top + 1.5f, drop->right - 1.5f, drop->bottom - 1.5f, 6.5f, CARD_TOP, CARD_BOTTOM);
+            add_card(&solids, drop->left + 1.5f, drop->top + 1.5f, drop->right - 1.5f, drop->bottom - 1.5f, 6.5f, dark ? LIST_TOP : CARD_TOP, dark ? LIST_BOTTOM : CARD_BOTTOM);
         }
     }
     if (!flash) add_band(&solids);
@@ -2104,11 +2305,6 @@ RECOMP_OVERRIDE(0x004F6C18) {
     if (top && list && mem_read32(ctx, list + LIST_SHOWN)) mem_write32(ctx, list + LIST_SHOWN, mem_read32(ctx, list + LIST_SHOWN) | ON_TOP_ONLY);
     if (!top && list && wanted() && screen.battle) leave_out_of_map(ctx, list);
     if (top) screen.pictures++;
-    if (top && screen.warps) {
-        float seen = menus_on_top() ? seen_alpha(ctx, screen.last_menu, WARP_FRAME, "Null_0", LAYOUT_IS_TOP) : 0;
-        if (seen != screen.map_seen) LOG("picture %d: %d%% of the map\n", screen.pictures, (int)(seen * 100));
-        screen.map_seen = seen;
-    }
     if (top) screen.no_scene = 0;
     if (top) screen.faded = !list || is_faded(ctx, list);
     if (top && list) look_for_battle(ctx, list);
@@ -2184,7 +2380,6 @@ enum {
 #define DRAWN_OUT_HIGH 1.5f             /* and larger than the game's own: a gauge that is nearly empty is narrow too, but no higher than 1 */
 #define CARD_AIR 4.0f                   /* to the screen's edge */
 #define CARD_FRAME 3.0f
-static const uint8_t LIST_TOP[4] = { 38, 40, 52, 244 }, LIST_BOTTOM[4] = { 14, 14, 20, 244 };
 static int draws_list_card(Context *ctx) {
     static struct { uint32_t item, texture; } taken;    /* a texture that was taken out, for when the box is a text box again */
     uint32_t item = ctx->r[0], bar = mem_read32(ctx, item + ITEM_PANE_OF_PARTS);

@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Thu, 31 Dec 2026 20:01:50 -0500
+Subject: [PATCH] Dev builds as updates for those who want them
+
+Settings > Misc > Updates: public releases, or dev builds too.
+---
+ crates/zakuro/src/lib.rs      | 4 ++--
+ crates/zakuro/src/menus.rs    | 5 ++++-
+ crates/zakuro/src/settings.rs | 3 +++
+ 3 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index dee2420..5843c96 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -360,7 +360,7 @@ pub fn run_with(linked: Option<Linked>, for_version: Option<ForVersion>, mut ove
+ 
+     updater::clean_up();
+     if app.settings.check_for_updates && release::root().is_some() {
+-        app.updater.check(false);
++        app.updater.check(false, app.settings.update_channel);
+     }
+     app.audio = if app.options.mute {
+         None
+@@ -1961,7 +1961,7 @@ impl App {
+                     }
+                 }
+             }
+-            Action::CheckUpdates => self.updater.check(true),
++            Action::CheckUpdates => self.updater.check(true, self.settings.update_channel),
+             Action::DownloadUpdate => self.updater.download(),
+             Action::InstallUpdate => self.install_update(event_loop),
+             Action::ShowReleases => show_folder(Path::new(updater::PAGE)),
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 4912dc5..1c28343 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1299,7 +1299,7 @@ impl Menus {
+                         ui.heading("Updates");
+                         ui.label(format!("This is version {}.", crate::updater::VERSION.trim()));
+                         if crate::release::launcher() {
+-                            ui.label("RecompLauncher keeps it up to date.");
++                            ui.label("RecompLauncher keeps it up to date. Dev builds are the pre-releases in its Updates tab.");
+                         } else {
+                             ui.horizontal(|ui| {
+                                 ui.checkbox(&mut settings.check_for_updates, "Look for a new version at the start");
+@@ -1307,6 +1307,9 @@ impl Menus {
+                                     actions.push(Action::CheckUpdates);
+                                 }
+                             });
++                            if crate::updater::Updater::choose_channel(ui, &mut settings.update_channel) {
++                                actions.push(Action::CheckUpdates);
++                            }
+                         }
+                     }
+                 });
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 248c7a1..b98e962 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -799,6 +799,8 @@ pub struct Settings {
+     pub set_up: std::collections::BTreeSet<String>,
+     /// look for a newer release at the start
+     pub check_for_updates: bool,
++    /// which releases are offered, None until the player chose: public ones, or dev builds too when this is one
++    pub update_channel: Option<crate::updater::Channel>,
+     /// the address of a 3DS for the console build, when it isn't found by itself
+     pub console_address: String,
+     /// how many backups of a 3DS's save are kept, there and here
+@@ -918,6 +920,7 @@ impl Default for Settings {
+             without_update: std::collections::BTreeSet::new(),
+             set_up: std::collections::BTreeSet::new(),
+             check_for_updates: true,
++            update_channel: None,
+             console_address: String::new(),
+             console_backups: crate::console_saves::DEFAULT_KEPT,
+             background: None,

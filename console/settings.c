@@ -12,7 +12,7 @@ const struct feature features[FEATURE_COUNT] = {
     {"character_search", "Character search (SELECT)"},
     {"added_characters", "List added characters"},
     {"custom_colours", "Custom colors (SELECT)"},
-    {"pose_options", "Poses in the Changing Room"},
+    {"pose_options", "Pose and hair choices"},
     {"body_types", "More body types"},
     {"battle_speed", "Fast battles (hold START)"},
 };

@@ -1078,12 +1078,13 @@ impl Preview {
         let hex = || text.strip_prefix("0x").and_then(|digits| u32::from_str_radix(digits, 16).ok());
         let id = hex().or_else(|| part_id(text)).ok_or_else(|| format!("{text} isn't a part of the game."))?;
         let look = &subject.look;
-        // as 58A818 chooses: by race and gender, the other half with OTHER_PARTS; an empty one means the first that isn't
+        // as 58A818 chooses: Namekians (race 4) the third, else women (gender 1) the second, else the first; the other half with
+        // OTHER_PARTS. An empty one means the first that isn't
         let plain = match self.shown.get(&id) {
             Some(ids) => {
                 let column = match (look[RACE], look[GENDER]) {
-                    (0 | 4, _) => 2,
-                    (_, 0 | 1) => 1,
+                    (4, _) => 2,
+                    (_, 1) => 1,
                     _ => 0,
                 };
                 let first = ids[if look[OTHER_PARTS] == 0 { column } else { column + 3 }];

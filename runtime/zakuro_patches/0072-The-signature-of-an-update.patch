@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Thu, 31 Dec 2026 09:00:00 -0500
+Subject: [PATCH] The signature of an update
+
+---
+ crates/zakuro/Cargo.toml | 2 ++
+ crates/zakuro/src/lib.rs | 1 +
+ 2 files changed, 3 insertions(+)
+
+diff --git a/crates/zakuro/Cargo.toml b/crates/zakuro/Cargo.toml
+index d5e0779..06f4459 100644
+--- a/crates/zakuro/Cargo.toml
++++ b/crates/zakuro/Cargo.toml
+@@ -33,6 +33,8 @@ rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"]
+ image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+ recomp3ds = { git = "https://github.com/fearkov/3dsrecomp" }
+ sha2 = "0.10"
++# whether an update is ours
++ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+ serde_json = "1"
+ zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2"] }
+ gilrs = { version = "0.11.2", features = ["serde-serialize"] }
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index b624cc1..94f6399 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -35,6 +35,7 @@ mod settings;
+ mod file_browser;
+ mod pad_menu;
+ mod setup_screen;
++mod update_signature;
+ mod updater;
+ mod window_icon;
+ mod zig;

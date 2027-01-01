@@ -2,3 +2,5 @@
 *.patch text eol=lf
 # bash doesn't take them either
 *.sh text eol=lf
+# signatures are compared as they are
+*.sig text eol=lf

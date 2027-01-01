@@ -46,3 +46,4 @@ jp-1.0.0	382954	38B1D8	4	the other way of sorting 3828E8: where that function be
 eu-1.0.0	39261C	391128	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
 jp-1.0.0	39261C	39A188	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
 jp-2.2.0	39261C	3A41A8	4	the Multiplayer room's buttons: the function with the call of 5047D0 whose way comes from a table by the choice
+jp-1.0.0	4B285C	4B04D8	4	what 4B2274 / 4AFDEC calls to change a fighter back; begins with the same 20 instructions as American 1.0.0 (422B64)

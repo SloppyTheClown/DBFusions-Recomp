@@ -34,6 +34,7 @@ done
 export ZAKURO_CHECKOUT=$RECOMP_WORK/zakuro  # a copy with our changes, runtime/zakuro_patches
 python -X utf8 "$port/runtime/fix_zakuro.py" "$FUSIONS_ROOT/References/zakuro" "$ZAKURO_CHECKOUT" \
   "$port/cheats/lua"
+trim_zig_cache
 "$RECOMP_FUSIONS" port "$list" "$out"
 # the dependency versions Zakuro itself was released with; Cargo drops what it does not need
 [ -f "$out/Cargo.lock" ] || cp "$ZAKURO_CHECKOUT/Cargo.lock" "$out/Cargo.lock"

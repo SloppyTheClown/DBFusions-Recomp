@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DBFusions-Recomp <noreply@localhost>
+Date: Wed, 30 Dec 2026 20:27:20 -0500
+Subject: [PATCH] Search box as large as its place, the frame rate only in a
+ window until it is asked for (F3)
+
+---
+ crates/zakuro/src/lib.rs      | 20 +++++++++++++++++---
+ crates/zakuro/src/menus.rs    |  6 ++++--
+ crates/zakuro/src/settings.rs | 25 ++++++++++++++++++++++++-
+ 3 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index 3f57cfb..b624cc1 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -771,6 +771,8 @@ const CATCH_UP_LIMIT: Duration = Duration::from_millis(200);
+ const MAX_SKIPPED: u32 = 4;
+ /// how high the bar w/ the hotkeys is, in points: a line of 12 point text w/ room around it
+ const TOP_BAR: u32 = 24;
++/// the search box is never smaller than this part of its usual size, it couldn't be read
++const SMALLEST_SEARCH: f32 = 0.6;
+ /// how long a bar that hides by itself stays after the pointer left it, and after a touch, when a finger has yet to reach a button
+ const BAR_AFTER_POINTER: std::time::Duration = std::time::Duration::from_millis(600);
+ const BAR_AFTER_TOUCH: std::time::Duration = std::time::Duration::from_secs(4);
+@@ -1463,6 +1465,12 @@ impl App {
+                 _ if code == hotkeys.next_layout => self.set_layout(self.active.layout.next()),
+                 _ if code == hotkeys.other_screen && self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 _ if code == hotkeys.fullscreen => self.toggle_fullscreen(),
++                _ if code == hotkeys.frame_rate => {
++                    let full_screen = self.is_full_screen();
++                    let shown = self.settings.frame_rate_shown(full_screen);
++                    *shown = !*shown;
++                    self.settings.save();
++                }
+                 _ if code == hotkeys.save_state && self.game.is_some() => self.save_state(),
+                 _ if code == hotkeys.load_state && self.game.is_some() => self.load_state(),
+                 _ => {}
+@@ -2655,9 +2663,9 @@ impl App {
+         let called = self.bar_called();
+         let bar = self.game.is_some() && menus::bar_shows(&self.settings, self.is_full_screen(), self.menus.menu_open, called);
+         let bar_pixels = if bar { self.top_bar_pixels() } else { 0 };
++        let show_fps = *self.settings.frame_rate_shown(self.is_full_screen());
+         let (paused, single) = (self.paused, self.active.layout.is_single());
+         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
+-        let show_fps = self.settings.show_fps;
+         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, (without_update(&game.system), game.system.other_version)));
+         let fast = self.fast_forwarding;
+         let keyboard = self.game.as_ref().and_then(|game| game.system.keyboard_request().cloned());
+@@ -2704,8 +2712,14 @@ impl App {
+             let line = screen.height / 240.0 / points;
+             Some(SearchPlace { x: screen.x / points + place.x * line, y: screen.y / points + place.y * line, width: place.width * line, ..place })
+         });
+-        // twice its size with the picture at 6 points a line, a whole 1440 line screen, and never smaller than on the bottom screen
+-        let search_scale = top.filter(|_| bottom.is_none()).map_or(1.0, |top| (top.height / 240.0 / points / 3.0).clamp(1.0, 2.0));
++        // As large as the place the page has for it: its usual size with the top screen alone at 3 points a line, twice that on a whole 1440
++        // line screen, and smaller on the Steam Deck (2.56 points), where it went over what is below it. With both screens it is that size
++        // from 2 points a line on.
++        let search_scale = match (top, bottom) {
++            (Some(top), None) => (top.height / 240.0 / points / 3.0).clamp(SMALLEST_SEARCH, 2.0),
++            (_, Some(bottom)) => (bottom.height.min(bottom.width) / 240.0 / points / 2.0).clamp(SMALLEST_SEARCH, 1.0),
++            _ => 1.0,
++        };
+         // the colour panel covers the whole bottom screen, the game's colour list under it
+         // w/ the top screen alone it goes left of the character, under the title: these are the top screen's columns and lines
+         // The button, "Custom Color" or "Confirm", is small and beside the race's name under the colors (user, 2026-12-23)
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 984e457..252d6e0 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -212,7 +212,7 @@ impl SearchField {
+             ctx.memory_mut(|memory| memory.surrender_focus(id));
+         }
+         // the game's own button there, Sort, starts at 73% of the screen's width
+-        let width = place.map_or(width * 0.7, |place| place.width).clamp(150.0, 420.0 * scale);
++        let width = place.map_or(width * 0.7, |place| place.width).clamp(150.0 * scale, 420.0 * scale);
+         let area = egui::Area::new(egui::Id::new(("search box", index)));
+         let area = match place {
+             Some(place) => {
+@@ -1270,7 +1270,9 @@ impl Menus {
+                         ui.checkbox(&mut settings.show_top_bar, "Show the bar with the hotkeys");
+                         ui.add_enabled(settings.show_top_bar, egui::Checkbox::new(&mut settings.auto_hide_top_bar, "Hide the bar by itself"))
+                             .on_hover_text("The bar comes back while the mouse is at the top of the window, and for a moment after a touch there. In full screen too.");
+-                        ui.checkbox(&mut settings.show_fps, "Show the frame rate");
++                        let key = key_name(settings.hotkeys.frame_rate);
++                        ui.checkbox(&mut settings.show_fps, "Show the frame rate in a window").on_hover_text(format!("{key} switches it too."));
++                        ui.checkbox(&mut settings.show_fps_full_screen, "Show the frame rate in full screen").on_hover_text(format!("{key} switches it too, while the game fills the screen."));
+ 
+                         ui.separator();
+                         ui.heading("Sound");
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 7899ea0..248c7a1 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -567,6 +567,8 @@ pub struct Hotkeys {
+     pub fullscreen: KeyCode,
+     #[serde(with = "key_names")]
+     pub blow: KeyCode,
++    #[serde(with = "key_names")]
++    pub frame_rate: KeyCode,
+ }
+ 
+ impl Default for Hotkeys {
+@@ -583,13 +585,14 @@ impl Default for Hotkeys {
+             other_screen: KeyCode::F10,
+             fullscreen: KeyCode::F11,
+             blow: KeyCode::KeyM,
++            frame_rate: KeyCode::F3,
+         }
+     }
+ }
+ 
+ impl Hotkeys {
+     /// every one w/ what it does, to show and change them
+-    pub fn all_mut(&mut self) -> [(&'static str, &mut KeyCode); 10] {
++    pub fn all_mut(&mut self) -> [(&'static str, &mut KeyCode); 11] {
+         [
+             ("Pause", &mut self.pause),
+             ("One screen or two", &mut self.switch_screens),
+@@ -601,6 +604,7 @@ impl Hotkeys {
+             ("Swap the one screen", &mut self.other_screen),
+             ("Full screen", &mut self.fullscreen),
+             ("Blow in the mic (held)", &mut self.blow),
++            ("Show the frame rate", &mut self.frame_rate),
+         ]
+     }
+ }
+@@ -782,6 +786,9 @@ pub struct Settings {
+     /// so it goes by another name now
+     #[serde(rename = "show_frame_rate")]
+     pub show_fps: bool,
++    /// the same in full screen, the Steam Deck's Gaming Mode too: only for who asks for it (user, 2026-12-30)
++    #[serde(rename = "show_frame_rate_full_screen")]
++    pub show_fps_full_screen: bool,
+     /// how many automatic copies of the save are kept, 0 makes none
+     pub save_backups: u32,
+     /// which region's game to play when roms\ has several, as version::Game names it; None till the player was asked
+@@ -850,6 +857,11 @@ impl Settings {
+         }
+     }
+ 
++    /// is the frame rate shown: a window and full screen each have a choice of their own
++    pub fn frame_rate_shown(&mut self, full_screen: bool) -> &mut bool {
++        if full_screen { &mut self.show_fps_full_screen } else { &mut self.show_fps }
++    }
++
+     /// keeps the arrangement as the last one used w/ both screens
+     pub fn remember_layout(&mut self, layout: Screens) {
+         if !layout.is_single() {
+@@ -900,6 +912,7 @@ impl Default for Settings {
+             show_top_bar: true,
+             auto_hide_top_bar: false,
+             show_fps: true,
++            show_fps_full_screen: false,
+             save_backups: zakuro_core::save_backups::DEFAULT_KEPT,
+             region: None,
+             without_update: std::collections::BTreeSet::new(),
+@@ -1174,6 +1187,16 @@ mod tests {
+         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
+     }
+ 
++    #[test]
++    fn the_frame_rate_is_for_windows_until_someone_wants_it_in_full_screen() {
++        // also with settings from before there were two choices
++        let mut settings: Settings = toml::from_str("show_frame_rate = true\n").unwrap();
++        assert!(*settings.frame_rate_shown(false) && !*settings.frame_rate_shown(true));
++        *settings.frame_rate_shown(true) = true;
++        *settings.frame_rate_shown(false) = false;
++        assert!(settings.show_fps_full_screen && !settings.show_fps);
++    }
++
+     #[test]
+     fn a_value_this_build_does_not_know_keeps_the_others() {
+         let settings: Settings = toml::from_str("show_fps = false\nmute = true\nlayout = \"three_screens\"\nfilter = \"crt\"\n").unwrap();

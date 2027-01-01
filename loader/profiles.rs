@@ -16,8 +16,6 @@ const ABOUT: &str = "profile.json";
 const FORMAT: u32 = 1;
 /// files of a data folder that belong to a profile, beside the mods and the save
 const FILES: [&str; 3] = ["mods/mods.json", "slots.json", "features.json"];
-/// more than any mod, so a broken or hostile zip can't fill the disk
-const MAX_PROFILE: u64 = 8 << 30;
 const LONGEST_NAME: usize = 60;
 
 #[derive(Serialize, Deserialize)]
@@ -137,7 +135,10 @@ pub const MAIN: &str = "Main";
 /// a zip of export as a new profile, gives its name
 pub fn import(main: &Path, zip: &Path) -> Result<String, String> {
     let text = |error: &dyn std::fmt::Display| format!("{}: {error}", zip.display());
-    let mut zip = super::open_zip(File::open(zip).map_err(|e| text(&e))?).map_err(|e| text(&e))?;
+    let file = File::open(zip).map_err(|e| text(&e))?;
+    // the mods in it are stored as they are, so it is as large as its zip; a broken or hostile one can't fill the disk
+    let most = super::converter::most_unpacked(file.metadata().map_err(|e| text(&e))?.len());
+    let mut zip = super::open_zip(file).map_err(|e| text(&e))?;
     let mut json = String::new();
     let about = zip.by_name(ABOUT).map_err(|_| "it has no profile.json, so it isn't a profile".to_string())?;
     about.take(1 << 16).read_to_string(&mut json).map_err(|e| text(&e))?;
@@ -159,7 +160,7 @@ pub fn import(main: &Path, zip: &Path) -> Result<String, String> {
     }
     let mut unpack = || -> Result<(), String> {
         std::fs::create_dir_all(unfinished.join("mods")).map_err(|e| text(&e))?;
-        let (mut left, mut seen) = (MAX_PROFILE, HashSet::new());
+        let (mut left, mut seen) = (most, HashSet::new());
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index).map_err(|e| text(&e))?;
             let name = entry.name().map_err(|e| text(&e))?.to_string();
@@ -172,7 +173,7 @@ pub fn import(main: &Path, zip: &Path) -> Result<String, String> {
             let path = unfinished.join(&name);
             std::fs::create_dir_all(path.parent().unwrap_or(&unfinished)).map_err(|e| text(&e))?;
             let mut file = File::create(&path).map_err(|e| text(&e))?;
-            let copied = std::io::copy(&mut (&mut entry).take(left + 1), &mut file).map_err(|e| text(&e))?;
+            let copied = std::io::copy(&mut (&mut entry).take(left.saturating_add(1)), &mut file).map_err(|e| text(&e))?;
             left = left.checked_sub(copied).ok_or("it is too large")?;
         }
         std::fs::rename(&unfinished, &target).map_err(|e| text(&e))

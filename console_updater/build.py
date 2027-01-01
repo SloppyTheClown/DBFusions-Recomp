@@ -7,7 +7,7 @@ Needs, by default in <parent>/Tools/toolchains (environment variables for other 
   LIBCTRU_TAR   source archive of libctru 2.7.1 (github.com/devkitPro/libctru)
   MAKEROM       makerom 0.19.0 (github.com/3DSGuy/Project_CTR)
   BANNERTOOL    bannertool 1.2.3 (github.com/carstene1ns/3ds-bannertool)
-  UPDATER_BUILD work folder on a local disk
+  UPDATER_BUILD work folder on a local disk, <RECOMP_WORK>/3ds_updater; local_settings.txt can have it too
 devkitPro is not needed: shim/ holds the little that libctru takes from its C library.
 """
 import argparse
@@ -23,6 +23,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT = HERE.parent
+sys.path.insert(0, str(PORT))
+import port_paths  # noqa: E402
+
 TOOLS = PORT.parent / 'Tools/toolchains'
 HIDDEN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 WORKERS = max(1, min(24, (os.cpu_count() or 1) - 8))
@@ -30,7 +33,7 @@ WORKERS = max(1, min(24, (os.cpu_count() or 1) - 8))
 
 def setting(name, default):
     path = Path(os.environ.get(name) or default)
-    if name != 'UPDATER_BUILD' and not path.exists():
+    if not path.exists():
         sys.exit(f'build: {name} is not there: {path}')
     return path
 
@@ -39,7 +42,7 @@ GCC = setting('ARM_GCC_BIN', TOOLS / 'arm-gnu-toolchain/bin')
 LIBCTRU_TAR = setting('LIBCTRU_TAR', TOOLS / 'libctru-2.7.1/src.tar.gz')
 MAKEROM = setting('MAKEROM', TOOLS / 'makerom-0.19.0/makerom.exe')
 BANNERTOOL = setting('BANNERTOOL', TOOLS / 'bannertool-1.2.3/bannertool-1.2.3-windows/bannertool.exe')
-WORK = setting('UPDATER_BUILD', 'F:/.LLMWorkspace/Builds/3ds_updater')
+WORK = port_paths.setting('UPDATER_BUILD', port_paths.WORK / '3ds_updater')
 
 ARCH = ['-march=armv6k', '-mtune=mpcore', '-mfloat-abi=hard', '-mfpu=vfpv2', '-mtp=soft']   # as libctru's Makefile
 FLAGS = [*ARCH, '-O2', '-g', '-mword-relocations', '-ffunction-sections', '-fdata-sections', '-D__3DS__']

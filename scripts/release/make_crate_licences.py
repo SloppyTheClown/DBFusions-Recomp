@@ -2,6 +2,7 @@
 
     python scripts/release/make_crate_licences.py      after scripts/port.sh, run it again when Cargo.lock changed
     python scripts/release/make_crate_licences.py --linux      the same for the AppImage, scripts/linux/rust-crates.txt, after scripts/linux/build.py
+    ... --out <file>      writes it there, to compare (tests/release)
 
 Texts that are the same are written once. A library that ships no licence file is listed with its authors and the licence it declares.
 """
@@ -19,6 +20,8 @@ TARGET = 'x86_64-unknown-linux-gnu' if LINUX else 'x86_64-pc-windows-msvc'
 NAMES = ('licen', 'copying', 'unlicense', 'notice', 'copyright', 'ofl')
 OUT = port_paths.PORT / ('scripts/linux/rust-crates.txt' if LINUX else 'licenses/rust-crates.txt')
 PROJECT = port_paths.WORK / ('linux/port' if LINUX else 'port')
+if '--out' in sys.argv:
+    OUT = Path(sys.argv[sys.argv.index('--out') + 1])
 
 
 def cargo(*arguments):

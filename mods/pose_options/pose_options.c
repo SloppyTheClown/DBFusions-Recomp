@@ -1,9 +1,10 @@
-/* Mod: the standing pose, the second pose and the victory pose can be changed in the Changing Room, from three buttons of the game's own step menu
- * ("Select part to change!"), each opening a list page like the clothes lists. Addresses are v2.2.0's.
+/* Mod: the standing pose, the second pose and the victory pose can be chosen in the Changing Room and in Character Creation, from three
+ * buttons of the game's own step menu ("Select part to change!"), each opening a list page like the clothes lists. The Changing Room gets
+ * Character Creation's pages for the hairstyle and the hair colour as well. Addresses are v2.2.0's.
  *
  * How, in the game's own pieces:
- *   - The Changing Room's step list (kinds of buttons, 0xFF ends it) gets three kind-0 buttons. Kind 0 is Character Creation's
- *     Height page; the room never shows it, and its list page labels each row by the message at entry+4 (0x36A1EC), so fake
+ *   - The step lists (kinds of buttons, 0xFF ends one) get three kind-0 buttons. Kind 0 is Character Creation's Height page, the first
+ *     of its list there; the room never shows it, and its list page labels each row by the message at entry+4 (0x36A1EC), so fake
  *     entries are safe there (the clothes kinds 6/8/10 look up a shop item through the entry: not safe).
  *   - Their labels and the page's prompt are our own texts: the message setter 0x13CC0C is sent to its raw-text twin 0x13CBE0.
  *   - Pressing one (button handler 0x368FDC) puts the pose rows in the height list (group 0 of the maker) with the hero's pose
@@ -15,6 +16,9 @@
  *   - Coming back to the step menu (its setup 0x3697C0) the choice (A) or the old pose (B, 0x3FDA60 puts the saved pick back)
  *     is written into the hero's save rows and live row, and the maker's height picks get their old values, before the
  *     game fills the lists again.
+ *   - In creation there is no hero yet: the choices wait here, go into the preview when its motion player is made (0x537D8C, called from
+ *     mods/character_pictures) and into the new hero's row when creation ends (0x42C4D4, called from mods/body_types).
+ *   - Hair: kinds 2 and 3 in the room's step list. The game finds the hero's own in the lists by itself and saves the whole look.
  *   - 0x400B68 (picks into a look) takes the size from the picked height row. In the room no row is the hero's size when a body
  *     type made it more than 3, and our rows' entries are fake: so in the room the look keeps the size it has.
  *
@@ -26,6 +30,14 @@
 #include "overrides.h"
 
 int fusions_feature_off(const char *name);
+/* mods/game_texts */
+int fusions_language(Context *ctx);
+const char *fusions_own_text(Context *ctx, const char *const *lines);
+int fusions_write_own(Context *ctx, uint32_t at, int room, const char *text);
+int fusions_write_message(Context *ctx, uint32_t at, int room, uint32_t id);
+/* mods/body_types */
+void fusions_body_rows(Context *ctx, uint32_t maker);
+int fusions_body_class(uint32_t row);
 
 enum { LOG_LIMIT = 120 };
 
@@ -34,12 +46,15 @@ enum { LOG_LIMIT = 120 };
 enum { MODE_CHANGING_ROOM = 2 };
 
 /* the step lists: 0x6FDD24 + 8 is Character Creation's, + 0xD after it the room's (literal DAT_003695a0 of 0x368FDC = 0x6FDD2C,
- * read as list[button + 0xD] in the room); 13 bytes each at most, 0xFF ends one. The room's is 08 09 0a 0b ff: top, top colour,
- * bottom, bottom colour. Ours adds two kind-0 buttons on a third line, one on a fourth */
+ * read as list[button + 0xD] in the room); 13 bytes each at most, 0xFF ends one. Creation's: height, voice, hairstyle, hair colour, face,
+ * eyes, skin, top colour, bottom colour. The room's: top, top colour, bottom, bottom colour. Two buttons on a line */
+#define CREATION_STEPS 0x006FDD2Cu
 #define ROOM_STEPS 0x006FDD39u
-static const uint8_t GAME_STEPS[] = {0x08, 0x09, 0x0A, 0x0B, 0xFF};
-static const uint8_t OUR_STEPS[] = {0x08, 0x09, 0x0A, 0x0B, 0x00, 0x00, 0x00, 0xFF};
-enum { KIND_HEIGHT = 0, STEP_SLOTS = 13 };
+enum { KIND_HEIGHT = 0, KIND_HAIRSTYLE = 2, KIND_HAIR_COLOUR = 3, STEP_SLOTS = 13 };
+static const struct { uint32_t at; uint8_t game[STEP_SLOTS], ours[STEP_SLOTS]; } STEP_LISTS[] = {
+    {CREATION_STEPS, {0, 1, 2, 3, 4, 5, 0xC, 9, 0xB, 0xFF}, {0, 1, 2, 3, 4, 5, 0xC, 9, 0xB, KIND_HEIGHT, KIND_HEIGHT, KIND_HEIGHT, 0xFF}},
+    {ROOM_STEPS, {8, 9, 0xA, 0xB, 0xFF}, {8, 9, 0xA, 0xB, KIND_HAIRSTYLE, KIND_HAIR_COLOUR, KIND_HEIGHT, KIND_HEIGHT, KIND_HEIGHT, 0xFF}},
+};
 
 /* a button of the step menu (r1 of 0x368FDC): its name at +0x1B0 ("part_vari" for the part buttons), its place in the list at
  * +0x64 (0x368FDC reads list[*(button + 100) + 0xD]) */
@@ -70,6 +85,9 @@ enum {
     ROW_SIZE = 0xC, ROW_ENTRY = 0x0, ROW_INDEX = 0x4, ROW_ON = 0x8,
     MAKER_MODEL = 0x88,             /* the preview's model; its character object at +0x14 */
     MODEL_CHARACTER = 0x14,
+    BUILD_WANTED = 0x3801A,         /* byte: 0x3FF2C4 builds the model from the picks, creation's way */
+    BUILD_CLEARS = 0x3801C,         /* byte: 0 with it, as every pick in 0x3FDD18 does */
+    RACE = 0x404,                   /* int: race and gender, 0 to 8 */
     RELOAD_WANTED = 0x3801B,        /* byte, read by 0x400FAC only while ACTIVE */
     ACTIVE = 0x3801D,
     LOADED_PICK = 0x37F98,          /* int: the pick the model was loaded for; -1 never matches, so it loads again */
@@ -86,7 +104,12 @@ enum {
     TEXT_SLOT = 0x40,
     TEXTS = 5,
     LIST_END = 0xE54,
+    /* in creation the names of the buttons go where mods/body_types leaves room (its POSE_LABELS) */
+    CREATION_LABELS = 0x680, CREATION_LABEL = 0x2A,
 };
+/* the game's heights, the first rows of the list: 0x3FE378 points them at its table of {u32 size, u32 message} */
+#define GAME_HEIGHT_TABLE 0x005E3490u
+enum { GAME_HEIGHTS = 4 };
 _Static_assert(SIZE_ENTRY >= OUR_ENTRIES + MOST_ROWS * 8, "entries overlap");
 _Static_assert(MOST_ROWS >= POSES, "the pose lists are longer");
 _Static_assert(TEXT_SLOTS + TEXTS * TEXT_SLOT <= LIST_END, "texts run into the next list");
@@ -110,16 +133,42 @@ enum { MOTION_STANCE = 0, MOTION_VICTORY = 0x15, MOTION_SECOND_POSE = 0x27 };
 /* the game's poses by value (loader/character_editor.rs POSE_NAMES, the same list) */
 static const char *const POSE_NAMES[POSES] = {
     "Default", "Chiaotzu", "Goku SSB", "Goku SS4", "Future Trunks", "Android 17", "Jagamo", "Goten SS", "Vegeta SS4",
-    "Demon King Piccolo", "Kaioshin", "Dabura", "Gogeta SS4", "Vegeta SSB", "Kutz", "Bulla", "Marmad", "Hoycoli", "Garatz",
+    "Demon King Piccolo", "Supreme Kai", "Dabura", "Gogeta SS4", "Vegeta SSB", "Kutz", "Bulla", "Marmad", "Hoycoli", "Garatz",
     "Leganon", "Goten", "Goku", "Goku SS", "Teen Gohan", "Kid Gohan", "Mibatz", "Goku (GT)", "Pan", "Vegito", "Gotenks", "Yamcha",
-    "Tien", "Great Saiyaman 1", "Great Saiyaman 2", "Hercule", "Vegeta", "Nappa", "Ginyu", "Guldo", "Jeice", "Burter", "Recoome",
+    "Tien", "Great Saiyaman 1", "Great Saiyaman 2", "Hercule", "Vegeta", "Nappa", "Captain Ginyu", "Guldo", "Jeice", "Burter", "Recoome",
     "Frieza", "Majin Buu: Good", "Majin Buu: Pure", "Arale", "Jaco", "Whis", "Towa",
 };
+/* and in the other languages: the name in the game's message file, with what we put behind it. English counts where a file has none */
+static const struct { uint32_t message; const char *form; } POSE_MESSAGES[POSES] = {
+    {0}, {0xCE936925}, {0x63C490AC, " SSB"}, {0x63C490AC, " SS4"}, {0x96FA43B0}, {0x92B248FB}, {0xFAC4039E}, {0x4B8FABC2, " SS"}, {0x8AEE9154, " SS4"},
+    {0x0FB1799C}, {0xAF6985F6}, {0x817F21E8}, {0x449E3405, " SS4"}, {0x8AEE9154, " SSB"}, {0x4164DDBB}, {0xC8F2FC7B}, {0x241AE704}, {0xD6B60433}, {0xFDA9C787},
+    {0xA835E8F9}, {0x4B8FABC2}, {0x63C490AC}, {0x63C490AC, " SS"}, {0x5EBE3BB9}, {0x397F51AB}, {0x388AF568}, {0x835A2710}, {0x2600D766}, {0x8432C87C}, {0x8EB8262F}, {0x4A3E006F},
+    {0x72FE2B14}, {0x599DCED8}, {0x23DF0142}, {0x44DEF10C}, {0x8AEE9154}, {0x18C13462}, {0x0DC59FB2}, {0xF41FEC63}, {0xA32F0413}, {0x3D133FFE}, {0x03A55FEE},
+    {0x6F723D58}, {0xB4A31EF6}, {0x7F05CBE3}, {0x24C30BC1}, {0x1A9CBE80}, {0x88902732}, {0x69D24974},
+};
 /* the victory poses before the 48, as in the save editor (VICTORY_NAMES of runtime/save_editor_window.rs) */
-static const char *const VICTORY_NAMES[VICTORY_POSES] = {"Default", "Victory (male)", "Victory (female)"};
+enum { LANGUAGES = 6 };     /* mods/game_texts: English, German, Spanish, French, Italian, Japanese. The translations are ours */
+static const char *const VICTORY_NAMES[VICTORY_POSES][LANGUAGES] = {
+    {"Default", "Standard", "Predeterminada", "Par défaut", "Predefinita", "ふつう"},
+    {"Victory (male)", "Sieg (männlich)", "Victoria (hombre)", "Victoire (homme)", "Vittoria (uomo)", "勝利（男）"},
+    {"Victory (female)", "Sieg (weiblich)", "Victoria (mujer)", "Victoire (femme)", "Vittoria (donna)", "勝利（女）"},
+};
 enum { PAGE_NONE, PAGE_STANDING, PAGE_SECOND, PAGE_VICTORY, PAGES };
-static const char *const BUTTON_TEXT[] = {"", "Standing Pose", "Second Pose", "Victory Pose"};
-static const char *const PROMPT_TEXT[] = {"", "Choose a standing pose!", "Choose a second pose!", "Choose a victory pose!"};
+static const char *const BUTTON_TEXT[PAGES][LANGUAGES] = {
+    {""},
+    {"Standing Pose", "Grundpose", "Pose de pie", "Pose debout", "Posa in piedi", "立ちポーズ"},
+    {"Second Pose", "Zweite Pose", "Segunda pose", "Seconde pose", "Seconda posa", "第２ポーズ"},
+    {"Victory Pose", "Siegespose", "Pose de victoria", "Pose de victoire", "Posa di vittoria", "勝利ポーズ"},
+};
+static const char *const PROMPT_TEXT[PAGES][LANGUAGES] = {
+    {""},
+    {"Choose a standing pose!", "Wähle eine Grundpose!", "¡Elige una pose de pie!", "Choisis une pose debout !", "Scegli una posa in piedi!",
+     "立ちポーズを選ぼう！"},
+    {"Choose a second pose!", "Wähle eine zweite Pose!", "¡Elige una segunda pose!", "Choisis une seconde pose !", "Scegli una seconda posa!",
+     "第２ポーズを選ぼう！"},
+    {"Choose a victory pose!", "Wähle eine Siegespose!", "¡Elige una pose de victoria!", "Choisis une pose de victoire !", "Scegli una posa di vittoria!",
+     "勝利ポーズを選ぼう！"},
+};
 static const char *const PAGE_NAME[] = {"no", "standing pose", "second pose", "victory pose"};
 static const uint32_t PAGE_FIELD[] = {0, ROW_POSE, ROW_SECOND_POSE, ROW_VICTORY};
 static const int PAGE_ROWS[] = {0, POSES, POSES, VICTORIES};
@@ -129,6 +178,8 @@ static struct {
     int page;                       /* PAGE_*: which pose list is open */
     int labels;                     /* our step buttons labelled since the menu's setup */
     int original, previewed;        /* the pose when the page opened, the one the preview shows */
+    int chosen[PAGES];              /* creation: what was chosen for the new hero, one more than the pose; 0: the race's own */
+    uint32_t chosen_maker, chosen_race; /* for this maker and this race and gender */
     uint32_t saved_picked, saved_saved, saved_index;   /* the maker's height picks before the page */
     int reload;
     int lines;
@@ -161,7 +212,7 @@ static int in_changing_room(Context *ctx) {
 
 static const char *row_name(int page, uint32_t row) {
     if (page != PAGE_VICTORY) return POSE_NAMES[row];
-    return row < VICTORY_POSES ? VICTORY_NAMES[row] : POSE_NAMES[row - VICTORY_POSES + 1];
+    return row < VICTORY_POSES ? VICTORY_NAMES[row][0] : POSE_NAMES[row - VICTORY_POSES + 1];
 }
 
 /* for the console's Save Editor: what a value of a pose, or of the victory pose, is called; 0 behind the last */
@@ -173,10 +224,29 @@ static int has_our_rows(Context *ctx, uint32_t maker) {
     return maker && state.page != PAGE_NONE && mem_read32(ctx, maker + OUR_MAGIC) == MAGIC;
 }
 
+/* our texts, all in the maker; 0x13CBE0 and 0x3EABA4 copy what they are given */
 static uint32_t write_text(Context *ctx, uint32_t maker, int slot, const char *text) {
-    uint32_t at = maker + TEXT_SLOTS + slot * TEXT_SLOT, i = 0;
-    for (; text[i] && i < TEXT_SLOT / 2 - 1; i++) mem_write16(ctx, at + i * 2, (uint8_t)text[i]);
-    mem_write16(ctx, at + i * 2, 0);
+    uint32_t at = maker + TEXT_SLOTS + slot * TEXT_SLOT;
+    mem_write16(ctx, at + 2 * fusions_write_own(ctx, at, TEXT_SLOT / 2 - 1, text), 0);
+    return at;
+}
+
+static uint32_t write_label(Context *ctx, uint32_t maker, int page) {
+    const char *text = fusions_own_text(ctx, BUTTON_TEXT[page]);
+    if (mem_read8(ctx, MAKER_MODE) == MODE_CHANGING_ROOM) return write_text(ctx, maker, SLOT_STANDING_BUTTON + page - PAGE_STANDING, text);
+    uint32_t at = maker + CREATION_LABELS + (page - PAGE_STANDING) * CREATION_LABEL;
+    mem_write16(ctx, at + 2 * fusions_write_own(ctx, at, CREATION_LABEL / 2 - 1, text), 0);
+    return at;
+}
+
+/* a row's name in the game's language */
+static uint32_t write_row(Context *ctx, uint32_t maker, int page, uint32_t row) {
+    if (row < VICTORY_POSES && (page == PAGE_VICTORY || !row)) return write_text(ctx, maker, SLOT_ROW, fusions_own_text(ctx, VICTORY_NAMES[row]));
+    uint32_t pose = page == PAGE_VICTORY ? row - VICTORY_POSES + 1 : row, at = maker + TEXT_SLOTS + SLOT_ROW * TEXT_SLOT;
+    int most = TEXT_SLOT / 2 - 1, count = fusions_language(ctx) ? fusions_write_message(ctx, at, most, POSE_MESSAGES[pose].message) : 0;
+    if (!count) return write_text(ctx, maker, SLOT_ROW, POSE_NAMES[pose]);
+    if (POSE_MESSAGES[pose].form) count += fusions_write_own(ctx, at + 2 * count, most - count, POSE_MESSAGES[pose].form);
+    mem_write16(ctx, at + 2 * count, 0);
     return at;
 }
 
@@ -221,21 +291,52 @@ static void ask_reload(void) {
     state.reload = 1;
 }
 
+/* the maker of this frame is still one: its height list is the game's or ours */
+static int maker_lives(Context *ctx) {
+    return state.maker && (mem_read32(ctx, state.maker + HEIGHT_ROWS + ROW_ENTRY) == GAME_HEIGHT_TABLE || mem_read32(ctx, state.maker + OUR_MAGIC) == MAGIC);
+}
+
+/* creation: another maker, race or gender starts with its own poses again, as the game does with everything else */
+static void check_chosen(Context *ctx) {
+    uint32_t race = mem_read32(ctx, state.maker + RACE);
+    if (state.chosen_maker == state.maker && state.chosen_race == race) return;
+    memset(state.chosen, 0, sizeof state.chosen);
+    state.chosen_maker = state.maker;
+    state.chosen_race = race;
+}
+
+/* the character object's fields, 0x386710 copies them from the row */
+enum { CHARACTER_POSE = 0x170, CHARACTER_SECOND_POSE = 0x174, CHARACTER_BODY_CLASS = 0x184 };
+
+/* creation: the pose of the page now, the race's own from the preview when none was chosen */
+static int current_choice(Context *ctx, int page) {
+    check_chosen(ctx);
+    if (state.chosen[page]) return state.chosen[page] - 1;
+    uint32_t character = mem_read32(ctx, state.maker + MAKER_MODEL + MODEL_CHARACTER);
+    if (page == PAGE_VICTORY || !character) return 0;
+    return (int)mem_read32(ctx, character + (page == PAGE_SECOND ? CHARACTER_SECOND_POSE : CHARACTER_POSE));
+}
+
 /* the pose page opens: its rows in the height list, the hero's pose picked */
 static void open_page(Context *ctx, int page) {
     uint32_t maker = state.maker, row = live_row(ctx);
-    if (!maker || !row) {
+    int room = in_changing_room(ctx);
+    if (!maker || (room && !row)) {
         LOG("no maker (%08X) or live row (%08X): the page shows the height rows\n", maker, row);
         return;
     }
-    int current = mem_read8(ctx, row + PAGE_FIELD[page]);
-    if (current >= PAGE_ROWS[page]) current = 0;
+    int current = room ? mem_read8(ctx, row + PAGE_FIELD[page]) : current_choice(ctx, page);
+    if (current < 0 || current >= PAGE_ROWS[page]) current = 0;
+    /* in creation every row stands for the height that is picked; in the room the guard at 0x400B68 puts the hero's size in */
+    uint32_t picked = mem_read32(ctx, maker + HEIGHT_PICKED), size = 0;
+    uint32_t height = picked < (LIST_END - HEIGHT_ROWS) / ROW_SIZE ? mem_read32(ctx, maker + HEIGHT_ROWS + picked * ROW_SIZE + ROW_ENTRY) : 0;
+    if (!room && height) size = mem_read32(ctx, height);
     state.saved_picked = mem_read32(ctx, maker + HEIGHT_PICKED);
     state.saved_saved = mem_read32(ctx, maker + HEIGHT_SAVED);
     state.saved_index = mem_read32(ctx, maker + PICKED_INDEX);
     for (uint32_t i = 0; i < (uint32_t)PAGE_ROWS[page]; i++) {
         uint32_t entry = maker + OUR_ENTRIES + i * 8, list_row = maker + HEIGHT_ROWS + i * ROW_SIZE;
-        mem_write32(ctx, entry, 0);                    /* the size: the guard at 0x400B68 puts the hero's in before it is read */
+        mem_write32(ctx, entry, size);
         mem_write32(ctx, entry + 4, OUR_MESSAGES + i);
         mem_write32(ctx, list_row + ROW_ENTRY, entry);
         mem_write32(ctx, list_row + ROW_INDEX, i);
@@ -263,18 +364,26 @@ static void close_page(Context *ctx) {
     if (has_our_rows(ctx, maker)) {
         int chosen = (int)mem_read32(ctx, maker + HEIGHT_PICKED);
         if (chosen < 0 || chosen >= PAGE_ROWS[page]) chosen = state.original;
-        write_pose(ctx, live_row(ctx), page, chosen);
+        int room = in_changing_room(ctx);
+        if (room) write_pose(ctx, live_row(ctx), page, chosen);
         if (chosen != state.original) {
-            uint32_t record = hero_record(ctx);
+            uint32_t record = room ? hero_record(ctx) : 0;
             for (unsigned i = 0; record && i < sizeof HERO_ROWS / sizeof *HERO_ROWS; i++) write_pose(ctx, record + HERO_ROWS[i], page, chosen);
+            if (!room) state.chosen[page] = chosen + 1;
             LOG("%s %d -> %d (save record %08X)\n", PAGE_NAME[page], state.original, chosen, record);
         } else {
             LOG("%s stays %d\n", PAGE_NAME[page], chosen);
         }
+        for (uint32_t i = 0; i < GAME_HEIGHTS; i++) {   /* as 0x3FE378 writes them; it runs again for another race only */
+            mem_write32(ctx, maker + HEIGHT_ROWS + i * ROW_SIZE + ROW_ENTRY, GAME_HEIGHT_TABLE + i * 8);
+            mem_write32(ctx, maker + HEIGHT_ROWS + i * ROW_SIZE + ROW_INDEX, i);
+        }
+        mem_write32(ctx, maker + HEIGHT_COUNT, GAME_HEIGHTS);
         mem_write32(ctx, maker + HEIGHT_PICKED, state.saved_picked);
         mem_write32(ctx, maker + HEIGHT_SAVED, state.saved_saved);
         mem_write32(ctx, maker + PICKED_INDEX, state.saved_index);
         mem_write32(ctx, maker + OUR_MAGIC, 0);
+        fusions_body_rows(ctx, maker);
     }
     state.page = PAGE_NONE;
     ask_reload();
@@ -282,22 +391,53 @@ static void close_page(Context *ctx) {
 
 /* ---- for mods/character_pictures (it owns 0x42EA28): the preview plays the pose of its page ---- */
 static int is_preview(Context *ctx, uint32_t character) {
-    return in_changing_room(ctx) && has_our_rows(ctx, state.maker) &&
+    return character && maker_lives(ctx) &&
            character == mem_read32(ctx, state.maker + MAKER_MODEL + MODEL_CHARACTER);
 }
 
 void fusions_pose_motion(Context *ctx) {
     if (!enabled() || (state.page != PAGE_SECOND && state.page != PAGE_VICTORY) || ctx->r[1] != 0 || ctx->r[2] != MOTION_STANCE) return;
-    if (!is_preview(ctx, ctx->r[0])) return;
+    if (!has_our_rows(ctx, state.maker) || !is_preview(ctx, ctx->r[0])) return;
     ctx->r[2] = state.page == PAGE_VICTORY ? MOTION_VICTORY : MOTION_SECOND_POSE;
     LOG("preview %08X plays the %s\n", ctx->r[0], PAGE_NAME[state.page]);
+}
+
+/* and at 0x537D8C, which it owns too: creation's preview gets its poses and body class before its motions are looked up. The room's has
+ * them from the hero's row */
+void fusions_creation_character(Context *ctx, uint32_t character) {
+    if (game_code_only() || in_changing_room(ctx) || !is_preview(ctx, character)) return;
+    int open = has_our_rows(ctx, state.maker);
+    int class_ = fusions_body_class(open ? state.saved_picked : mem_read32(ctx, state.maker + HEIGHT_PICKED));
+    if (class_ >= 0) mem_write32(ctx, character + CHARACTER_BODY_CLASS, (uint32_t)class_);
+    if (!enabled()) return;
+    check_chosen(ctx);
+    for (int page = PAGE_STANDING; page <= PAGE_SECOND; page++) {
+        int pose = open && state.page == page ? state.previewed : state.chosen[page] - 1;
+        if (pose >= 0) mem_write32(ctx, character + (page == PAGE_SECOND ? CHARACTER_SECOND_POSE : CHARACTER_POSE), (uint32_t)pose);
+    }
+    LOG("creation's preview %08X: poses %d and %d, body class %d\n", character, mem_read32(ctx, character + CHARACTER_POSE),
+        mem_read32(ctx, character + CHARACTER_SECOND_POSE), mem_read32(ctx, character + CHARACTER_BODY_CLASS));
+}
+
+/* creation ends (0x42C4D4, mods/body_types owns it): the new hero's row, copied into the save after this */
+void fusions_pose_finish(Context *ctx, uint32_t row) {
+    if (enabled() && state.maker && state.chosen_maker == state.maker)
+        for (int page = PAGE_STANDING; page < PAGES; page++)
+            if (state.chosen[page]) write_pose(ctx, row, page, state.chosen[page] - 1);
+    LOG("new hero's row %08X: poses %d, %d, %d\n", row, mem_read8(ctx, row + ROW_POSE), mem_read8(ctx, row + ROW_SECOND_POSE), mem_read8(ctx, row + ROW_VICTORY));
+    state.chosen_maker = 0;     /* the next one starts anew */
+}
+
+/* the game forgets every pick, on the way back from the step menu to the choice of the race */
+RECOMP_OVERRIDE(0x003FE2C8) {
+    state.chosen_maker = 0;
+    TAIL_CALL(RECOMP_ORIGINAL(0x003FE2C8));
 }
 
 /* ---- the victory pose ----
  * After a won battle (scene btl_wn_0000) the hero plays motion 0x15, the four others 0x27. 0x409FBC makes a clip of a motion with
  * motion_change_param.bin: 0x15 is clip 0x15 for men and 0x17 for women. For the hero it answers with the chosen clip here. */
 enum { CLIP_VICTORY_MEN = 0x15, CLIP_VICTORY_WOMEN = 0x17 };
-enum { CHARACTER_SECOND_POSE = 0x174 }; /* base_param +B of its row (0x409EF8) */
 
 /* the clip of a pose value 1-48, the rows of motion 0x27 in motion_change_param.bin */
 static uint32_t pose_clip(int pose) {
@@ -355,7 +495,7 @@ RECOMP_OVERRIDE(0x00409FBC) {
     }
     if (ctx->r[2] == MOTION_VICTORY && !ctx->r[3] && enabled()) {
         uint32_t character = mem_read32(ctx, ctx->r[0] + ANIMATION_CHARACTER);
-        int victory = state.page == PAGE_VICTORY && is_preview(ctx, character) ? state.previewed : victory_of(character);
+        int victory = state.page == PAGE_VICTORY && has_our_rows(ctx, state.maker) && is_preview(ctx, character) ? state.previewed : victory_of(character);
         LOG("victory motion of %08X, choice %d, from %08X\n", character, victory, ctx->r[14]);
         if (victory != VICTORY_DEFAULT) {
             ctx->r[0] = victory_clip(victory);
@@ -369,17 +509,13 @@ RECOMP_OVERRIDE(0x00409FBC) {
 
 /* the step menu's setup (vtable 0x6D8548 slot 9): on opening it and again on coming back from a part page */
 RECOMP_OVERRIDE(0x003697C0) {
-    if (in_changing_room(ctx)) {
-        if (state.page != PAGE_NONE) close_page(ctx);
-        state.labels = 0;
-        if (enabled() && same_bytes(ctx, ROOM_STEPS, GAME_STEPS, sizeof GAME_STEPS)) {
-            write_bytes(ctx, ROOM_STEPS, OUR_STEPS, sizeof OUR_STEPS);
-            LOG("room step list gets the pose buttons\n");
-        } else if (!enabled() && same_bytes(ctx, ROOM_STEPS, OUR_STEPS, sizeof OUR_STEPS)) {
-            write_bytes(ctx, ROOM_STEPS, GAME_STEPS, sizeof GAME_STEPS);
-            mem_write8(ctx, ROOM_STEPS + sizeof GAME_STEPS, 0);
-            LOG("room step list back to the game's\n");
-        }
+    if (state.page != PAGE_NONE) close_page(ctx);
+    state.labels = 0;
+    for (unsigned i = 0; i < sizeof STEP_LISTS / sizeof *STEP_LISTS; i++) {
+        const uint8_t *becomes = enabled() ? STEP_LISTS[i].ours : STEP_LISTS[i].game;
+        if (same_bytes(ctx, STEP_LISTS[i].at, becomes, STEP_SLOTS)) continue;
+        write_bytes(ctx, STEP_LISTS[i].at, becomes, STEP_SLOTS);
+        LOG("step list %08X %s\n", STEP_LISTS[i].at, enabled() ? "gets our buttons" : "is the game's again");
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x003697C0));
 }
@@ -394,13 +530,14 @@ static int is_part_button(Context *ctx, uint32_t button) {
 /* the step menu's button handler (slot 13): r1 the button, r2 the event */
 RECOMP_OVERRIDE(0x00368FDC) {
     uint32_t button = ctx->r[1];
-    if (ctx->r[2] == EVENT_PRESS && enabled() && in_changing_room(ctx) && button && is_part_button(ctx, button)) {
-        uint32_t index = mem_read32(ctx, button + BUTTON_INDEX);
-        if (index < STEP_SLOTS && mem_read8(ctx, ROOM_STEPS + index) == KIND_HEIGHT) {
-            int page = PAGE_STANDING;   /* the pages in the order of their buttons */
+    if (ctx->r[2] == EVENT_PRESS && enabled() && button && is_part_button(ctx, button)) {
+        uint32_t index = mem_read32(ctx, button + BUTTON_INDEX), steps = in_changing_room(ctx) ? ROOM_STEPS : CREATION_STEPS;
+        if (index < STEP_SLOTS && mem_read8(ctx, steps + index) == KIND_HEIGHT) {
+            /* the pages in the order of their buttons; creation's first one is the height page itself */
+            int page = in_changing_room(ctx) ? PAGE_STANDING : PAGE_NONE;
             for (uint32_t before = 0; before < index; before++)
-                if (mem_read8(ctx, ROOM_STEPS + before) == KIND_HEIGHT) page++;
-            if (page < PAGES) open_page(ctx, page);
+                if (mem_read8(ctx, steps + before) == KIND_HEIGHT) page++;
+            if (page > PAGE_NONE && page < PAGES) open_page(ctx, page);
         }
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x00368FDC));
@@ -409,14 +546,13 @@ RECOMP_OVERRIDE(0x00368FDC) {
 /* the message setter of panes (pane, message, ?, ?, message file on the stack): our buttons' labels and the page's prompt */
 RECOMP_OVERRIDE(0x0013CC0C) {
     uint32_t message = ctx->r[1];
-    if ((message == HEIGHT_TITLE || message == HEIGHT_PROMPT) && enabled() && in_changing_room(ctx) && state.maker) {
-        if (message == HEIGHT_TITLE && state.labels < PAGES - 1) {
-            int page = ++state.labels;
-            return set_text_instead(ctx, write_text(ctx, state.maker, SLOT_STANDING_BUTTON + page - PAGE_STANDING,
-                                                    BUTTON_TEXT[page]), SET_TEXT_BUTTON);
-        }
-        if (message == HEIGHT_PROMPT && state.page != PAGE_NONE)
-            return set_text_instead(ctx, write_text(ctx, state.maker, SLOT_PROMPT, PROMPT_TEXT[state.page]), SET_TEXT_BUTTON);
+    if ((message == HEIGHT_TITLE || message == HEIGHT_PROMPT) && enabled() && state.maker) {
+        if (message == HEIGHT_TITLE) {
+            int page = state.labels + (in_changing_room(ctx) ? PAGE_STANDING : PAGE_NONE);    /* creation's first one is its own */
+            if (page < PAGES) state.labels++;
+            if (page > PAGE_NONE && page < PAGES) return set_text_instead(ctx, write_label(ctx, state.maker, page), SET_TEXT_BUTTON);
+        } else if (state.page != PAGE_NONE)
+            return set_text_instead(ctx, write_text(ctx, state.maker, SLOT_PROMPT, fusions_own_text(ctx, PROMPT_TEXT[state.page])), SET_TEXT_BUTTON);
     }
     TAIL_CALL(RECOMP_ORIGINAL(0x0013CC0C));
 }
@@ -425,7 +561,7 @@ RECOMP_OVERRIDE(0x0013CC0C) {
 RECOMP_OVERRIDE(0x003EAC74) {
     uint32_t pose = ctx->r[1] - OUR_MESSAGES;
     if (pose < MOST_ROWS && enabled() && has_our_rows(ctx, state.maker) && pose < (uint32_t)PAGE_ROWS[state.page])
-        return set_text_instead(ctx, write_text(ctx, state.maker, SLOT_ROW, row_name(state.page, pose)), SET_TEXT_ROW);
+        return set_text_instead(ctx, write_row(ctx, state.maker, state.page, pose), SET_TEXT_ROW);
     TAIL_CALL(RECOMP_ORIGINAL(0x003EAC74));
 }
 
@@ -459,14 +595,15 @@ RECOMP_OVERRIDE(0x00400FAC) {
     if (enabled() && has_our_rows(ctx, maker)) {
         int picked = (int)mem_read32(ctx, maker + HEIGHT_PICKED);
         if (picked >= 0 && picked < PAGE_ROWS[state.page] && picked != state.previewed) {
-            write_pose(ctx, live_row(ctx), state.page, picked);
+            if (in_changing_room(ctx)) write_pose(ctx, live_row(ctx), state.page, picked);
             state.previewed = picked;
             ask_reload();
         }
     }
     if (state.reload > 0 && --state.reload == 0) {
         if (mem_read8(ctx, maker + ACTIVE)) {
-            mem_write8(ctx, maker + RELOAD_WANTED, 1);
+            mem_write8(ctx, maker + (in_changing_room(ctx) ? RELOAD_WANTED : BUILD_WANTED), 1);
+            if (!in_changing_room(ctx)) mem_write8(ctx, maker + BUILD_CLEARS, 0);
             mem_write32(ctx, maker + LOADED_PICK, 0xFFFFFFFFu);
         } else {
             LOG("maker %08X not active (+0x3801D == 0): no reload\n", maker);

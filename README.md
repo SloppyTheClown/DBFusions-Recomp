@@ -75,8 +75,9 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 
 ### Your hero
 * **Any colour** for skin, hair, eyes and clothes, in the game's own colour screens.
-* **Body types:** Character Creation lists every body the game's characters have.
-* **Poses:** change the standing poses in the Changing Room and the victory pose in the Save Editor.
+* **Body types:** Character Creation lists every body the game's characters have, each with characters who have it.
+* **Poses:** choose the standing, second and victory pose in Character Creation, or change them later in the Changing Room.
+* **Hair:** hairstyle and hair color can be changed in the Changing Room too.
 
 ### Mods
 * **Mod loader:** install, sort and switch mods as zip files ([format](docs/mod-packages.md)).
@@ -96,7 +97,7 @@ Saves, mods and settings are then in `recompdata` in the game's folder.
 
 ### Saves and updates
 * **Backups:** a copy each time the save changes, the newest 10 are kept. Saves are in `Documents\DbFusions`. [More about saves](docs/saves.md)
-* **Updates:** the game looks here for a newer version at its start and offers it. Settings > Updates turns that off.
+* **Updates:** the game looks here for a newer version at its start and offers it. Settings > Misc > Updates turns that off, and has the choice between public releases and dev builds.
 * **Steam:** **Add to Steam** in the first window or in the Escape menu, or `tools\Add_To_Steam.bat`.
 * **Linux and Steam Deck:** there are two ways.
   * The Windows zip with Steam's Proton: `bash tools/Add_To_Steam.sh` adds it (on the Deck in Desktop Mode).

@@ -13,7 +13,8 @@ By default everything sits in one parent folder; `scripts/test_env.sh` and `port
 <parent>/Roms/                   your dump                                      (GAME, GAME_UPDATE, GAME_CODE, GAME_EXHEADER)
 ```
 Set `RECOMP_WORK` to a folder on a local disk and `ZIG` to zig.exe, as environment variables or in a file `local_settings.txt` in
-this repository's folder (`RECOMP_WORK=D:/build/fusions`, one on each line; git ignores it), then:
+this repository's folder (`RECOMP_WORK=D:/build/fusions`, one on each line; git ignores it). Zig's cache in there (`zigcache`) is
+emptied before a build when it is over 40 GB; the environment variable `ZIG_CACHE_MAX_GB` sets another limit. Then:
 1. `bash recompiler/build_tool.sh` builds the recompiler.
 2. `bash scripts/update_release.sh` makes the glue, builds the program (about 6 minutes) and fills
    `<parent>/_Releases/DragonBallFusions/`. That folder holds your ROMs: don't share it.
@@ -52,12 +53,13 @@ To change Zakuro, see [Changing Zakuro](changing-zakuro.md).
 | `character_pictures` | takes photos with the game's own photo function: the small pictures of characters added by mod packages, and the sharp portraits | always |
 | `features` | the switches of the mod loader for the mods above, except `uncensored` | always |
 | `custom_colours` | any colour for skin, hair, eyes and clothes, in the game's own colour screens | always |
-| `body_types` | Character Creation's Height step lists every body the game's characters have | always |
+| `body_types` | Character Creation's Height step lists every body the game's characters have, with characters who have it | always |
+| `game_texts` | our own menu lines in the game's six languages, for the mods that add some | always |
 | `battle_forms` | transformations added by mod packages: gives the move, changes hair, eyes and aura | always |
 | `shared_content` | battles and trades with others use only the characters, moves and transformations everyone in the room has | always |
 | `street_pass` | StreetPass messages go to other players over the internet by themselves, and the Ziku-kan Radar finds made-up networks | always |
 | `online_multiplayer` | "Online Multiplayer" in the game finds players over the internet instead of asking for Nintendo's closed servers | always |
-| `pose_options` | the hero's standing pose and second pose can be changed in the Changing Room, the victory pose in the save editor | always |
+| `pose_options` | the hero's standing, second and victory pose in Character Creation and the Changing Room, hairstyle and hair color in the Changing Room | always |
 | `title_version` | the title screen's version text names the port and its version | always |
 | `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |
 | `move_learners` | "Teachable Characters" appears without the wait at every move | always |

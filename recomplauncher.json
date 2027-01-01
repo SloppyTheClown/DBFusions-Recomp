@@ -155,13 +155,23 @@
     },
     {
       "id": "frame_rate",
-      "label": "Show the Frame Rate",
+      "label": "Frame Rate in a Window",
       "group": "Picture",
       "choices": [
         { "label": "On", "set": { "show_frame_rate": "true" } },
         { "label": "Off", "set": { "show_frame_rate": "false" } }
       ],
       "defaults": { "show_frame_rate": "true" }
+    },
+    {
+      "id": "frame_rate_full_screen",
+      "label": "Frame Rate in Full Screen",
+      "group": "Picture",
+      "choices": [
+        { "label": "On", "set": { "show_frame_rate_full_screen": "true" } },
+        { "label": "Off", "set": { "show_frame_rate_full_screen": "false" } }
+      ],
+      "defaults": { "show_frame_rate_full_screen": "false" }
     },
     {
       "id": "frame_interpolation",
@@ -328,10 +338,11 @@
           { "label": "Next arrangement", "key": "hotkeys/next_layout" },
           { "label": "Swap the one screen", "key": "hotkeys/other_screen" },
           { "label": "Full screen", "key": "hotkeys/fullscreen" },
-          { "label": "Blow in the mic (held)", "key": "hotkeys/blow" }
+          { "label": "Blow in the mic (held)", "key": "hotkeys/blow" },
+          { "label": "Show the frame rate", "key": "hotkeys/frame_rate" }
         ]
       },
-      "defaults": { "hotkeys/pause": "\"F1\"", "hotkeys/switch_screens": "\"F2\"", "hotkeys/map": "\"Y\"", "hotkeys/fast_forward": "\"Tab\"", "hotkeys/save_state": "\"F5\"", "hotkeys/load_state": "\"F8\"", "hotkeys/next_layout": "\"F9\"", "hotkeys/other_screen": "\"F10\"", "hotkeys/fullscreen": "\"F11\"", "hotkeys/blow": "\"M\"" }
+      "defaults": { "hotkeys/pause": "\"F1\"", "hotkeys/switch_screens": "\"F2\"", "hotkeys/map": "\"Y\"", "hotkeys/fast_forward": "\"Tab\"", "hotkeys/save_state": "\"F5\"", "hotkeys/load_state": "\"F8\"", "hotkeys/next_layout": "\"F9\"", "hotkeys/other_screen": "\"F10\"", "hotkeys/fullscreen": "\"F11\"", "hotkeys/blow": "\"M\"", "hotkeys/frame_rate": "\"F3\"" }
     }
   ],
   "groups": [{ "id": "Advanced", "advanced": true }],

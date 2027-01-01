@@ -51,8 +51,8 @@ for name, data in contents.items():
         stop(f'{name} is our own build, with the save slots: run scripts/update_release.sh --public')
     if name.endswith('.exe') and b'VCRUNTIME140.dll' in data:
         stop(f'{name} needs the Visual C++ runtime, which players may not have (release_flags in scripts/test_env.sh)')
-# 0.1.0-alpha is also the start of 0.1.0-alpha.1
-exact = re.compile(re.escape(VERSION).encode() + rb'(?![.][0-9])')
+# 0.1.0-alpha is also the start of 0.1.0-alpha.1, and 0.1.0-dev-1 of 0.1.0-dev-10
+exact = re.compile(re.escape(VERSION).encode() + rb'(?![.]?[0-9])')
 if not exact.search(contents['version.txt']) or not exact.search(contents['DragonBallFusions.exe']):
     stop(f'the program is not version {VERSION}, run scripts/update_release.sh --public')
 # scripts/port.sh leaves a version out when its files are not there

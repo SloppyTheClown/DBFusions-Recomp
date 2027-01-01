@@ -52,23 +52,18 @@ fn read(latest: &Mutex<Option<Arc<Picture>>>, running: &AtomicBool) {
 #[cfg(any(windows, target_os = "macos"))]
 fn read(''')],
     # an AppImage is one file, which a new one takes the place of
+    WINDOW / 'src/update_files.rs': [('const PACKAGE: &str = ".zip";', 'const PACKAGE: &str = ".appimage";')],
     WINDOW / 'src/updater.rs': [
-        ('''/// how long the check and the download may take, in seconds
-''', '''/// how that file's name ends
-const PACKAGE: &str = ".appimage";
-/// how long the check and the download may take, in seconds
+        ('''    files::install(&GAME, file, root, |_| true)
+''', '''    match release::app_image() {
+        Some(image) => replace_image(file, &image),
+        None => files::install(&GAME, file, root, |_| true),
+    }
 '''),
-        ('name.ends_with(".zip")\n', 'name.ends_with(PACKAGE)\n'),
-        ('''        let result = install(file, &root);
-''', '''        let result = match release::app_image() {
-            Some(image) => replace_image(file, &image),
-            None => install(file, &root),
-        };
+        ('''    Ok(release::root().ok_or("There's no release folder to update.")?.join(GAME.download))
+''', '''    Ok(download_place(&release::app_image().ok_or("This copy is unpacked, get the new version from the releases on GitHub.")?))
 '''),
-        ('''release::root().ok_or("There's no release folder to update.")?.join("update.zip")''',
-         '''download_place(&release::app_image().ok_or("This copy is unpacked, get the new version from the releases on GitHub.")?)'''),
-        ('''/// the program's file name in a release
-''', '''/// beside the AppImage, so that it can take its place in one step
+        ('''fn fetch(address''', '''/// beside the AppImage, so that it can take its place in one step
 fn download_place(image: &Path) -> PathBuf {
     let mut name = image.file_name().unwrap_or_default().to_owned();
     name.push(".update");
@@ -88,11 +83,11 @@ fn replace_image(file: &Path, image: &Path) -> Result<(), String> {
     std::fs::rename(file, image).map_err(text)
 }
 
-/// the program's file name in a release
-'''),
-        ('format!("game-{SYSTEM}.zip")', 'format!("game-{SYSTEM}.AppImage")'),
-        ('release("v0.3.0", "game-other.zip", false)', 'release("v0.3.0", "game-other.AppImage", false)'),
-        ('''    fn release_zip(path''', '''    #[test]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
     fn a_new_appimage_takes_the_place_of_the_old_one() {
         let folder = std::env::temp_dir().join(format!("dbf_image_{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -108,8 +103,10 @@ fn replace_image(file: &Path, image: &Path) -> Result<(), String> {
         assert_ne!(std::os::unix::fs::PermissionsExt::mode(&image.metadata().unwrap().permissions()) & 0o100, 0);
         std::fs::remove_dir_all(folder).unwrap();
     }
+}
 
-    fn release_zip(path''')],
+fn fetch(address'''),
+    ],
     # Valve's file: beside the AppImage or in the launcher's folder, the program's own folder is read-only
     CORE / 'src/matchmaking.rs': [('''    let file = std::env::current_exe().ok()?.parent()?.join(STEAM_FILE);
     file.is_file().then_some(file)
@@ -200,8 +197,8 @@ fn steam_command(program: &Path) -> std::process::Command {
     # online play: runtime/online_linux.rs instead of WinHTTP
     CORE / 'Cargo.toml': [('''[dev-dependencies]
 ''', '''[target.'cfg(not(windows))'.dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-root-certs = "1"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-root-certs = "1.0.10"
 
 [dev-dependencies]
 ''')],
@@ -216,8 +213,8 @@ webpki-root-certs = "1"
         command.arg("-xf").arg(std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf())).arg("-C").arg(&target);
 ''', '''        let whole = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
         if has_extension(source, "zip") {
-            unzip(&whole, &target).map_err(|why| format!("{} can't be unpacked: {why}", source.display()))?;
-            gather(&unpacked.root)?;
+            unzip(&whole, &target, most).map_err(|why| format!("{} can't be unpacked: {why}", source.display()))?;
+            gather(&unpacked.root, most)?;
             return Ok(unpacked);
         }
         let mut command = unpacker(&whole, &target)
@@ -225,8 +222,9 @@ webpki-root-certs = "1"
 '''),
         ('''impl Unpacked {
 ''', '''/// the files of a zip into an empty folder, links are left out
-fn unzip(file: &Path, folder: &Path) -> Result<(), String> {
+fn unzip(file: &Path, folder: &Path, most: u64) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(file).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let mut left = most;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         // some programs on Windows write its own separators
@@ -240,7 +238,8 @@ fn unzip(file: &Path, folder: &Path) -> Result<(), String> {
         }
         std::fs::create_dir_all(target.parent().unwrap_or(folder)).map_err(|error| error.to_string())?;
         let mut output = std::fs::File::create(&target).map_err(|error| error.to_string())?;
-        std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+        let copied = std::io::copy(&mut std::io::Read::take(&mut entry, left.saturating_add(1)), &mut output).map_err(|error| error.to_string())?;
+        left = left.checked_sub(copied).ok_or_else(|| too_large(most))?;
     }
     Ok(())
 }

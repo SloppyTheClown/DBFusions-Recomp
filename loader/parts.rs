@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use zakuro_fs::cpk_layer::{CpkFile, FileData};
 
 use super::battle::{BattleFusion, Form};
+use super::moves::Move;
 use super::characters::{Character, CharacterSlot, Fusion, FusionSlot, GameFile};
 use super::pictures::Album;
 use super::{jarc, placed, Need, Place};
@@ -48,6 +49,8 @@ const MAX_PARTS: usize = 2048;
 const MAX_CHOICES: usize = 200;
 const SLOTS_FORMAT: u32 = 1;
 pub(super) const NO_PART: u32 = u32::MAX;
+/// a look has a part of each of these: body, leg, head, hair, face
+const LOOK_KINDS: usize = 5;
 
 /// the parts a package can have, as numbered in part ids
 #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -262,11 +265,12 @@ pub struct Changes {
     pub fusions: Vec<Fusion>,
     pub battle_fusions: Vec<BattleFusion>,
     pub forms: Vec<Form>,
+    pub moves: Vec<Move>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        let no_battle = self.battle_fusions.is_empty() && self.forms.is_empty();
+        let no_battle = self.battle_fusions.is_empty() && self.forms.is_empty() && self.moves.is_empty();
         self.parts.is_empty() && self.looks.is_empty() && self.rows.is_empty() && self.characters.is_empty() && self.fusions.is_empty() && no_battle
     }
 }
@@ -351,6 +355,8 @@ pub struct Made {
     pub names: super::characters::CharacterNames,
     /// the transformations for the game's code, each as the text it reads (battle.rs)
     pub forms: Vec<String>,
+    /// the moves that characters have in battles, for the game's code (moves.rs)
+    pub moves: Vec<String>,
 }
 
 /// the numbers "@" stands for: a mod's own by their keys, those of the mods it needs by "<mod's id>/<key>"
@@ -512,7 +518,10 @@ impl Tables {
             self.change_battle_fusion(title, fusion, &ids).map_err(|error| format!("{}: {error}", fusion.key))?;
         }
         for form in &changes.forms {
-            self.change_form(owner, title, form, &ids).map_err(|error| format!("{}: {error}", form.key))?;
+            files.extend(self.change_form(owner, title, form, &ids).map_err(|error| format!("{}: {error}", form.key))?);
+        }
+        for change in &changes.moves {
+            files.extend(self.change_move(owner, title, change, &ids).map_err(|error| format!("{}: {error}", change.key))?);
         }
         for rows in &changes.rows {
             self.change_rows(rows, &ids).map_err(|error| format!("{}: {error}", rows.key))?;
@@ -644,25 +653,38 @@ impl Tables {
     /// takes its clothes and hair from whoever has the higher priority, and only a part_v* row has one: with a part_* id the hero ended
     /// in the clothes for his race and kept his hair (user 2026-12-28)
     pub(super) fn show_parts(&mut self, look: &mut [u8]) -> Result<(), String> {
-        for kind in [Kind::Body, Kind::Leg, Kind::Hair, Kind::Face] {
-            let at = LOOK_PARTS + (kind as usize - 1) * 4;
-            let id = word(look, at);
-            if id == NO_PART || id & 15 != kind as u32 {
-                continue;
-            }
-            let path = format!("{PARAM}part_v{}.bin", kind.name());
-            let table = self.rows(&path, SHOWN_ROW)?;
-            let shown_id = id + SHOWN;
-            match table.chunks_exact(SHOWN_ROW).find(|row| word(row, 0) == shown_id) {
-                // one that shows another part to some body types would change the character
-                Some(row) if SHOWN_PARTS.step_by(4).take(6).any(|at| word(row, at) != id) => continue,
-                Some(_) => {}
-                None if table.len() / SHOWN_ROW >= MAX_PARTS => continue,
-                None => self.put_row(&path, &shown_row(kind, id), MAX_PARTS)?,
-            }
-            put_word(look, at, shown_id);
+        for kind in 0..LOOK_KINDS {
+            let at = LOOK_PARTS + kind * 4;
+            let id = self.shown(kind, word(look, at))?;
+            put_word(look, at, id);
         }
         Ok(())
+    }
+
+    /// the part_v* id for a part_* id in a look's slot (0 = body), with a row of its own when there is none; the same id where looks have
+    /// the plain one
+    pub(super) fn shown(&mut self, slot: usize, id: u32) -> Result<u32, String> {
+        let kind = [Kind::Body, Kind::Leg, Kind::Hair, Kind::Face].into_iter().find(|kind| *kind as usize == slot + 1);
+        let Some(kind) = kind.filter(|kind| id != NO_PART && id & 15 == *kind as u32) else { return Ok(id) };
+        let path = format!("{PARAM}part_v{}.bin", kind.name());
+        let table = self.rows(&path, SHOWN_ROW)?;
+        let shown_id = id + SHOWN;
+        match table.chunks_exact(SHOWN_ROW).find(|row| word(row, 0) == shown_id) {
+            // one that shows another part to some body types would change the character
+            Some(row) if SHOWN_PARTS.step_by(4).take(6).any(|at| word(row, at) != id) => return Ok(id),
+            Some(_) => {}
+            None if table.len() / SHOWN_ROW >= MAX_PARTS => return Ok(id),
+            None => self.put_row(&path, &shown_row(kind, id), MAX_PARTS)?,
+        }
+        Ok(shown_id)
+    }
+
+    /// does the game (or a mod) have this part, as a part of looks or as a model's?
+    pub(super) fn has_part(&mut self, id: u32) -> Result<bool, String> {
+        let kind = id & 15;
+        let size = if kind > SHOWN { SHOWN_ROW } else { PART_ROW };
+        let Some(name) = KINDS.get(kind as usize).filter(|name| !name.is_empty()) else { return Ok(false) };
+        Ok(self.rows(&format!("{PARAM}part_{name}.bin"), size)?.chunks_exact(size).any(|row| word(row, 0) == id))
     }
 
     fn change_look(&mut self, look: &Look, ids: &Ids) -> Result<(), String> {

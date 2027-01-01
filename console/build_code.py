@@ -1,10 +1,10 @@
 """Put mods into the game's code.bin for a real 3DS (README.md).
 
-    python -X utf8 build_code.py <code.bin of 2.2.0 USA> <out folder> <version text> [--forms <text>] [--join <id,id>] --content <list> <mod> [<mod> ...]
+    python -X utf8 build_code.py <code.bin of 2.2.0 USA> <out folder> <version text> [--forms <text>] [--moves <text>] [--join <id,id>] --content <list> <mod> [<mod> ...]
 
 Compiles mods/<mod>/<mod>.c and the console's own parts, links them behind the game's memory and leads each hooked function there.
 The new code.bin is longer: the zeroed memory of the game is in it now, with our pages behind. Tools/analysis/code_cia.py makes the
-exheader for it. --forms: the text the loader makes for FUSIONS_FORMS (loader/battle.rs); --join: ids that join on the title screen.
+exheader for it. --forms: the text the loader makes for FUSIONS_FORMS (loader/battle.rs), --moves: for FUSIONS_MOVES (loader/moves.rs); --join: ids that join on the title screen.
 --content: the output of loader/dump_romfs_file.rs for the game files of this build: its "shared" lines say what the mods add (shared.c). "-": no mods.
 ARM_GCC_BIN = the bin folder of an arm-none-eabi gcc. The result contains the game: never share it.
 """
@@ -167,6 +167,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('version')
     parser.add_argument('--forms', default='')
+    parser.add_argument('--moves', default='')
     parser.add_argument('--join', default='')
     parser.add_argument('--relay', default=RELAY)
     parser.add_argument('--content', required=True)
@@ -200,7 +201,7 @@ def main():
     joining = [int(word, 16) for word in asked.join.split(',') if word]
     (out / 'built_in.c').write_text(
         '/* made by build_code.py */\n#include <stdint.h>\n'
-        f'const char console_version[] = "{asked.version}";\nconst char console_forms[] = "{asked.forms}";\n'
+        f'const char console_version[] = "{asked.version}";\nconst char console_forms[] = "{asked.forms}";\nconst char console_moves[] = "{asked.moves}";\n'
         f'const char online_relay[] = "{asked.relay}";\n'
         f'const uint32_t console_joining[] = {{{"".join(f"0x{i:X}, " for i in joining)}0}};\n' + shared_content(asked.content))
     (out / 'scripts.c').write_text(scripts_source(), 'utf-8')

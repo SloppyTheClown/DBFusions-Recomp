@@ -1,0 +1,5 @@
+hole	library	why it doesn't matter here
+RUSTSEC-2026-0486	rustix 1.1.5	only its xattr functions, which nothing of ours or Linux' windows (calloop, x11rb, smithay) calls; not in the Windows program at all
+RUSTSEC-2026-0543	chrono 0.4.45	no hole: nobody looks after it any more. Look again when it has one
+RUSTSEC-2024-0436	paste 1.0.15	no hole: nobody looks after it any more; it only runs while building
+RUSTSEC-2026-0192	ttf-parser 0.25.1	no hole: nobody looks after it any more. It reads only fonts of ours, of the system and of the game

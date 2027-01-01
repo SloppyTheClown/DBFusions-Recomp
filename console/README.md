@@ -7,14 +7,17 @@ Made 2026-12-25. The result contains the game: make it from your own dump and ne
 every install, and a save manager such as Checkpoint does it too.
 
     set ARM_GCC_BIN=<bin folder of an arm-none-eabi gcc>
-    python -X utf8 console/build_code.py <code.bin> <out folder> 0.2.0 --content <list> [--join <ids>] [--forms <text>] title_version show_added_characters ...
+    python -X utf8 console/build_code.py <code.bin> <out folder> 0.2.0 --content <list> [--join <ids>] [--forms <text>] [--moves <text>] title_version show_added_characters ...
+
+`body_types` and `pose_options` need `game_texts` in the list, `skip_cutscene` needs `battle_speed`, `battle_forms` needs `shared_content`, `character_numbers` needs
+`character_hints`; a build without them stops with "undefined reference".
 
 Always give `ex_fusion_release` when a mod package has EX fusions: without it the game loses a fused character who is inside another fusion at the next load.
 
 `--content` is the output of Zakuro's example `dump_romfs_file` (`loader/dump_romfs_file.rs`) for the game files that go with this code, `-` without mods. Its list says
 what the mods add; other players' programs compare it with theirs ([how](../mods/shared_content/README.md)).
 
-`from_packages.py` prints the texts for `--join` (characters that join by themselves) and `--forms` (transformations) from the mod packages.
+`from_packages.py` prints the texts for `--join` (characters that join by themselves) `--forms` (transformations) and `--moves` (special moves) from the mod packages.
 
 ## Controls
 | Where | Buttons |

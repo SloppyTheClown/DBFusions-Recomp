@@ -5,7 +5,8 @@ Made 2026-12-22.
 
 ## What it does
 A package names a transformation, who can use it, its boost, and how the fighter looks: another hair, colours for hair, eyes and
-aura, a white label over the head like "SS2", and "rainbow" for an aura that goes through all colours. The game has room for four.
+aura, other clothes and parts (for everybody, by what is worn, or for one character), another effect as aura, a white label over the
+head like "SS2", and a gradient, colours that aura and body run through ("rainbow" is one). The game has room for four.
 Without such a package this mod does nothing. `FUSIONS_OVERRIDE=original` keeps it out, `FUSIONS_FORMS_LOG=1` writes up to 200 lines
 of what it does to stderr.
 
@@ -18,11 +19,14 @@ tables. What is no table is here; the loader passes it in `FUSIONS_FORMS`.
 |---|---|
 | 0x42ECA8 | gives the move to its characters when a battle starts, with the two calls the game uses for "Fusion" |
 | 0x40B510 | hair, hair colours and eyes of the form instead of Super Saiyan's |
+| 0x500D54 | the form's own aura effect, or none, where the game asks for Super Saiyan's |
+| 0x4B285C | going from one form to another: the game takes the old one off first, and its "back to normal" would undo the new look |
 | 0x479208 | colours of the aura and of the shine on the body |
-| 0x55E2D0 | once per frame: the rainbow on the body, and which effects belong to the aura |
-| 0x55FF54 | rainbow aura: colours an effect's particles right before they are drawn |
+| 0x55E2D0 | 30 times a second: the gradient on the body, and which effects belong to the aura |
+| 0x55FF54 | gradient: colours an effect's particles right before they are drawn |
 
-In a rainbow aura every second layer of flames stays in the form's own colour. With a hue on every layer they mix to a pale grey.
+Each particle can be further in the gradient than the one before it ("spread"), by its place in the effect's ring. Until 2026-12-31 the rainbow took a
+particle's age (+4) for its number and gave it another colour at every frame: the aura flickered.
 
 Fusions in battle (`"type": "battle_fusion"`) need no code: they are rows in a table of the game.
 

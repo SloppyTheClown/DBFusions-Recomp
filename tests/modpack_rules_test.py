@@ -116,7 +116,9 @@ def main():
     look = {'key': 'look', 'type': 'look', 'character': '025a', 'parts': {'hair': '@hair', 'item': 'none'}}
     person = {'key': 'person', 'type': 'character', 'like': '0x250', 'name': 'Somebody'}
     fused = {'key': 'fused', 'type': 'ex_fusion', 'result': '@person', 'first': '0x250', 'second': 608, 'skill': 1, 'rank': 'S', 'energy': {'red': 3}}
+    two = {'stops': [{'at': 0, 'color': '#FF2BC6'}, {'at': 50, 'color': '#20F0FF'}]}
     form = {'key': 'form', 'type': 'transformation', 'name': 'Form', 'aura': '#FFFFFF', 'characters': [{'character': 0}]}
+    move = {'key': 'move', 'type': 'move', 'like': '0x353b3033', 'name': 'Move', 'characters': [{'character': 0}]}
     pair = {'key': 'pair', 'type': 'battle_fusion', 'result': '@person', 'first': '0x241', 'second': '0x100', 'moves': [[1, 2, 3]]}
     row = {'key': 'row', 'type': 'rows', 'table': 'x', 'rows': [{'id': 5, 'fields': [{'at': 8, 'type': 'u16', 'value': 1}]}]}
     for name, says, items in (
@@ -141,12 +143,26 @@ def main():
             ('a fusion with an unknown rank', '"rank" is', [person, {**fused, 'rank': 'SS'}]),
             ('a fusion with an unknown energy', '"energy" is', [person, {**fused, 'energy': {'pink': 3}}]),
             ('a fusion with seven conditions', '1 to 6', [person, {**fused, 'conditions': [{'type': 'first_level', 'value': 1}] * 7}]),
+            ('a move like nothing', 'either "like" or "replace"', [{key: value for key, value in move.items() if key != 'like'}]),
+            ('a move that is new and a replacement', 'either "like" or "replace"', [{**move, 'replace': '0x353b3033'}]),
+            ('a new move nobody has', '"characters" is', [{**move, 'characters': []}]),
+            ('a move that costs too much', '"energy" is', [{**move, 'energy': 11}]),
+            ('a move with a field that is its number', 'before 0xAC', [{**move, 'fields': [{'at': 0xA0, 'type': 'u32', 'value': 1}]}]),
+            ('sounds without a scene', '"sounds_of" is', [{**move, 'sounds_of': 'spc_as_0380'}]),
+            ('a scene that is not there', 'is not in the package', [{**move, 'scene': 'files/no.jarc'}]),
             ('a transformation nobody has', '"characters" is', [{**form, 'characters': []}]),
             ('a transformation with a colour by name', 'the colours are', [{**form, 'aura': 'white'}]),
             ('a transformation with a face for hair', '"hair" is', [{**form, 'hair': 'face_001a'}]),
             ('a transformation with painted Super Saiyan hair', 'its own colours', [{**form, 'hair': 'super_saiyan', 'eyes': '#00FF00'}]),
             ('a transformation with a long label', '"label" is', [{**form, 'label': 'Potential'}]),
-            ('a transformation without turns', '"turns" is', [{**form, 'turns': 0}]),
+            ('a transformation with too many turns', '"turns" is', [{**form, 'turns': 100}]),
+            ('a gradient of one colour', '"stops" of a gradient', [{**form, 'gradient': {'stops': [{'at': 0, 'color': '#FFFFFF'}]}}]),
+            ('a gradient with two colours in one place', 'at the same place', [{**form, 'gradient': {'stops': [{'at': 5, 'color': '#FFFFFF'}] * 2}}]),
+            ('a gradient that is too fast', '"seconds" is', [{**form, 'gradient': {**two, 'seconds': 0}}]),
+            ('a gradient with something else', '"gradient" has', [{**form, 'gradient': {**two, 'speed': 1}}]),
+            ('a form without a body', 'without a body', [{**form, 'part_changes': {'body': {'*': 'none'}}}]),
+            ('a form with a cape slot', '"part_changes" is', [{**form, 'part_changes': {'cape': {'*': 'none'}}}]),
+            ('a form that paints the moon', '"colors" is', [{**form, 'colors': {'moon': '#FFFFFF'}}]),
             ('an in-battle fusion with two moves', '"moves" is', [person, {**pair, 'moves': [[1, 2]]}]),
             ('an in-battle fusion without moves', '"moves" is', [person, {**pair, 'moves': []}]),
             ('an in-battle fusion of nobody', '"result", "first"', [pair]),
@@ -157,6 +173,9 @@ def main():
     works('a transformation and an in-battle fusion', 'check', package('battle.zip', person, pair, {
         **form, 'hair': 'vhair_039a', 'hair_color': '#FF2BC6', 'eyes': '#20F0FF', 'rainbow': True,
         'characters': [{'character': '@person', 'level': 20}]}))
+    works('a transformation with everything new', 'check', package('new_form.zip', {
+        **form, 'turns': 0, 'gradient': {**two, 'seconds': 1.5, 'spread': 9, 'aura': False, 'body': 0}, 'colors': {'skin': '#FFCC00'}, 'aura_effect': '0x4CF5D69',
+        'part_changes': {'head': {'*': 'none'}, 'hair': {'vhair_001a': 'vhair_003a'}}, 'characters': [{'character': 0, 'parts': {'hair': 'vhair_002a'}}]}))
     works('a part, a look and a row', 'check', package('good.zip', either, look, row))
     text = works('a character and its fusion', 'check', package('people.zip', person, {**person, 'key': 'other'}, fused,
                                                                  {'key': 'change', 'type': 'character', 'replace': 592, 'icon': 'a.jmdl'}))

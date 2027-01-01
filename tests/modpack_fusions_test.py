@@ -293,24 +293,28 @@ def made_up():
 
 
 def fused_twice():
-    """A fusion of somebody who is a fusion already is left out, wherever it stands, and the created hero has none with him either."""
+    """A fusion of somebody who is a fusion already is fine, in any order, also of one of the game's. One that needs its own result is left out."""
     folder, game = data_folder('fused_twice'), Game()
     new = {'type': 'character', 'like': '0x250'}
     full = {'skill': 1, 'rank': 'C', 'energy': {}}
     with_items(folder / 'mods/a.zip', 1, [
         new | {'key': 'plain', 'name': 'Plain'}, new | {'key': 'once', 'name': 'Once'}, new | {'key': 'twice', 'name': 'Twice'},
         fusion('second', '@twice', '0x250', '@once', **full), fusion('first', '@once', '0x250', '@plain', **full)])
+    with_items(folder / 'mods/c.zip', 3, [new | {'key': 'hen', 'name': 'Hen'}, new | {'key': 'egg', 'name': 'Egg'},
+                                          fusion('laid', '@egg', '0x250', '@hen', **full), fusion('hatched', '@hen', '0x250', '@egg', **full)])
     of_game = next(row for row in game.tables[FUSIONS] if struct.unpack_from('<I', row)[0] and struct.unpack_from('<I', row, 4)[0] != KRILLIN)
     with_items(folder / 'mods/b.zip', 2, [new | {'key': 'more', 'name': 'More'},
                                           fusion('games', '@more', '0x250', hex(struct.unpack_from('<I', of_game)[0]), **full)])
-    set_order(folder, 1, 2)
+    set_order(folder, 1, 2, 3)
     log = dump(folder)
     rows = [struct.unpack_from('<3I', row) for row in rows_of(jarc_pack.read_path(Cpk(folder / 'out' / PATCH.name).read(ROOT), FUSIONS), SIZES[FUSIONS])]
     rows = rows[len(game.tables[FUSIONS]):]
-    plain, once = FIRST_PLACE, SECOND_PLACE
-    verdict('only the fusion of two who are none is there', [row for row in rows if NEVER_USED not in row] == [(once, KRILLIN, plain), (0, 0, plain)],
-            str([[hex(number) for number in row] for row in rows]))
-    verdict('the log names the two that are left out', 'into Twice is left out: Once' in log and 'into More is left out' in log, str(folder / 'log.txt'))
+    plain, once, twice, more, hen, egg = 0x4580, 0x4590, 0x4600, 0x4610, 0x4620, 0x4630     # the first fillers of base_param, there is a gap in them
+    made = {row for row in rows if row[1] and NEVER_USED not in row}
+    chain = {(twice, KRILLIN, once), (once, KRILLIN, plain), (more, KRILLIN, struct.unpack_from('<I', of_game)[0])}
+    verdict('the fusions of fusions are there', chain <= made, str([[hex(number) for number in row] for row in rows]))
+    verdict('a circle is broken', len(made - chain) < 2 and made - chain <= {(egg, KRILLIN, hen), (hen, KRILLIN, egg)}, str(made - chain))
+    verdict('the log names what is left out', 'is needed for it' in log, str(folder / 'log.txt'))
     shutil.rmtree(folder / 'out')
 
 
@@ -342,6 +346,7 @@ def limits():
 
 
 PAIRS, MOVES, EFFECTS = 'chara/param/fusion_chara_no_param.bin', 'battle/pac/ex_skill_param.bin', 'battle/pac/ailment_param.bin'
+EQUIPS, SCENES = 'battle/pac/ex_skill_equip_param.bin', 'special/cut_scene_param.bin'
 BATTLE_SIZES = {PAIRS: 0x8C, MOVES: 0x158, EFFECTS: 0x70}
 PICCOLO, GOHAN, FUSION_MOVE = 0x241, 0x100, 0x28BEE6B1
 SUPER_SAIYAN_2, SUPER_SAIYAN_2_EFFECT = 0x3C3B6FF1, 0x13      # the first of the four the loader hands out
@@ -367,9 +372,15 @@ def in_battles():
     with_items(folder / 'mods/five.zip', 2, [form | {'key': f'form{number}'} for number in range(4)])
     with_items(folder / 'mods/move.zip', 3, [new, pair | {'moves': [[BEAM, KAMEHAMEHA, 1]]}])
     with_items(folder / 'mods/hair.zip', 4, [form | {'hair': 'vhair_999a'}])
-    set_order(folder, 1, 2, 3, 4)
+    # the fields for parts, colours and aura: each mistake leaves the whole mod out
+    more = {'part_changes': {'body': {'*': 'vbody_999z'}}}
+    with_items(folder / 'mods/part.zip', 5, [form | more])
+    with_items(folder / 'mods/naked.zip', 6, [form | {'part_changes': {'body': {'*': 'none'}}}])
+    with_items(folder / 'mods/colour.zip', 7, [form | {'colors': {'top': 'red'}}])
+    with_items(folder / 'mods/slot.zip', 8, [form | {'part_changes': {'cape': {'*': 'none'}}}])
+    set_order(folder, 1, 2, 3, 4, 5, 6, 7, 8)
     log = dump(folder)
-    for number, reason in ((2, 'room for 4'), (3, 'no move'), (4, '')):
+    for number, reason in ((2, 'room for 4'), (3, 'no move'), (4, ''), (5, ''), (6, 'without a body'), (7, 'no colour'), (8, 'nothing a character wears')):
         line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line), '')
         verdict(f'in battles: mod {number} with a mistake is left out', line and reason in line, line or str(folder / 'log.txt'))
     root = Cpk(folder / 'out' / PATCH.name).read(ROOT)
@@ -393,6 +404,49 @@ def in_battles():
     shutil.rmtree(folder / 'out')
 
 
+def own_moves():
+    """A new move is a row more in both tables; a changed one stays where it is; each scene is a file and a row of its own."""
+    folder = data_folder('own_moves')
+    scene = common.game_file('special/spc_as_0300.jarc')      # com and all five enemies
+    new = {'key': 'new', 'type': 'move', 'like': hex(KAMEHAMEHA), 'name': 'New one', 'description': 'What it does', 'energy': 4, 'power': 700,
+           'scene': 'files/a.jarc', 'sounds_of': 'spc_as_0380', 'characters': [{'character': hex(GOHAN), 'level': 5}]}
+    changed = {'key': 'old', 'type': 'move', 'replace': hex(KAMEHAMEHA), 'power': 1}
+    with_items(folder / 'mods/good.zip', 1, [new, changed], {'files/a.jarc': scene})
+    with_items(folder / 'mods/no_move.zip', 2, [new | {'like': '0x1'}], {'files/a.jarc': scene})
+    with_items(folder / 'mods/no_scene.zip', 3, [new], {'files/a.jarc': b'nothing'})
+    with_items(folder / 'mods/no_sounds.zip', 4, [new | {'sounds_of': 'nothing'}], {'files/a.jarc': scene})
+    set_order(folder, 1, 2, 3, 4)
+    log = dump(folder)
+    for number, reason in ((2, 'no move'), (3, 'no scene'), (4, 'no scene')):
+        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line), '')
+        verdict(f'moves: mod {number} with a mistake is left out', line and reason in line, line or str(folder / 'log.txt'))
+    archive = Cpk(folder / 'out' / PATCH.name)
+    root, before = archive.read(ROOT), common.game_file(ROOT)
+    tables = {path: [rows_of(jarc_pack.read_path(data, path), size) for data in (before, root)] for path, size in ((MOVES, 0x158), (EQUIPS, 0x3C), (SCENES, 0x54))}
+    (old, now), (old_versions, versions), (old_scenes, scenes) = tables.values()
+    name, number = f'ms_{zlib.crc32(scene):08x}', crc(f'mod:{mod_id(1)}:new')
+    first = next(row for row in old if struct.unpack_from('<I', row, 0xA0)[0] == KAMEHAMEHA)
+    row = bytearray(first)
+    row[:0x20] = f'{name}.jarc'.encode().ljust(0x20, b'\0')
+    struct.pack_into('<2I', row, 0xA0, number, number)
+    struct.pack_into('<2I', row, 0xAC, crc(f'mod:{mod_id(1)}:new'), crc(f'mod:{mod_id(1)}:new_description'))
+    struct.pack_into('<I', row, 0xCC, 4)
+    struct.pack_into('<I', row, 0xE0, 700)
+    verdict('moves: the new one is one row more', len(now) == len(old) + 1 and now[-1] == row, now[-1].hex())
+    struct.pack_into('<I', first, 0xE0, 1)
+    verdict('moves: the changed one is changed, no other', now[:-1] == old)
+    version = versions[-1]
+    numbers = [struct.unpack_from('<H', row)[0] for row in versions]
+    verdict('moves: it has one version with a number of its own', versions[:-1] == old_versions and numbers.count(numbers[-1]) == 1
+            and struct.unpack_from('<2I', version, 8) == (number, number) and version[3] == 1, version.hex())
+    cast = struct.unpack_from('<11I', scenes[-1], 0x28)
+    verdict('moves: its scene is known with its sounds and who is in it', scenes[:-1] == old_scenes and struct.unpack_from('<I', scenes[-1])[0] == crc(name)
+            and scenes[-1][4:0x24].rstrip(b'\0') == b'spc_as_0380' and {crc(who) for who in ('com', *(f'enemy{at}' for at in range(1, 6)))} <= set(cast), scenes[-1].hex())
+    verdict('moves: the scene is in the game files', archive.read(f'special/{name}.jarc') == scene)
+    del archive     # it holds the file open
+    shutil.rmtree(folder / 'out')
+
+
 def main():
     common.WORK = common.ASSETS / 'modpacks/test_fusions'
     if common.WORK.exists():
@@ -401,6 +455,7 @@ def main():
     fused_twice()
     limits()
     in_battles()
+    own_moves()
     print(f'{len(common.failures)} failed' if common.failures else 'all passed')
     raise SystemExit(bool(common.failures))
 
