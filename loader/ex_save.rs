@@ -46,7 +46,8 @@ const CREATED: u32 = 0x04B8_EA06;
 const OWNED: u32 = 0x622B_6251;
 /// character: 8 teams
 const TEAMS: u32 = 0xAA0B_F71B;
-/// character: the stored special moves: a bit for each move ever owned, then how many are stored (u32) and their ids (u16)
+/// character: the stored special moves: a bit for each move ever owned, then how many are stored (u32) and where the rows of the
+/// versions are in ex_skill_equip_param (u16): positions, not save ids (0x590664 writes them, 0x59175C reads them)
 pub const MOVES: u32 = 0x792C_770E;
 /// game: one bit per thing seen, see SEEN_OTHERS
 const SEEN: u32 = 0x1C39_FE82;
@@ -72,6 +73,18 @@ const FLAGS_AT: usize = 0xC;
 /// (mods/ex_fusion_capacity)
 const FUSED_AT: usize = 0xD;
 const NO_ORDER: u16 = 0xFFFF;
+
+/// the three slots of a character: u16 save ids of versions (the first word of a row of ex_skill_equip_param), NO_MOVE = none.
+/// In an owned entry from +4, in a created character's record in two places (0x42CECC reads +0xA4 and +0x104)
+const SLOTS: usize = 3;
+const SLOTS_AT: usize = 4;
+const CREATED_SLOTS: [usize; 2] = [0xA4, 0x104];
+const NO_MOVE: u16 = 0xFFFF;
+/// the game's table (v2.2.0) has this many rows, with save ids up to this
+const RETAIL_EQUIPS: u16 = 3658;
+const HIGHEST_RETAIL_NUMBER: u16 = 3659;
+/// the place of a slot of a created character (record * 6 + set * 3 + slot) comes from here on, above those of the owned ones
+const CREATED_PLACES: usize = 0xC000;
 
 const TEAM_COUNT: usize = 8;
 const TEAM_SIZE: usize = 5;
@@ -119,6 +132,62 @@ const UNIT_SEEN: u16 = 5;
 const UNIT_FUSED: u16 = 6;
 /// the ids of the stored moves behind the 30 the four files have room for
 const UNIT_MOVES: u16 = 7;
+/// a move of a mod in a slot: at its place (number * 3 + slot, or from CREATED_PLACES), real = the version's id (u32)
+const UNIT_LEARNED: u16 = 8;
+/// moves of mods in the storage, real = their versions' ids (u32), in order
+const UNIT_STORED: u16 = 9;
+/// the versions the storage was given as a gift already (u32 ids)
+const UNIT_GIFTS: u16 = 10;
+
+/// one version of a move that mods' characters learn into a slot, as the tables of this start have it (loader/moves.rs). Only the
+/// id is the same in every install and at every start: numbers and positions are given anew and never leave the working copy
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Version {
+    pub id: u32,
+    /// what a slot holds
+    pub number: u16,
+    /// what the storage holds
+    pub position: u16,
+    /// the one that is put into the storage as a gift
+    pub first: bool,
+}
+
+/// one line each: id (hex) number position first (0 or 1). For the file beside the work folder and ex_save_tool
+pub fn versions_text(versions: &[Version]) -> String {
+    versions.iter().map(|v| format!("{:08X} {} {} {}\n", v.id, v.number, v.position, v.first as u8)).collect()
+}
+
+/// lines that are no version are left out
+pub fn parse_versions(text: &str) -> Vec<Version> {
+    let version = |line: &str| {
+        let [id, number, position, first] = line.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+        let (id, number, position) = (u32::from_str_radix(id, 16).ok()?, number.parse().ok()?, position.parse().ok()?);
+        Some(Version { id, number, position, first: first == "1" })
+    };
+    text.lines().filter_map(version).collect()
+}
+
+fn is_learned(kind: u16) -> bool {
+    (UNIT_LEARNED..=UNIT_GIFTS).contains(&kind)
+}
+
+/// the records of moves have no character of a mod in them, so a game without those uses them too
+fn is_moves(kind: u16) -> bool {
+    kind == UNIT_MOVES || is_learned(kind)
+}
+
+fn ids_of(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    bytes.chunks_exact(4).map(|id| u32_at(id, 0))
+}
+
+fn id_bytes(ids: &[u32]) -> Vec<u8> {
+    ids.iter().flat_map(|id| id.to_le_bytes()).collect()
+}
+
+/// what is not in the files that join made and so has to be carried over to the next ex.jprm: moves of mods that had no place
+/// (the mod or its character is not there, or the storage is full) and the gifts given so far
+#[derive(Clone, Default)]
+pub struct Kept(Vec<Record>);
 
 fn unit_name(kind: u16) -> &'static str {
     match kind {
@@ -129,12 +198,15 @@ fn unit_name(kind: u16) -> &'static str {
         UNIT_SEEN => "seen marks",
         UNIT_FUSED => "fusion marks",
         UNIT_MOVES => "stored moves",
+        UNIT_LEARNED => "learned move",
+        UNIT_STORED => "stored moves of mods",
+        UNIT_GIFTS => "gifts",
         _ => "unknown",
     }
 }
 
 fn known_unit(kind: u16) -> bool {
-    (UNIT_ADDED..=UNIT_MOVES).contains(&kind)
+    (UNIT_ADDED..=UNIT_GIFTS).contains(&kind)
 }
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
@@ -336,6 +408,11 @@ impl Save {
         Ok(Save { files, entries, seen, playtime })
     }
 
+    /// how many characters it has room for
+    pub fn limit(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn files(&self) -> Files {
         [0, 1, 2, 3].map(|i| self.files[i].bytes())
     }
@@ -377,6 +454,96 @@ impl Save {
         self.files[CHARACTER].set_block(MOVES, &block)
     }
 
+    /// the places of all slots, see UNIT_LEARNED
+    fn places(&self) -> impl Iterator<Item = usize> {
+        (0..self.entries.len() * SLOTS).chain((0..CREATED_COUNT * CREATED_SLOTS.len() * SLOTS).map(|n| CREATED_PLACES + n))
+    }
+
+    /// where the slot at a created character's place is in that field
+    fn created_slot(place: usize) -> usize {
+        let n = place - CREATED_PLACES;
+        let record = n / (CREATED_SLOTS.len() * SLOTS);
+        record * CREATED_SIZE + CREATED_SLOTS[n / SLOTS % CREATED_SLOTS.len()] + n % SLOTS * 2
+    }
+
+    /// is there somebody at this place who can hold a move? (an entry of nobody is blank or zeros)
+    fn can_hold(&self, place: usize) -> bool {
+        if place >= CREATED_PLACES {
+            return place - CREATED_PLACES < CREATED_COUNT * CREATED_SLOTS.len() * SLOTS;
+        }
+        self.entries.get(place / SLOTS).is_some_and(|entry| *entry != BLANK && entry.iter().any(|&byte| byte != 0))
+    }
+
+    fn slot(&self, place: usize) -> Result<u16> {
+        if place >= CREATED_PLACES {
+            return Ok(u16_at(self.files[CHARACTER].block(CREATED)?, Save::created_slot(place)));
+        }
+        Ok(u16_at(&self.entries[place / SLOTS], SLOTS_AT + place % SLOTS * 2))
+    }
+
+    /// an owned entry reaches its file with store()
+    fn set_slot(&mut self, place: usize, number: u16) -> Result<()> {
+        if place >= CREATED_PLACES {
+            let mut block = self.files[CHARACTER].block(CREATED)?.to_vec();
+            let at = Save::created_slot(place);
+            block[at..at + 2].copy_from_slice(&number.to_le_bytes());
+            return self.files[CHARACTER].set_block(CREATED, &block);
+        }
+        let at = SLOTS_AT + place % SLOTS * 2;
+        self.entries[place / SLOTS][at..at + 2].copy_from_slice(&number.to_le_bytes());
+        Ok(())
+    }
+
+    /// the positions in the storage, those behind the 30th too
+    fn stored(&self) -> Result<Vec<u16>> {
+        let block = self.files[CHARACTER].block(MOVES)?;
+        let count = (u32_at(block, MOVES_COUNT_AT) as usize).min((block.len() - MOVES_AT) / 2);
+        Ok((0..count).map(|i| u16_at(block, MOVES_AT + i * 2)).collect())
+    }
+
+    /// puts these positions in place of all of them; zeros where the list gets shorter, what is further behind stays
+    fn set_stored(&mut self, positions: &[u16]) -> Result<()> {
+        let old = self.stored()?.len();
+        let mut block = self.files[CHARACTER].block(MOVES)?.to_vec();
+        block[MOVES_COUNT_AT..MOVES_AT].copy_from_slice(&(positions.len() as u32).to_le_bytes());
+        for i in 0..positions.len().max(old) {
+            let position = positions.get(i).copied().unwrap_or(0);
+            block[MOVES_AT + i * 2..][..2].copy_from_slice(&position.to_le_bytes());
+        }
+        self.files[CHARACTER].set_block(MOVES, &block)
+    }
+
+    /// takes the moves of mods out of the slots and the storage: a record for each slot, and the ids of the stored ones. A number
+    /// or position above the game's that no version has stays: nothing is emptied that ex.jprm can't remember
+    fn take_learned(&mut self, versions: &[Version]) -> Result<(Vec<Record>, Vec<u32>)> {
+        let mut records = Vec::new();
+        for place in self.places() {
+            let number = self.slot(place)?;
+            if let Some(version) = versions.iter().find(|version| version.number == number) {
+                self.set_slot(place, NO_MOVE)?;
+                records.push(Record { kind: UNIT_LEARNED, position: place, retail: Vec::new(), real: id_bytes(&[version.id]) });
+            } else if number > HIGHEST_RETAIL_NUMBER && number != NO_MOVE {
+                log::error!("save: a slot holds move number {number}, which no mod has; it stays, the unmodded game may not know it");
+            }
+        }
+        let (mut stored, mut left) = (Vec::new(), Vec::new());
+        for position in self.stored()? {
+            match versions.iter().find(|version| version.position == position) {
+                Some(version) => stored.push(version.id),
+                None => {
+                    if position >= RETAIL_EQUIPS {
+                        log::error!("save: the storage holds move {position}, which no mod has; it stays, the unmodded game may not know it");
+                    }
+                    left.push(position);
+                }
+            }
+        }
+        if !stored.is_empty() {
+            self.set_stored(&left)?;
+        }
+        Ok((records, stored))
+    }
+
     /// character number: order in which it was obtained
     fn orders(&self) -> BTreeMap<usize, u16> {
         let entries = self.entries.iter().enumerate().filter(|(_, entry)| entry.iter().any(|&byte| byte != 0));
@@ -415,7 +582,7 @@ impl Save {
     }
 
     /// why the unmodded game must not get this save
-    pub fn problems(&self) -> Vec<String> {
+    pub fn problems(&self, versions: &[Version]) -> Vec<String> {
         let mut found = Vec::new();
         for (file, size) in self.files.iter().zip(RETAIL_SIZES) {
             if file.data.len() + 4 != size {
@@ -437,6 +604,14 @@ impl Save {
         }
         if self.seen[..SEEN_CHARACTERS].iter().any(|section| section[FIRST_FILLER..].contains(&true)) {
             found.push("characters from mods are marked as seen".into());
+        }
+        let in_slot = |number: u16| versions.iter().any(|version| version.number == number);
+        if self.places().any(|place| self.slot(place).is_ok_and(in_slot)) {
+            found.push("a slot holds a move from a mod".into());
+        }
+        let in_storage = |position: &u16| versions.iter().any(|version| version.position == *position);
+        if self.stored().is_ok_and(|stored| stored.iter().any(in_storage)) {
+            found.push("the Special Move Storage holds a move from a mod".into());
         }
         found
     }
@@ -571,6 +746,7 @@ struct Record {
 }
 
 /// ex.jprm
+#[derive(Clone)]
 pub struct Extra {
     limit: usize,
     playtime: u64,
@@ -657,16 +833,25 @@ impl Extra {
         self.records.iter().find(|record| record.kind == UNIT_MOVES && record.real.len() % 2 == 0).map_or(&[], |record| &record.real)
     }
 
+    fn has_learned(&self) -> bool {
+        self.records.iter().any(|record| is_learned(record.kind))
+    }
+
     /// only what a game without characters from mods can use too
     fn without_mods(&self) -> Extra {
-        let records = self.records.iter().filter(|record| record.kind == UNIT_MOVES).cloned().collect();
+        let records = self.records.iter().filter(|record| is_moves(record.kind)).cloned().collect();
         Extra { limit: self.limit, playtime: self.playtime, orders: self.orders.clone(), records }
     }
 
     /// everything a game without characters from mods left alone, with what that game has now
     fn with_moves_of(mut self, now: Option<&Extra>) -> Option<Extra> {
-        self.records.retain(|record| record.kind != UNIT_MOVES);
-        self.records.extend(now.into_iter().flat_map(|now| &now.records).filter(|record| record.kind == UNIT_MOVES).cloned());
+        let learned = self.has_learned() || now.is_some_and(Extra::has_learned);
+        self.records.retain(|record| !is_moves(record.kind));
+        // nothing is left that belongs to the orders noted before, so those of now are the better ones
+        if learned && self.records.is_empty() {
+            return now.cloned();
+        }
+        self.records.extend(now.into_iter().flat_map(|now| &now.records).filter(|record| is_moves(record.kind)).cloned());
         (!self.records.is_empty()).then_some(self)
     }
 
@@ -677,10 +862,19 @@ impl Extra {
 
 /// turns `save` into what the unmodded game may see and gives back the rest, None when there is none
 /// `previous` is the last split state of this same save: what uses a mod keeps its last unmodded value from there
-pub fn split(save: &mut Save, previous: Option<&Save>, previous_extra: Option<&Extra>) -> Result<Option<Extra>> {
+/// `versions`: the moves of mods that go into slots; `kept`: what join left out of the files that are split here
+pub fn split(
+    save: &mut Save,
+    previous: Option<&Save>,
+    previous_extra: Option<&Extra>,
+    versions: &[Version],
+    kept: &Kept,
+) -> Result<Option<Extra>> {
     let limit = save.entries.len();
     let real_orders = save.orders();
     let lost = previous.is_some_and(|previous| previous.orders().keys().any(|number| !real_orders.contains_key(number)));
+    // first, so that neither the records of added characters nor those of created ones hold a move of a mod
+    let (learned, mut stored) = save.take_learned(versions)?;
     let mut records = Vec::new();
     let added: Vec<usize> = (0..limit).filter(|&number| is_added(number, &save.entries[number])).collect();
     for &number in &added {
@@ -723,6 +917,14 @@ pub fn split(save: &mut Save, previous: Option<&Save>, previous_extra: Option<&E
         records.push(Record { kind: UNIT_MOVES, position: 0, retail: Vec::new(), real: moves });
     }
 
+    records.extend(learned);
+    records.extend(kept.0.iter().filter(|record| record.kind == UNIT_LEARNED).cloned());
+    stored.extend(kept.0.iter().filter(|record| record.kind == UNIT_STORED).flat_map(|record| ids_of(&record.real)));
+    if !stored.is_empty() {
+        records.push(Record { kind: UNIT_STORED, position: 0, retail: Vec::new(), real: id_bytes(&stored) });
+    }
+    records.extend(kept.0.iter().filter(|record| record.kind == UNIT_GIFTS).cloned());
+
     // 42D678 gives a new character the number of characters as its order, so a gap would lead to the same order twice
     let added_orders: Vec<u16> = added.iter().filter_map(|number| real_orders.get(number).copied()).collect();
     for &number in &added {
@@ -745,11 +947,13 @@ pub fn split(save: &mut Save, previous: Option<&Save>, previous_extra: Option<&E
     Ok(Some(Extra { limit, playtime: save.playtime, orders, records }))
 }
 
-/// lays ex.jprm over the four files, in the layout for `limit` characters, and says if it was of this save
-pub fn join(save: &mut Save, extra: Option<&Extra>, limit: usize) -> Result<bool> {
+/// lays ex.jprm over the four files, in the layout for `limit` characters, and says if it was of this save. Moves of mods go back
+/// with the numbers and positions of `versions`, and the storage gets the gifts it hasn't had; what is left goes to Kept
+pub fn join(save: &mut Save, extra: Option<&Extra>, limit: usize, versions: &[Version]) -> Result<(bool, Kept)> {
     if save.entries.len() != RETAIL_LIMIT || save.entries.iter().enumerate().any(|(number, entry)| is_added(number, entry)) {
         return Err("this save is not split: its character.jprm holds characters from mods or has another size".into());
     }
+    let there = extra.is_some();
     let extra = extra.filter(|extra| match extra.is_of(save) {
         Some(reason) => {
             log::warn!("save: {EX_NAME} belongs to another save ({reason}), not used");
@@ -757,13 +961,71 @@ pub fn join(save: &mut Save, extra: Option<&Extra>, limit: usize) -> Result<bool
         }
         None => true,
     });
+    // a gift would put a new ex.jprm in the place of the one that is left out
+    let gifts = !there || extra.is_some();
     save.entries.resize(limit, BLANK);
     save.put_moves(limit, extra.map_or(&[], Extra::moves))?;
     if let Some(extra) = extra {
         lay_over(save, extra, limit)?;
     }
+    let kept = give_back(save, extra, versions, gifts, limit)?;
     save.store()?;
-    Ok(extra.is_some())
+    Ok((extra.is_some(), kept))
+}
+
+/// what join would leave out of `previous`, for a split of what was joined from it without an Active to remember that
+pub fn left_out(previous: &Save, extra: Option<&Extra>, limit: usize, versions: &[Version]) -> Result<Kept> {
+    if versions.is_empty() && !extra.is_some_and(Extra::has_learned) {
+        return Ok(Kept::default());
+    }
+    join(&mut previous.clone(), extra, limit, versions).map(|(_, kept)| kept)
+}
+
+/// the moves of mods: into their slots, or into the storage when the player filled the slot meanwhile; then the gifts
+fn give_back(save: &mut Save, extra: Option<&Extra>, versions: &[Version], gifts: bool, limit: usize) -> Result<Kept> {
+    let room = if moves_size(limit) == RETAIL_MOVES_SIZE { RETAIL_MOVES } else { RAISED_MOVES };
+    let by_id = |id: u32| versions.iter().find(|version| version.id == id);
+    let before = save.stored()?;
+    let mut stored = before.clone();
+    let (mut kept, mut waiting, mut given) = (Vec::new(), Vec::new(), Vec::new());
+    for record in extra.into_iter().flat_map(|extra| &extra.records).filter(|record| is_learned(record.kind)) {
+        if record.real.len() % 4 != 0 || record.kind == UNIT_LEARNED && record.real.len() != 4 {
+            return Err(format!("{EX_NAME}: the moves of mods are not valid"));
+        }
+        if record.kind == UNIT_GIFTS {
+            given.extend(ids_of(&record.real));
+        } else if record.kind == UNIT_STORED {
+            for id in ids_of(&record.real) {
+                match by_id(id) {
+                    Some(version) if stored.len() < room => stored.push(version.position),
+                    _ => waiting.push(id),
+                }
+            }
+        } else {
+            let place = record.position;
+            match by_id(u32_at(&record.real, 0)) {
+                Some(version) if save.can_hold(place) && save.slot(place)? == NO_MOVE => save.set_slot(place, version.number)?,
+                Some(version) if save.can_hold(place) && stored.len() < room => stored.push(version.position),
+                _ => kept.push(record.clone()),
+            }
+        }
+    }
+    for version in versions.iter().filter(|version| version.first && gifts) {
+        if !given.contains(&version.id) && stored.len() < room {
+            stored.push(version.position);
+            given.push(version.id);
+            log::info!("save: the Special Move Storage gets the move of a mod ({:08X}) as a gift", version.id);
+        }
+    }
+    if stored != before {
+        save.set_stored(&stored)?;
+    }
+    for (kind, ids) in [(UNIT_STORED, waiting), (UNIT_GIFTS, given)] {
+        if !ids.is_empty() {
+            kept.push(Record { kind, position: 0, retail: Vec::new(), real: id_bytes(&ids) });
+        }
+    }
+    Ok(Kept(kept))
 }
 
 fn lay_over(save: &mut Save, extra: &Extra, limit: usize) -> Result<()> {
@@ -800,6 +1062,8 @@ fn lay_over(save: &mut Save, extra: &Extra, limit: usize) -> Result<()> {
             if entry.iter().any(|&byte| byte != 0) {
                 entry[FUSED_AT] |= marks;
             }
+        } else if is_learned(kind) {
+            // give_back does these, after everything else
         } else if kind == UNIT_MOVES {
             // join has put them behind those of the four files, whatever the unmodded game did with these
         } else if !all_units().any(|unit| unit == (kind, position)) {
@@ -857,6 +1121,10 @@ pub struct Active {
     joined: bool,
     /// what the work folder held when both were last the same
     published: [Option<Vec<u8>>; 4],
+    /// the moves of mods that go into slots, as the work folder's files number them
+    versions: Vec<Version>,
+    /// what join left out of the files the game got
+    kept: Kept,
 }
 
 fn failed(what: &'static str) -> impl Fn(std::io::Error) -> String {
@@ -911,27 +1179,41 @@ enum NewExtra {
 
 impl Active {
     /// gets the work folder ready for the game, the visible one is what counts
-    pub fn open(user_dir: &Path, limit: usize, modded: bool) -> Result<Active> {
+    pub fn open(user_dir: &Path, limit: usize, modded: bool, versions: Vec<Version>) -> Result<Active> {
         let id = format!("{:016X}", game());
         let visible = user_dir.join("savedata").join(&id);
         let work = user_dir.join("savedata_work").join(&id);
-        let mut active = Active { visible, work, limit, modded, joined: false, published: [None, None, None, None] };
+        let published = [None, None, None, None];
+        let mut active = Active { visible, work, limit, modded, joined: false, published, versions, kept: Kept::default() };
+        // the numbers a save that isn't split holds are those of the start that wrote it
+        let table = beside(&active.work, ".versions");
+        let old = std::fs::read_to_string(&table).ok().map(|text| parse_versions(&text));
         if !active.visible.is_dir() {
             // the game has to find no save, and makes one
             if active.work.is_dir() {
                 std::fs::remove_dir_all(&active.work).map_err(failed("the old work folder can't be removed"))?;
             }
+            active.note_versions(&table)?;
             return Ok(active);
         }
         std::fs::create_dir_all(&active.work).map_err(failed("the work folder can't be made"))?;
         let _ = std::fs::remove_file(beside(&active.work, ".format"));
         copy_format(&active.visible, &active.work)?;
         let mut files = read_files(&active.visible)?;
+        let mut as_they_were = false;
         if let Some(complete) = complete(&files) {
-            match active.join_visible(&complete) {
+            match active.join_visible(&complete, old.as_deref()) {
                 Ok(joined) => files = joined.map(Some),
-                Err(reason) => log::error!("save: the game gets its files as they are, {reason}"),
+                Err(reason) => {
+                    log::error!("save: the game gets its files as they are, {reason}");
+                    as_they_were = true;
+                }
             }
+        }
+        match old {
+            // files that stay as they are keep their numbers
+            Some(old) if as_they_were => active.versions = old,
+            _ => active.note_versions(&table)?,
         }
         for (name, file) in NAMES.iter().zip(&files) {
             let path = active.work.join(name);
@@ -945,26 +1227,41 @@ impl Active {
         Ok(active)
     }
 
+    /// the versions of this start, beside the work folder: a save that isn't split is split with these at the next start
+    fn note_versions(&self, table: &Path) -> Result<()> {
+        if self.versions.is_empty() {
+            return Ok(());
+        }
+        let folder = table.parent().unwrap_or(Path::new(""));
+        std::fs::create_dir_all(folder).map_err(failed("the work folder can't be made"))?;
+        std::fs::write(table, versions_text(&self.versions)).map_err(failed("the moves of mods can't be noted"))
+    }
+
     /// the files for the game: the visible ones w/ ex.jprm over them
-    fn join_visible(&mut self, files: &Files) -> Result<Files> {
+    /// `old`: the versions noted at the last start
+    fn join_visible(&mut self, files: &Files, old: Option<&[Version]>) -> Result<Files> {
         let mut save = Save::parse(files)?;
-        let problems = save.problems();
+        let old = old.unwrap_or(&self.versions).to_vec();
+        let problems = save.problems(&old);
         if !problems.is_empty() {
             let real = save.clone();
-            let extra = split(&mut save, None, None)?;
-            check(&save)?;
+            let extra = split(&mut save, None, None, &old, &Kept::default())?;
+            check(&save, &old)?;
+            // the files as they were will only do when no move of a mod has to be numbered anew or given
+            let renumber = !self.versions.is_empty() || extra.as_ref().is_some_and(Extra::has_learned);
             let backup = self.back_up()?;
             log::warn!("save: not one for the unmodded game ({}), it is split now, as it was: {}", problems[0], backup.display());
             let new = extra.map_or(NewExtra::Leave, |extra| NewExtra::Replace(extra.bytes()));
             self.joined = false;
             self.write_visible(&save.files(), new, false)?;
             let has_room = real.entries.len() == self.limit && real.files[CHARACTER].block(MOVES)?.len() == moves_size(self.limit);
-            if self.modded && has_room {
+            if self.modded && has_room && !renumber {
                 // that is what join would give, but for records it would have to check
                 self.joined = self.visible.join(EX_NAME).is_file();
                 return Ok(real.files());
             }
         }
+        let there = self.visible.join(EX_NAME).is_file();
         let extra = match std::fs::read(self.visible.join(EX_NAME)) {
             Ok(data) => Extra::parse(&data).map_err(|reason| log::warn!("save: {reason}, not used")).ok(),
             Err(_) => None,
@@ -981,13 +1278,16 @@ impl Active {
             }
             (extra.needed_limit() <= self.limit).then_some(extra)
         });
+        // no gifts beside an ex.jprm that is left alone, they would put a new one in its place
+        let quiet: Vec<Version> = self.versions.iter().map(|version| Version { first: false, ..*version }).collect();
+        let versions = if there && extra.is_none() { &quiet } else { &self.versions };
         let mut joined = save.clone();
-        match join(&mut joined, extra.as_ref(), self.limit) {
-            Ok(used) => self.joined = used,
+        match join(&mut joined, extra.as_ref(), self.limit, versions) {
+            Ok((used, kept)) => (self.joined, self.kept) = (used, kept),
             Err(reason) if extra.is_some() => {
                 log::warn!("save: {reason}, {EX_NAME} is not used");
                 joined = save;
-                join(&mut joined, None, self.limit)?;
+                (_, self.kept) = join(&mut joined, None, self.limit, &quiet)?;
             }
             Err(reason) => return Err(reason),
         }
@@ -1024,7 +1324,8 @@ impl Active {
             }
         };
 
-        let previous = before.and_then(|before| Save::parse(&before).ok()).filter(|previous| previous.problems().is_empty());
+        let previous = before.and_then(|before| Save::parse(&before).ok());
+        let previous = previous.filter(|previous| previous.problems(&self.versions).is_empty());
         // a save state may have taken the game back, its playtime then is less and nothing else
         let other = previous.as_ref().is_some_and(|previous| other_than_previous(previous, 0, &save).is_some());
         let previous = previous.filter(|_| !other);
@@ -1033,7 +1334,10 @@ impl Active {
             _ => None,
         };
         let mut fits = true;
-        let parted = split(&mut save, previous.as_ref(), old_extra.as_ref()).and_then(|extra| check(&save).map(|()| extra));
+        // another save (a new game) has nothing to do with what was left out of the old one
+        let kept = if other { Kept::default() } else { self.kept.clone() };
+        let parted = split(&mut save, previous.as_ref(), old_extra.as_ref(), &self.versions, &kept)
+            .and_then(|extra| check(&save, &self.versions).map(|()| extra));
         match parted {
             Ok(mut extra) => {
                 if !self.modded {
@@ -1129,8 +1433,8 @@ impl Active {
     }
 }
 
-fn check(save: &Save) -> Result<()> {
-    save.problems().first().map_or(Ok(()), |problem| Err(problem.clone()))
+fn check(save: &Save, versions: &[Version]) -> Result<()> {
+    save.problems(versions).first().map_or(Ok(()), |problem| Err(problem.clone()))
 }
 
 /// how the save was formatted is in a file next to its folder
@@ -1196,7 +1500,8 @@ pub fn prepare(system: &mut System) {
     let modded = mods_bring_characters(system);
     let user_dir = system.services.fs.user_dir.clone();
     crate::save_backups::before_game(&user_dir);
-    system.services.fs.ex_save.active = limit.and_then(|limit| match Active::open(&user_dir, limit, modded) {
+    let versions = crate::mods::packages::learned_versions();
+    system.services.fs.ex_save.active = limit.and_then(|limit| match Active::open(&user_dir, limit, modded, versions) {
         Ok(active) => Some(active),
         Err(reason) => {
             log::error!("save: the game uses its save folder directly, {reason}");

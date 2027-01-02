@@ -10,6 +10,7 @@
 --   mem.read8 read16 read32 readfloat (address), mem.write8 write16 write32 writefloat (address, value),
 --   mem.mapped (address, size)
 --   game.call(address, ...)   calls a function of the game with up to 4 numbers, gives back what it returns
+--   game.call_changed(...)     the same with what mods and the port change in it. Only for functions that read or work out something
 --   game.wait("reason")       ends the cheat for this frame, it's tried again in the next. Reading where nothing is does the same
 --   game.ask("question")      asks the player Yes or No while the game waits: nil until there's an answer, so ask again in the
 --                             next frame; more lines explain the question
@@ -495,7 +496,8 @@ local TITLE = {
 FUNCTION.reset_reward = 0x36B94C  -- (reward block)
 FUNCTION.open_page    = 0x3F2A54  -- (page, hash of the new one, its argument, 1)
 
-joins = { given = {} }  -- given: ids handed out since the port started, never twice even if they don't count as met;
+joins = { given = {}, needs = {} }  -- needs: what has to be done before an id joins, as loader/unlocks.rs writes it (scripts.rs);
+                        -- given: ids handed out since the port started, never twice even if they don't count as met;
                         -- hidden: the start page whose logo hide_title hid
 -- the start page, when the title screen is shown with nothing on it; nil otherwise
 local function title_start_page()
@@ -645,6 +647,41 @@ local function mission_done(mission)
   return false
 end
 
+-- What a mod can ask for before a character joins, by its letter; the same as in mods/unlock_needs/unlock_needs.c, which has the
+-- game's functions for each. Places in the events field: a bit for each line of the Training List, a number for each thing counted
+local TRAININGS_DONE, COUNTERS = 0x3254, 0x327C
+local MET, DEFEATED, FUSED = 1, 4, 0x20
+local function has_flag(value, flag)
+  local index = characters.index(tonumber(value, 16))
+  return index ~= nil and mem.read8(characters.entry(index) + 0xC) & flag ~= 0
+end
+local NEEDS = {
+  M = function(value) return mission_done(tonumber(value, 16)) end,
+  O = function(value) return has_flag(value, MET) end,
+  D = function(value) return has_flag(value, DEFEATED) end,
+  F = function(value) return has_flag(value, FUSED) end,
+  A = function(value)
+    local found = 0
+    for _, entry in characters.all() do if characters.met(entry) then found = found + 1 end end
+    return found >= tonumber(value)
+  end,
+  T = function(value)
+    local line = tonumber(value)
+    return mem.read32(save.events() + TRAININGS_DONE + (line >> 5) * 4) >> (line & 31) & 1 ~= 0
+  end,
+  C = function(value)
+    local counter, least = value:match("^(%d+)-(%d+)$")
+    return counter ~= nil and mem.read32(save.events() + COUNTERS + tonumber(counter) * 4) >= tonumber(least)
+  end,
+}
+-- what isn't known is never met
+function joins.needs_met(id)
+  for letter, value in (joins.needs[id] or ""):gmatch("(%a)([^,]*)") do
+    if not NEEDS[letter] or not NEEDS[letter](value) then return false end
+  end
+  return true
+end
+
 -- ids, and behind them those of done missions
 local function with_mission_rewards(ids)
   local all = table.move(ids, 1, #ids, 1, {})
@@ -667,7 +704,7 @@ function joins.without_page(ids)
   end
   for _, id in ipairs(with_mission_rewards(ids)) do
     local index = characters.index(id)
-    if index and not characters.met(characters.entry(index)) then
+    if index and not characters.met(characters.entry(index)) and joins.needs_met(id) then
       characters.recruit(index)
       print(("joins: character %X arrives"):format(id))
     end
@@ -676,7 +713,7 @@ function joins.without_page(ids)
 end
 
 -- ids: list of character ids. Gives the ones never met, 10 at a time, those of the QR codes and what done missions still owe.
--- true when none is left to give
+-- true when none is left to give or may still be earned
 function joins.step(ids)
   if LOGO.text_name == 0 then return joins.without_page(ids) end
   local start = title_start_page()
@@ -692,13 +729,14 @@ function joins.step(ids)
       levels[character.id] = qr.LEVEL
     end
   end
+  local waiting = false  -- somebody has to be earned first: looked at again each time the title screen is shown
   for _, id in ipairs(with_mission_rewards(ids)) do
     local index = characters.index(id)
     if index and not joins.given[id] and not characters.met(characters.entry(index)) and #giving < TITLE.MOST_REWARDS then
-      giving[#giving + 1] = id
+      if joins.needs_met(id) then giving[#giving + 1] = id else waiting = true end
     end
   end
-  if #giving == 0 then return true end
+  if #giving == 0 then return not waiting end
   game.call(FUNCTION.reset_reward, start + TITLE.reward_block)
   for slot, id in ipairs(giving) do
     joins.given[id] = true

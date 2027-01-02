@@ -119,6 +119,7 @@ def main():
     two = {'stops': [{'at': 0, 'color': '#FF2BC6'}, {'at': 50, 'color': '#20F0FF'}]}
     form = {'key': 'form', 'type': 'transformation', 'name': 'Form', 'aura': '#FFFFFF', 'characters': [{'character': 0}]}
     move = {'key': 'move', 'type': 'move', 'like': '0x353b3033', 'name': 'Move', 'characters': [{'character': 0}]}
+    mixed = {'key': 'mixed', 'type': 'move_fusion', 'result': '@move', 'first': '0x353b3033', 'second': '0x9d52f93f'}
     pair = {'key': 'pair', 'type': 'battle_fusion', 'result': '@person', 'first': '0x241', 'second': '0x100', 'moves': [[1, 2, 3]]}
     row = {'key': 'row', 'type': 'rows', 'table': 'x', 'rows': [{'id': 5, 'fields': [{'at': 8, 'type': 'u16', 'value': 1}]}]}
     for name, says, items in (
@@ -131,6 +132,13 @@ def main():
             ('a row field over the id', 'a field is', [{**row, 'rows': [{'id': 5, 'fields': [{'at': 0, 'type': 'u16', 'value': 1}]}]}]),
             ('a key that is there twice', 'twice', [part, part]),
             ('a character like one and in place of one', 'either "like" or', [{**person, 'replace': '0x250'}]),
+            ('recruiting after three missions', 'at most 2', [{'key': 'p', 'type': 'character', 'like': '0x250', 'name': 'P', 'recruit': {
+                'after': [{'type': 'story_event', 'value': '0x51F11710'}] * 3}}]),
+            ('recruiting after something else', 'at most 2', [{'key': 'p', 'type': 'character', 'like': '0x250', 'name': 'P', 'recruit': {
+                'after': [{'type': 'allies_over', 'value': 3}]}}]),
+            ('no chance to recruit', '1 to 100', [{'key': 'p', 'type': 'character', 'like': '0x250', 'name': 'P', 'recruit': {'chance': 0}}]),
+            ('a reward for nothing', '"reward" is', [{'key': 'p', 'type': 'character', 'like': '0x250', 'name': 'P', 'reward': '0x51F11710'}]),
+            ('a fight beside nobody', '"appears" is', [{'key': 'p', 'type': 'character', 'like': '0x250', 'name': 'P', 'appears': {}}]),
             ('a new character without a name', 'needs a "name"', [{'key': 'p', 'type': 'character', 'like': '0x250'}]),
             ('a character like one of the package', 'id of a character of the game', [person, {**person, 'key': 'q', 'like': '@person'}]),
             ('a changed character that is listed or not', '"listed" is', [{'key': 'p', 'type': 'character', 'replace': '0x250', 'listed': False}]),
@@ -146,6 +154,11 @@ def main():
             ('a move like nothing', 'either "like" or "replace"', [{key: value for key, value in move.items() if key != 'like'}]),
             ('a move that is new and a replacement', 'either "like" or "replace"', [{**move, 'replace': '0x353b3033'}]),
             ('a new move nobody has', '"characters" is', [{**move, 'characters': []}]),
+            ('a move from a fusion with needs', 'has no "needs"', [{**move, 'learned': 'fusion', 'needs': [{'type': 'allies_over', 'value': 9}]}]),
+            ('a move taught to nobody', '"characters" is', [{**move, 'learned': 'slot', 'characters': []}]),
+            ('a pair with a move that is not in the package', '"first", "second"', [mixed]),
+            ('a pair with a character', '"first", "second"', [move, person, {**mixed, 'second': '@person'}]),
+            ('a pair without a result', 'missing or unknown', [move, {key: value for key, value in mixed.items() if key != 'result'}]),
             ('a move that costs too much', '"energy" is', [{**move, 'energy': 11}]),
             ('a move with a field that is its number', 'before 0xAC', [{**move, 'fields': [{'at': 0xA0, 'type': 'u32', 'value': 1}]}]),
             ('sounds without a scene', '"sounds_of" is', [{**move, 'sounds_of': 'spc_as_0380'}]),
@@ -176,6 +189,8 @@ def main():
     works('a transformation with everything new', 'check', package('new_form.zip', {
         **form, 'turns': 0, 'gradient': {**two, 'seconds': 1.5, 'spread': 9, 'aura': False, 'body': 0}, 'colors': {'skin': '#FFCC00'}, 'aura_effect': '0x4CF5D69',
         'part_changes': {'head': {'*': 'none'}, 'hair': {'vhair_001a': 'vhair_003a'}}, 'characters': [{'character': 0, 'parts': {'hair': 'vhair_002a'}}]}))
+    works('a move that two others make, and a pair that makes nothing', 'check', package('mixed.zip',
+          {key: value for key, value in move.items() if key != 'characters'} | {'learned': 'fusion', 'chance': 5}, mixed, {**mixed, 'key': 'no', 'first': 5, 'result': 'none'}))
     works('a part, a look and a row', 'check', package('good.zip', either, look, row))
     text = works('a character and its fusion', 'check', package('people.zip', person, {**person, 'key': 'other'}, fused,
                                                                  {'key': 'change', 'type': 'character', 'replace': 592, 'icon': 'a.jmdl'}))

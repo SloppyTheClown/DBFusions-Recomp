@@ -95,11 +95,21 @@ def main():
                 return ids[tuple(key) if len(key) == 2 else (mod['id'], key[0])]
             return int(text, 16) if text.startswith('0x') else part_id.number(text) if part else int(text)
         for item in mod['items']:
+            if item.get('needs'):
+                # ignored it would give away what has to be earned
+                sys.exit(f'from_packages: {item["key"]} of {mod["id"]} has "needs", which the console does not know yet')
+            if item['type'] == 'move_fusion' and str(item['result']).startswith('@'):
+                # it would be in a slot and so in the retail save
+                sys.exit(f'from_packages: {item["key"]} of {mod["id"]} makes a move of a mod, which the console can not keep in a save')
             if item['type'] == 'character' and item.get('join') == 'automatic' and not item.get('replace'):
                 joining.append(ids[mod['id'], item['key']])
             if item['type'] == 'move' and item.get('characters'):
                 if root is None:
                     sys.exit('from_packages: there are moves, say --root')
+                if item.get('learned') in ('slot', 'fusion'):
+                    # the console has no ex.jprm, a move in a slot would be in the retail save
+                    print(f'from_packages: {item["key"]} of {mod["id"]} is "always" on the console, it is not learned into a slot',
+                          file=sys.stderr)
                 moves.append(move_text(item, mod['id'], root, number))
             if item['type'] == 'transformation':
                 level = len(forms) + 1

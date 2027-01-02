@@ -16,6 +16,9 @@ use super::battle::{BattleFusion, Form};
 use super::moves::Move;
 use super::characters::{Character, CharacterSlot, Fusion, FusionSlot, GameFile};
 use super::pictures::Album;
+use super::move_fusions::{without_pair, MoveFusion};
+use super::ship_lines::{ShipLine, Speaker};
+use super::unlocks::{order_of_forms, text_of, Of, Unlock};
 use super::{jarc, placed, Need, Place};
 
 pub const ROOT: &str = "pac/root.jarc";
@@ -266,12 +269,15 @@ pub struct Changes {
     pub battle_fusions: Vec<BattleFusion>,
     pub forms: Vec<Form>,
     pub moves: Vec<Move>,
+    pub move_fusions: Vec<MoveFusion>,
+    pub ship_lines: Vec<ShipLine>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        let no_battle = self.battle_fusions.is_empty() && self.forms.is_empty() && self.moves.is_empty();
-        self.parts.is_empty() && self.looks.is_empty() && self.rows.is_empty() && self.characters.is_empty() && self.fusions.is_empty() && no_battle
+        let no_battle = self.battle_fusions.is_empty() && self.forms.is_empty() && self.moves.is_empty() && self.move_fusions.is_empty();
+        let no_people = self.characters.is_empty() && self.fusions.is_empty() && self.ship_lines.is_empty();
+        self.parts.is_empty() && self.looks.is_empty() && self.rows.is_empty() && no_people && no_battle
     }
 }
 
@@ -357,6 +363,20 @@ pub struct Made {
     pub forms: Vec<String>,
     /// the moves that characters have in battles, for the game's code (moves.rs)
     pub moves: Vec<String>,
+    /// the new moves that are in no slot, by their general ids
+    pub always: Vec<u32>,
+    /// the moves that characters can be taught into a slot, the same way
+    pub learned: Vec<String>,
+    /// what has to be done before somebody has a form or move, for the game's code (unlocks.rs)
+    pub needs: Vec<String>,
+    /// and before a character joins on its own: its id and what joins.step reads
+    pub join_needs: Vec<(u32, String)>,
+    /// the characters whose line on the ship isn't the game's, by their ids (ship_lines.rs)
+    pub speakers: BTreeMap<u32, Speaker>,
+    /// their versions, for the save code (ex_save.rs)
+    pub versions: Vec<crate::ex_save::Version>,
+    /// files of the field's archive, changed (recruits.rs)
+    pub field: BTreeMap<String, Vec<u8>>,
 }
 
 /// the numbers "@" stands for: a mod's own by their keys, those of the mods it needs by "<mod's id>/<key>"
@@ -371,6 +391,10 @@ pub struct Tables {
     pub loose_texts: Vec<GameFile>,
     /// those of OTHER_ROOTS the game has, by their language
     pub other_roots: Vec<(&'static str, GameFile)>,
+    /// those of ship_lines::ARCHIVES the game has, when a mod has a character or a line
+    pub ship_archives: Vec<GameFile>,
+    /// those of recruits::ARCHIVES the game has, when a mod's character is met in the field or is a mission's reward
+    pub field: Vec<GameFile>,
     pub made: Made,
     /// the game's character names and their ranks in that order, from the first time they are needed
     pub names: Vec<(String, u32)>,
@@ -392,6 +416,8 @@ impl Tables {
             system,
             loose_texts: Vec::new(),
             other_roots: Vec::new(),
+            ship_archives: Vec::new(),
+            field: Vec::new(),
             made,
             names: Vec::new(),
             slots: Slots::read(&slots_path),
@@ -430,8 +456,10 @@ impl Tables {
     /// the archives with the changes: root.jarc and system.jarc, those that have any
     pub fn finish(mut self) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
         self.finish_fusions()?;
+        self.part_looks_of_speakers()?;
+        let mut archives = self.finish_ship_lines()?;
+        self.finish_field(&mut archives)?;
         self.finish_looks()?;
-        let mut archives = Vec::new();
         if !self.made.changed.is_empty() {
             archives.push((ROOT, jarc::rebuild(&self.root, &self.made.changed)?));
             for (language, (path, root)) in &self.other_roots {
@@ -493,6 +521,15 @@ impl Tables {
                 self.joins.push(id);
             }
         }
+        let waiting: Vec<(&str, &[Unlock])> = changes.forms.iter().map(|form| (form.key.as_str(), &form.needs[..])).collect();
+        let order = order_of_forms(&waiting)?;
+        // its copy: the numbers of this package are all there now
+        let named = ids.clone();
+        let known = self.known_to_needs(owner, changes, &order, &named, read_game)?;
+        for character in changes.characters.iter().filter(|character| !character.needs.is_empty()) {
+            let text = text_of(&character.needs, Of::Character, &known).map_err(|error| format!("{}: {error}", character.key))?;
+            self.made.join_needs.push((ids[character.key.as_str()], text));
+        }
         let mut likes = HashMap::new();
         for character in &changes.characters {
             let icon = self.change_character(owner, title, character, &ids, read_game).map_err(|error| format!("{}: {error}", character.key))?;
@@ -503,6 +540,9 @@ impl Tables {
         }
         for look in &changes.looks {
             self.change_look(look, &ids).map_err(|error| format!("{}: {error}", look.key))?;
+        }
+        for line in &changes.ship_lines {
+            self.change_ship_line(owner, title, line, &ids).map_err(|error| format!("{}: {error}", line.key))?;
         }
         for fusion in &changes.fusions {
             self.change_fusion(owner, title, fusion, &likes, &ids).map_err(|error| format!("{}: {error}", fusion.key))?;
@@ -517,11 +557,18 @@ impl Tables {
         for fusion in &changes.battle_fusions {
             self.change_battle_fusion(title, fusion, &ids).map_err(|error| format!("{}: {error}", fusion.key))?;
         }
-        for form in &changes.forms {
-            files.extend(self.change_form(owner, title, form, &ids).map_err(|error| format!("{}: {error}", form.key))?);
+        for form in order.iter().map(|index| &changes.forms[*index]) {
+            files.extend(self.change_form(owner, title, form, &known).map_err(|error| format!("{}: {error}", form.key))?);
         }
         for change in &changes.moves {
-            files.extend(self.change_move(owner, title, change, &ids).map_err(|error| format!("{}: {error}", change.key))?);
+            files.extend(self.change_move(owner, title, change, &known).map_err(|error| format!("{}: {error}", change.key))?);
+        }
+        // the pairs can name all moves of the package
+        for fusion in &changes.move_fusions {
+            self.change_move_fusion(title, fusion, &known).map_err(|error| format!("{}: {error}", fusion.key))?;
+        }
+        for key in without_pair(changes) {
+            log::warn!("mods: {title}: {key} can only come from a fusion, and no two moves of this mod make it");
         }
         for rows in &changes.rows {
             self.change_rows(rows, &ids).map_err(|error| format!("{}: {error}", rows.key))?;

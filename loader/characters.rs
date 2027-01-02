@@ -40,8 +40,8 @@ pub const LEARN_ROW: usize = 0x88;
 pub const LEARN_PAIRS: usize = 8;
 const ANY_HERO: u32 = 0xFFFF;
 pub const MOST_MOVES: usize = (LEARN_ROW - LEARN_PAIRS) / 8;
-const SCOUT: &str = "battle/pac/scout_param.bin";
-const SCOUT_ROW: usize = 0x48;
+pub const SCOUT: &str = "battle/pac/scout_param.bin";
+pub const SCOUT_ROW: usize = 0x48;
 /// the ranks of the names; the Japanese game without its update has none
 const NAME_SORTS: [&str; 2] = ["ui/param/name_sort/name_sort_en.bin", "ui/param/name_sort/name_sort_jp.bin"];
 pub const LOOK_ARCHIVE: &str = "chara/param/configure.jarc";
@@ -123,6 +123,12 @@ pub struct Character {
     pub moves: Option<Vec<Learned>>,
     /// joins the party on the title screen ("join": "automatic" in mod.json)
     pub join: bool,
+    /// what has to be done before it joins
+    pub needs: Vec<super::unlocks::Unlock>,
+    /// what it says on the ship (ship_lines.rs)
+    pub ship_line: Option<String>,
+    /// how the game itself lets it join (recruits.rs)
+    pub ways: super::recruits::Ways,
 }
 
 /// a move (ex_skill_equip_param +8) a character learns, and at which level
@@ -323,6 +329,7 @@ impl Tables {
         let (index, like_index) = (index_of(id)?, index_of(like)?);
         let mut row = base[like_index * BASE_ROW..][..BASE_ROW].to_vec();
         put_word(&mut row, 0, id);
+        self.note_speaker(id, like, word(&row, BASE_LOOK));
 
         let text = format!("mod:{owner}:{}", character.key);
         if let Some(name) = &character.name {
@@ -366,6 +373,10 @@ impl Tables {
         }
         set_fields(&mut row, &character.fields, ids)?;
         self.put_row(BASE, &row, usize::MAX)?;
+        self.set_ways(title, &character.key, id, like, &character.ways)?;
+        if let Some(line) = &character.ship_line {
+            self.set_ship_line(owner, title, &character.key, id, line)?;
+        }
         if let Some(name) = &character.name {
             let number = u16::from_le_bytes([row[BASE_NUMBER], row[BASE_NUMBER + 1]]);
             self.made.names.insert(id, (Some(number).filter(|&number| number != NO_NUMBER), name.clone()));
@@ -410,7 +421,7 @@ impl Tables {
     }
 
     /// like: the CRC32 of the name of the look to start from
-    fn own_look(&mut self, look: &OwnLook, like: u32, ids: &Ids) -> Result<Vec<u8>, String> {
+    pub(super) fn own_look(&mut self, look: &OwnLook, like: u32, ids: &Ids) -> Result<Vec<u8>, String> {
         let mut content = match &look.file {
             Some(file) => file.clone(),
             None => {
@@ -733,7 +744,7 @@ impl Tables {
     }
 }
 
-/// A description as the Character List can show it. The game breaks no lines itself: its own texts have theirs written in, and
+/// A text as the game can show it. The game breaks no lines itself: its own texts have theirs written in, and
 /// one without them is a single line that runs through the whole screen (Majin Kuu, user 2026-12-24).
 struct Fitted {
     text: String,
@@ -748,19 +759,40 @@ const WRAPPED_LINE: usize = 30;
 const MOST_LINES: usize = 5;
 
 fn fit_description(description: &str) -> Fitted {
+    fit_into(description, &Room { longest: LONGEST_LINE, wrapped: WRAPPED_LINE, lines: MOST_LINES, own_lines: MOST_LINES + 1 })
+}
+
+/// how much text fits somewhere, in letters and lines
+pub(super) struct Room {
+    /// a line that the author broke
+    pub longest: usize,
+    /// one that is broken here
+    pub wrapped: usize,
+    pub lines: usize,
+    /// lines of the author's own
+    pub own_lines: usize,
+}
+
+/// the text, and whether its end is left out
+pub(super) fn fitted(text: &str, room: &Room) -> (String, bool) {
+    let Fitted { text, cut } = fit_into(text, room);
+    (text, cut)
+}
+
+fn fit_into(description: &str, room: &Room) -> Fitted {
     // Japanese letters and the like are twice as wide
     let wide = |letter: char| if letter >= '\u{2E80}' { 2 } else { 1 };
     let width = |text: &str| text.chars().map(wide).sum::<usize>();
     let text = description.replace("\r\n", "\n");
     let text = text.trim_end();
-    if text.lines().count() <= MOST_LINES + 1 && text.lines().all(|line| width(line) <= LONGEST_LINE) {
+    if text.lines().count() <= room.own_lines && text.lines().all(|line| width(line) <= room.longest) {
         return Fitted { text: text.to_owned(), cut: false };
     }
     let mut lines: Vec<String> = Vec::new();
     for paragraph in text.lines().filter(|line| !line.trim().is_empty()) {
         let mut line = String::new();
         for word in paragraph.split_whitespace() {
-            if !line.is_empty() && width(&line) + 1 + width(word) > WRAPPED_LINE {
+            if !line.is_empty() && width(&line) + 1 + width(word) > room.wrapped {
                 lines.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
@@ -768,7 +800,7 @@ fn fit_description(description: &str) -> Fitted {
             }
             // a word that is longer than a line, or a text without spaces
             for letter in word.chars() {
-                if width(&line) + wide(letter) > WRAPPED_LINE {
+                if width(&line) + wide(letter) > room.wrapped {
                     lines.push(std::mem::take(&mut line));
                 }
                 line.push(letter);
@@ -776,10 +808,10 @@ fn fit_description(description: &str) -> Fitted {
         }
         lines.push(line);
     }
-    if lines.len() <= MOST_LINES {
+    if lines.len() <= room.lines {
         return Fitted { text: lines.join("\n"), cut: false };
     }
-    lines.truncate(MOST_LINES);
+    lines.truncate(room.lines);
     let shown = lines.join("\n");
     // whole sentences, if they fill at least half of the box
     let sentence = shown.char_indices().filter(|(_, letter)| matches!(letter, '.' | '!' | '?' | '\u{3002}'))
@@ -789,8 +821,8 @@ fn fit_description(description: &str) -> Fitted {
     let text = match sentence {
         Some(end) if end * 2 >= shown.len() => shown[..end].to_owned(),
         _ => {
-            let last = lines.last_mut().expect("there are five lines");
-            while width(last) + 3 > WRAPPED_LINE {
+            let last = lines.last_mut().expect("it has lines");
+            while width(last) + 3 > room.wrapped {
                 last.pop();
             }
             let kept = last.trim_end_matches(|letter: char| letter.is_whitespace() || letter == ',').len();

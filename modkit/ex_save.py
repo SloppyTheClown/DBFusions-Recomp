@@ -11,10 +11,14 @@ join   puts ex.jprm back over the four files. Anything changed in the unmodded g
        --limit is the character limit of the result (default: the one noted in ex.jprm, else 0x9C0).
 check  is this folder safe to use in the unmodded game?
 
+--versions <file>  the moves of mods that are learned into slots, as the tables of this start number them: one line each,
+                   "<id in hex> <number> <position> <first: 0 or 1>" (the port has it in savedata_work)
+
 Never changes the folders it reads, and never writes into a folder that has files. Handles characters, their seen
-marks, teams, created characters, the partner and stored moves. Every other field is copied as it is, with a note if it seems to name a character from a mod.
+marks, teams, created characters, the partner, stored moves and moves of mods in slots. Every other field is copied as it is, with a note if it seems to name a character from a mod.
 """
 import argparse
+import collections
 import shutil
 import struct
 import sys
@@ -34,7 +38,9 @@ PARTNER = 0x9C82D866        # game: one character id, written by 3E4CC0
 CREATED = 0x04B8EA06        # character: 3 created characters
 OWNED = 0x622B6251          # character: one entry per character number
 TEAMS = 0xAA0BF71B          # character: 8 teams
-MOVES = 0x792C770E          # character: the stored special moves, a bit for each one ever owned, then their count (u32) and ids (u16)
+# character: the stored special moves, a bit for each one ever owned, then their count (u32) and the positions (u16) of their
+# versions in ex_skill_equip_param, not their save ids (0x590664 writes them, 0x59175C reads them)
+MOVES = 0x792C770E
 SEEN = 0x1C39FE82           # game: one bit per thing seen, see SEEN_OTHERS
 
 RETAIL_LIMIT, RAISED_LIMIT = 0x440, 0x9C0      # loader/character_limit.rs
@@ -62,6 +68,12 @@ HERO_ALONE = struct.pack('<B5I5I', 1, 0, *[NO_ID] * 4, NO_ID, 0, 0, 0, 0)
 # With room for more characters there is room for more moves too (mods/move_storage).
 MOVES_COUNT_AT, MOVES_AT, RETAIL_MOVES, RAISED_MOVES = 0x40, 0x44, 30, 4000
 
+# The three slots of a character: u16 save ids of versions, NO_MOVE = none. In an owned entry from +4, in a created character's
+# record in two places (0x42CECC reads +0xA4 and +0x104).
+SLOTS, SLOTS_AT, CREATED_SLOTS, NO_MOVE = 3, 4, (0xA4, 0x104), 0xFFFF
+RETAIL_EQUIPS, HIGHEST_RETAIL_NUMBER = 3658, 3659    # rows of the game's table (v2.2.0) and their highest save id
+CREATED_PLACES = 0xC000     # a created character's slot has the place record * 6 + set * 3 + slot from here on
+
 CREATED_COUNT, CREATED_SIZE = 3, 0x228
 PARENTS_AT = 4              # two ids, NO_ID = none (42CF94 writes that for a new one)
 
@@ -77,8 +89,39 @@ EX_ORDER = struct.Struct('<HHH')
 EX_RECORD = struct.Struct('<HHHH')          # unit, position, bytes in the four files, real bytes; then both values
 UNIT_ADDED, UNIT_TEAM, UNIT_CREATED, UNIT_PARTNER, UNIT_SEEN, UNIT_FUSED = 1, 2, 3, 4, 5, 6
 UNIT_MOVES = 7              # the ids of the stored moves behind the 30 the four files have room for
+UNIT_LEARNED = 8            # a move of a mod in a slot: at its place (number * 3 + slot), real = the version's id (u32)
+UNIT_STORED = 9             # moves of mods in the storage, real = their versions' ids (u32), in order
+UNIT_GIFTS = 10             # the versions the storage was given as a gift already (u32 ids)
+LEARNED_UNITS = (UNIT_LEARNED, UNIT_STORED, UNIT_GIFTS)
 UNITS = {UNIT_ADDED: 'character', UNIT_TEAM: 'team', UNIT_CREATED: 'created character', UNIT_PARTNER: 'partner',
-         UNIT_SEEN: 'seen marks', UNIT_FUSED: 'fusion marks', UNIT_MOVES: 'stored moves'}
+         UNIT_SEEN: 'seen marks', UNIT_FUSED: 'fusion marks', UNIT_MOVES: 'stored moves', UNIT_LEARNED: 'learned move',
+         UNIT_STORED: 'stored moves of mods', UNIT_GIFTS: 'gifts'}
+
+# One version of a move that mods' characters learn into a slot (loader/moves.rs). Only the id is the same in every install and at
+# every start: number (what a slot holds) and position (what the storage holds) are given anew and never leave the working copy.
+# first: the one the storage gets as a gift.
+Version = collections.namedtuple('Version', 'id number position first')
+
+
+def parse_versions(text):
+    """Lines "<id in hex> <number> <position> <first: 0 or 1>"; lines that are no version are left out."""
+    versions = []
+    for line in text.splitlines():
+        words = line.split()
+        try:
+            identity, number, position, first = words
+            versions.append(Version(int(identity, 16), int(number), int(position), first == '1'))
+        except ValueError:
+            pass
+    return versions
+
+
+def ids_of(data):
+    return [value for value, in struct.iter_unpack('<I', data[:len(data) // 4 * 4])]
+
+
+def id_bytes(ids):
+    return struct.pack(f'<{len(ids)}I', *ids)
 
 
 class SaveError(Exception):
@@ -206,6 +249,72 @@ class Save:
         block[at:at + len(more)] = more
         self.character.set_block(MOVES, bytes(block))
 
+    def places(self):
+        """The places of all slots, see UNIT_LEARNED."""
+        yield from range(len(self.entries) * SLOTS)
+        yield from range(CREATED_PLACES, CREATED_PLACES + CREATED_COUNT * len(CREATED_SLOTS) * SLOTS)
+
+    def can_hold(self, place):
+        """Is there somebody at this place who can hold a move? (An entry of nobody is blank or zeros.)"""
+        if place >= CREATED_PLACES:
+            return place - CREATED_PLACES < CREATED_COUNT * len(CREATED_SLOTS) * SLOTS
+        number = place // SLOTS
+        return number < len(self.entries) and self.entries[number] != BLANK and any(self.entries[number])
+
+    def slot(self, place):
+        if place >= CREATED_PLACES:
+            return struct.unpack_from('<H', self.character.block(CREATED), created_slot(place))[0]
+        return struct.unpack_from('<H', self.entries[place // SLOTS], SLOTS_AT + place % SLOTS * 2)[0]
+
+    def set_slot(self, place, number):
+        """An owned entry reaches its file with store_entries()."""
+        if place >= CREATED_PLACES:
+            block = bytearray(self.character.block(CREATED))
+            struct.pack_into('<H', block, created_slot(place), number)
+            self.character.set_block(CREATED, bytes(block))
+            return
+        entry = bytearray(self.entries[place // SLOTS])
+        struct.pack_into('<H', entry, SLOTS_AT + place % SLOTS * 2, number)
+        self.entries[place // SLOTS] = bytes(entry)
+
+    def stored(self):
+        """The positions in the storage, those behind the 30th too."""
+        block = self.character.block(MOVES)
+        count = min(struct.unpack_from('<I', block, MOVES_COUNT_AT)[0], (len(block) - MOVES_AT) // 2)
+        return list(struct.unpack_from(f'<{count}H', block, MOVES_AT))
+
+    def set_stored(self, positions):
+        """These positions in place of all of them; zeros where the list gets shorter, what is further behind stays."""
+        old = len(self.stored())
+        block = bytearray(self.character.block(MOVES))
+        struct.pack_into('<I', block, MOVES_COUNT_AT, len(positions))
+        length = max(len(positions), old)
+        struct.pack_into(f'<{length}H', block, MOVES_AT, *positions, *[0] * (length - len(positions)))
+        self.character.set_block(MOVES, bytes(block))
+
+    def take_learned(self, versions, say):
+        """Takes the moves of mods out of the slots and the storage: ([record of each slot], [ids of the stored ones]). A number
+        or position above the game's that no version has stays: nothing is emptied that ex.jprm can't remember."""
+        numbers, positions = {v.number: v for v in versions}, {v.position: v for v in versions}
+        records, stored, left = [], [], []
+        for place in self.places():
+            number = self.slot(place)
+            if number in numbers:
+                self.set_slot(place, NO_MOVE)
+                records.append((UNIT_LEARNED, place, b'', id_bytes([numbers[number].id])))
+            elif HIGHEST_RETAIL_NUMBER < number != NO_MOVE:
+                say(f'error: a slot holds move number {number}, which no mod has; it stays, the unmodded game may not know it')
+        for position in self.stored():
+            if position in positions:
+                stored.append(positions[position].id)
+                continue
+            if position >= RETAIL_EQUIPS:
+                say(f'error: the storage holds move {position}, which no mod has; it stays, the unmodded game may not know it')
+            left.append(position)
+        if stored:
+            self.set_stored(left)
+        return records, stored
+
     def orders(self):
         """{character number: order in which it was obtained}"""
         found = {n: struct.unpack_from('<H', e, ORDER_AT)[0] for n, e in enumerate(self.entries) if any(e)}
@@ -238,6 +347,12 @@ class Save:
             block[at:at + size] = content[taken:taken + size]
             taken += size
         self.character.set_block(field, bytes(block))
+
+
+def created_slot(place):
+    """Where the slot at a created character's place is in that field."""
+    record, rest = divmod(place - CREATED_PLACES, len(CREATED_SLOTS) * SLOTS)
+    return record * CREATED_SIZE + CREATED_SLOTS[rest // SLOTS] + rest % SLOTS * 2
 
 
 def moves_size(limit):
@@ -386,8 +501,9 @@ class Extra:
         return data + crc32(data)
 
 
-def split(save, previous=None, previous_extra=None, say=print):
-    """Turn `save` into what the unmodded game may see; returns the Extra with the rest, or None."""
+def split(save, previous=None, previous_extra=None, say=print, versions=(), kept=()):
+    """Turn `save` into what the unmodded game may see; returns the Extra with the rest, or None.
+    versions: the moves of mods that go into slots; kept: the records join left out of the files that are split here."""
     limit, real_orders, records = len(save.entries), save.orders(), []
     playtime = save.playtime
     lost = set()
@@ -397,6 +513,8 @@ def split(save, previous=None, previous_extra=None, say=print):
             raise SaveError(f'--previous is another save: {reason}')
         lost = set(previous.orders()) - set(real_orders)
 
+    # first, so that neither the records of added characters nor those of created ones hold a move of a mod
+    learned, stored = save.take_learned(versions, say)
     for kind, position in all_units():
         real = save.unit(kind, position)
         if not uses_mod(kind, real):
@@ -424,6 +542,11 @@ def split(save, previous=None, previous_extra=None, say=print):
     moves = save.take_moves()
     if moves:
         records.append((UNIT_MOVES, 0, b'', moves))
+    records += learned + [record for record in kept if record[0] == UNIT_LEARNED]
+    stored += [value for record in kept if record[0] == UNIT_STORED for value in ids_of(record[3])]
+    if stored:
+        records.append((UNIT_STORED, 0, b'', id_bytes(stored)))
+    records += [record for record in kept if record[0] == UNIT_GIFTS]
     # 42D678 gives a new character the number of characters as its order, so a gap would lead to the same order twice.
     added_orders = [real_orders[n] for n in added if n in real_orders]
     for number in save.orders():
@@ -442,15 +565,18 @@ def split(save, previous=None, previous_extra=None, say=print):
     return Extra(limit, playtime, [(n, order, real_orders[n]) for n, order in save.orders().items()], records)
 
 
-def join(save, extra, limit, say=print):
-    """Lay ex.jprm over the four files, in the layout for `limit` characters."""
+def join(save, extra, limit, say=print, versions=(), kept=None):
+    """Lay ex.jprm over the four files, in the layout for `limit` characters. Moves of mods go back with the numbers and positions of
+    `versions`, and the storage gets the gifts it hasn't had; what is left is added to the list `kept`."""
     if any(is_added(n, entry) for n, entry in enumerate(save.entries)) or len(save.entries) != RETAIL_LIMIT:
         raise SaveError('this save is not split: its character.jprm holds characters from mods or has another size')
+    there = extra is not None
     if extra:
         reason = other_save(extra.playtime, {n: retail for n, retail, _ in extra.orders}, save)
         if reason:
             say(f'note: {EX_NAME} belongs to another save ({reason}); not used')
             extra = None
+    gifts = not there or extra is not None          # a gift would put a new ex.jprm in the place of the one that is left out
     save.entries += [BLANK] * (limit - RETAIL_LIMIT)
     more = [real for kind, _, _, real in extra.records if kind == UNIT_MOVES and len(real) % 2 == 0] if extra else []
     save.put_moves(limit, more[0] if more else b'')
@@ -479,6 +605,8 @@ def join(save, extra, limit, say=print):
                 if any(entry):          # one that is all zeros stays so, see orders
                     entry[FUSED_AT] |= real[0]
                     save.entries[position] = bytes(entry)
+            elif kind in LEARNED_UNITS:
+                pass                    # give_back does these, after everything else
             elif kind == UNIT_MOVES:
                 pass                    # they are behind those of the four files, whatever the unmodded game did with these
             elif (kind, position) not in all_units():
@@ -500,12 +628,64 @@ def join(save, extra, limit, say=print):
                 real_orders[n] = newest
             for n, order in real_orders.items():
                 save.set_order(n, order)
+    left = give_back(save, extra, versions, gifts, limit, say)
+    if kept is not None:
+        kept += left
     save.store_entries()
     save.store_seen()
     return extra
 
 
-def problems(save):
+def give_back(save, extra, versions, gifts, limit, say):
+    """The moves of mods: into their slots, or into the storage when the player filled the slot meanwhile; then the gifts."""
+    room = RETAIL_MOVES if limit == RETAIL_LIMIT else RAISED_MOVES
+    by_id = {v.id: v for v in versions}
+    before = save.stored()
+    stored, kept, waiting, given = list(before), [], [], []
+    for record in extra.records if extra else []:
+        kind, place, _, real = record
+        if kind not in LEARNED_UNITS:
+            continue
+        if len(real) % 4 or kind == UNIT_LEARNED and len(real) != 4:
+            raise SaveError(f'{EX_NAME}: the moves of mods are not valid')
+        if kind == UNIT_GIFTS:
+            given += ids_of(real)
+        elif kind == UNIT_STORED:
+            for value in ids_of(real):
+                if value in by_id and len(stored) < room:
+                    stored.append(by_id[value].position)
+                else:
+                    waiting.append(value)
+        else:
+            version = by_id.get(ids_of(real)[0])
+            if version and save.can_hold(place) and save.slot(place) == NO_MOVE:
+                save.set_slot(place, version.number)
+            elif version and save.can_hold(place) and len(stored) < room:
+                stored.append(version.position)
+            else:
+                kept.append(record)
+    for version in versions:
+        if version.first and gifts and version.id not in given and len(stored) < room:
+            stored.append(version.position)
+            given.append(version.id)
+            say(f'note: the Special Move Storage gets the move of a mod ({version.id:08X}) as a gift')
+    if stored != before:
+        save.set_stored(stored)
+    for kind, ids in ((UNIT_STORED, waiting), (UNIT_GIFTS, given)):
+        if ids:
+            kept.append((kind, 0, b'', id_bytes(ids)))
+    return kept
+
+
+def left_out(previous, extra, limit, versions):
+    """What join would leave out of `previous` (a Save that is changed by this), for a split of what was joined from it."""
+    kept = []
+    if versions or extra and any(record[0] in LEARNED_UNITS for record in extra.records):
+        join(previous, extra, limit, say=lambda text: None, versions=versions, kept=kept)
+    return kept
+
+
+def problems(save, versions=()):
     """Why the unmodded game must not get this save."""
     found = [f'{name} has {len(file.bytes())} bytes instead of {RETAIL_SIZES[name]}'
              for name, file in save.files.items() if len(file.bytes()) != RETAIL_SIZES[name]]
@@ -515,6 +695,11 @@ def problems(save):
               for kind, position in all_units() if uses_mod(kind, save.unit(kind, position))]
     if any(map(mod_marks, save.seen[:SEEN_CHARACTERS])):
         found.append('characters from mods are marked as seen')
+    numbers, positions = {v.number for v in versions}, {v.position for v in versions}
+    if any(save.slot(place) in numbers for place in save.places()):
+        found.append('a slot holds a move from a mod')
+    if positions.intersection(save.stored()):
+        found.append('the Special Move Storage holds a move from a mod')
     return found
 
 
@@ -549,14 +734,17 @@ def main():
         command.add_argument('save')
         if name != 'check':
             command.add_argument('new_folder')
+    for command in commands.choices.values():
+        command.add_argument('--versions')
     commands.choices['split'].add_argument('--previous')
     commands.choices['join'].add_argument('--limit', type=lambda text: int(text, 0))
     options = parser.parse_args()
 
+    versions = parse_versions(Path(options.versions).read_text('utf-8')) if options.versions else []
     save = Save(options.save)
     if options.command == 'check':
         read_extra(options.save)
-        found = problems(save)
+        found = problems(save, versions)
         if found:
             raise SaveError('not safe for the unmodded game:\n  ' + '\n  '.join(found))
         for place in suspicious(save):
@@ -566,18 +754,19 @@ def main():
     if options.command == 'split':
         if (Path(options.save) / EX_NAME).exists():
             raise SaveError(f'{options.save} already has an {EX_NAME}: it is split. Join it first')
-        previous, previous_extra = None, None
+        previous, previous_extra, kept = None, None, []
         if options.previous:
             previous, previous_extra = Save(options.previous), read_extra(options.previous)
-        extra = split(save, previous, previous_extra)
-        if problems(save):
-            raise SaveError('the result would not be safe:\n  ' + '\n  '.join(problems(save)))
+            kept = left_out(Save(options.previous), previous_extra, len(save.entries), versions)
+        extra = split(save, previous, previous_extra, versions=versions, kept=kept)
+        if problems(save, versions):
+            raise SaveError('the result would not be safe:\n  ' + '\n  '.join(problems(save, versions)))
     else:
         extra = read_extra(options.save)
         limit = options.limit or (extra.limit if extra else RAISED_LIMIT)
         if not RETAIL_LIMIT <= limit <= 0xFFF:
             raise SaveError(f'the limit has to be between {RETAIL_LIMIT:#x} and 0xfff')
-        used = join(save, extra, limit)
+        used = join(save, extra, limit, versions=versions)
     files = {name: file.bytes() for name, file in save.files.items()}
     if options.command == 'split' and extra:
         files[EX_NAME] = extra.bytes()

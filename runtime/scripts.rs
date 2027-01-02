@@ -43,6 +43,7 @@ const MOST_PRINTED: u32 = 200;
 const EDITOR_WAIT_FRAMES: u32 = 300;
 /// ids of the characters that join on their own, hex, comma between: set by the mod loader (loader/features.rs)
 const JOIN_VARIABLE: &str = "FUSIONS_JOIN";
+const JOIN_NEEDS_VARIABLE: &str = "FUSIONS_JOIN_NEEDS";
 /// how often joins.step (library.lua) looks for the title screen, in frames
 const JOIN_EVERY: u64 = 15;
 /// how often qr.step (library.lua) looks whether the game that runs has what the QR codes gave, in frames
@@ -466,7 +467,9 @@ fn with_game<T>(work: impl FnOnce(&mut System, &mut CodeRanges) -> mlua::Result<
 
 /// runs a function of the game in the interpreter, as if the game itself had called it at this point, and gives back its r0
 /// for small ones only: one that needs the kernel (svc) or waits for another thread can't work here
-fn call_game(system: &mut System, address: u32, arguments: &[u32]) -> mlua::Result<u32> {
+/// with_changes: with what the port and the mods change in the game's functions (RECOMP_OVERRIDE). Those changes are only in the recompiled code;
+/// the interpreter runs the game's own. Without recompiled code it is the game's own too
+fn call_game(system: &mut System, address: u32, arguments: &[u32], with_changes: bool) -> mlua::Result<u32> {
     // the stack of the thread that's on, when all of them sleep that of the first one that has one
     let sp = match system.kernel.current_thread {
         Some(_) => Some(system.cpu.regs[13]),
@@ -491,6 +494,9 @@ fn call_game(system: &mut System, address: u32, arguments: &[u32]) -> mlua::Resu
             result = Ok(system.cpu.regs[0]);
             break;
         }
+        if with_changes && run_recompiled(system) {
+            continue;
+        }
         if let Some(exit) = system.cpu.step(&mut system.memory) {
             result = failed(format!("the game function at {address:08X} can't be called from a script, it stopped at {:08X} with {exit:?}", system.cpu.regs[15]));
             break;
@@ -498,6 +504,28 @@ fn call_game(system: &mut System, address: u32, arguments: &[u32]) -> mlua::Resu
     }
     system.cpu = before;
     result
+}
+
+/// goes on in the recompiled code; false: it has none for here, or stopped at something that the interpreter's step has to say
+fn run_recompiled(system: &mut System) -> bool {
+    if !system.recompiled.as_ref().is_some_and(|library| library.has_code(system.cpu.regs[15] | system.cpu.cpsr.thumb as u32)) {
+        return false;
+    }
+    // it has the system to itself while it runs
+    let Some(library) = system.recompiled.take() else { return false };
+    let from = system.cpu.regs[15];
+    let budget = u64::from(MOST_GAME_INSTRUCTIONS);
+    let limit = system.cpu.cycles + budget;
+    let (ran, stop, _) = library.run(system, budget, None, None, limit);
+    system.recompiled = Some(library);
+    match stop {
+        // back to the call itself, so that the interpreter stops there and says so
+        crate::recompiled::Stop::Svc(_) | crate::recompiled::Stop::Exit(_) => {
+            system.cpu.regs[15] = system.cpu.regs[15].wrapping_sub(if system.cpu.cpsr.thumb { 2 } else { 4 });
+            false
+        }
+        _ => ran > 0 || system.cpu.regs[15] != from,
+    }
 }
 
 /// the numbers scripts may write: whole ones, negative ones as the game would hold them
@@ -577,16 +605,19 @@ fn functions(lua: &Lua) -> mlua::Result<()> {
     globals.set("mem", mem)?;
 
     let game = lua.create_table()?;
-    game.set(
-        "call",
-        lua.create_function(|_, (address, values): (u32, mlua::Variadic<Value>)| {
-            if values.len() > 4 {
-                return failed("a game function can get 4 values at most".into());
-            }
-            let values = values.iter().map(whole).collect::<mlua::Result<Vec<u32>>>()?;
-            with_game(|system, _| call_game(system, address, &values))
-        })?,
-    )?;
+    // call_changed: the same with what mods and the port change in the function, for what only reads or works out something
+    for (name, with_changes) in [("call", false), ("call_changed", true)] {
+        game.set(
+            name,
+            lua.create_function(move |_, (address, values): (u32, mlua::Variadic<Value>)| {
+                if values.len() > 4 {
+                    return failed("a game function can get 4 values at most".into());
+                }
+                let values = values.iter().map(whole).collect::<mlua::Result<Vec<u32>>>()?;
+                with_game(|system, _| call_game(system, address, &values, with_changes))
+            })?,
+        )?;
+    }
     game.set("wait", lua.create_function(|_, reason: Option<String>| wait::<()>(reason.unwrap_or_else(|| "the game isn't there yet".into())))?)?;
     game.set("ask", lua.create_function(|_, text: String| Ok(ask(text)))?)?;
     game.set("version", crate::version::own())?;
@@ -870,6 +901,16 @@ pub fn serve_editor_now(system: &mut System) {
 
 impl Scripts {
     /// calls <table>.step of library.lua: true when it has nothing left to do, or can't do it. It may wait for the game
+    /// joins.needs[id] = "MB944DD53,C18-100": what has to be done before a character joins (loader/unlocks.rs)
+    fn tell_join_needs(&self, value: &str) {
+        let Some(table) = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>("joins").ok()?.get::<Table>("needs").ok()) else { return };
+        for (id, text) in value.split(';').filter_map(|one| one.split_once(':')) {
+            if let Ok(id) = u32::from_str_radix(id, 16) {
+                let _ = table.set(id, text);
+            }
+        }
+    }
+
     fn library_step(&mut self, system: &mut System, ranges: &mut CodeRanges, table: &str, ids: Vec<u32>) -> bool {
         let step = self.lua.as_ref().and_then(|lua| lua.globals().get::<Table>(table).ok()).and_then(|table| table.get::<Function>("step").ok());
         let Some(step) = step else {
@@ -962,6 +1003,7 @@ impl Scripts {
         if !self.joins_read {
             self.joins_read = true;
             self.joins = std::env::var(JOIN_VARIABLE).map(|value| join_ids(&value)).unwrap_or_default();
+            self.tell_join_needs(&std::env::var(JOIN_NEEDS_VARIABLE).unwrap_or_default());
             if !self.joins.is_empty() {
                 log::info!("{} characters join on their own: {:X?}", self.joins.len(), self.joins);
             }

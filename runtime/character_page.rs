@@ -920,6 +920,11 @@ fn basics(ui: &mut Ui, one: &mut Edited, game: &GameData, voice: &mut VoicePlaye
                 }
             });
         });
+        row(ui, "On the ship", |ui| {
+            let hint = format!("Empty: what {} says", game.character(one.like).map_or("the character it is like", |like| like.name.as_str()));
+            ui.add(egui::TextEdit::multiline(&mut one.ship_line).desired_rows(2).desired_width(WIDTH).hint_text(hint))
+                .on_hover_text("What they say when the player meets them on the ship. Up to 4 lines of about 33 letters.");
+        });
         if !one.is_change {
             row(ui, "Character List", |ui| drop(ui.checkbox(&mut one.listed, "It has a number in the list")));
             row(ui, "How they join", |ui| {

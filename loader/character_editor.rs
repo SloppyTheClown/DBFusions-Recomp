@@ -681,7 +681,8 @@ pub struct Condition {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fusion {
-    key: String,
+    /// of its item; empty as long as it has none
+    pub key: String,
     /// 0x..., @key or @mod/key, empty as long as nobody was chosen
     pub first: String,
     pub second: String,
@@ -707,6 +708,8 @@ pub struct Edited {
     pub listed: bool,
     /// is it in the party as soon as the game starts, and not only in the Character List? ("join": "automatic" in mod.json)
     pub join_automatic: bool,
+    /// on the ship; empty: as the character it is like
+    pub ship_line: String,
     row: Vec<u8>,
     look: Vec<u8>,
     /// slot: part, where they differ from the look
@@ -730,7 +733,7 @@ fn size_of(at: usize) -> usize {
 }
 
 impl Edited {
-    fn new(game: &GameData, like: u32, key: String, name: String) -> Result<Edited, String> {
+    pub fn new(game: &GameData, like: u32, key: String, name: String) -> Result<Edited, String> {
         let (Some(character), Some(row)) = (game.character(like), game.rows.get(&like)) else {
             return Err(format!("The game has no character 0x{like:X} to start from."));
         };
@@ -746,6 +749,7 @@ impl Edited {
             description: game.descriptions.get(&like).cloned().unwrap_or_default(),
             listed: true,
             join_automatic: false,
+            ship_line: String::new(),
             row: row.clone(),
             look: character.look_file.clone(),
             parts: BTreeMap::new(),
@@ -956,6 +960,11 @@ impl Edited {
         self.look[LOOK_SIZE_AT] = (build >> 8) as u8;
     }
 
+    /// its look's file, for the colours and the size; the parts in it are those of the one it is like
+    pub fn look(&self) -> &[u8] {
+        &self.look
+    }
+
     /// what it wears in a slot of SLOTS, as mod.json has it
     pub fn part(&self, slot: usize) -> String {
         let own = self.parts.get(SLOTS[slot].0).cloned();
@@ -1039,7 +1048,8 @@ impl Edited {
         });
     }
 
-    fn read(item: &Map<String, Json>, game: &GameData, look_of: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Edited, String> {
+    /// look_of: a file of the package. Its fusions are items of their own, see `Edited::read_fusions`
+    pub fn read(item: &Map<String, Json>, game: &GameData, look_of: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Edited, String> {
         let text = |name: &str| item.get(name).and_then(Json::as_str).map(str::to_string);
         let key = text("key").unwrap_or_default();
         let like = item.get("like").or(item.get("replace")).and_then(number).ok_or_else(|| format!("{key}: it doesn't say who it is like."))?;
@@ -1052,6 +1062,7 @@ impl Edited {
         one.listed = item.get("listed").and_then(Json::as_bool).unwrap_or(true);
         // anything else than "automatic" is the Character List only, which is what a missing "join" means
         one.join_automatic = text("join").as_deref() == Some(JOIN_AUTOMATIC);
+        one.ship_line = text("ship_line").unwrap_or_default();
         one.icon = text("icon");
         if let Some(look) = item.get("look") {
             if let Some(file) = look.get("file").and_then(Json::as_str) {
@@ -1076,8 +1087,26 @@ impl Edited {
         Ok(one)
     }
 
+    /// the ex_fusion items of the package that end in it, and its own with the created hero
+    pub fn read_fusions<'a>(&mut self, items: impl Iterator<Item = &'a Map<String, Json>>) {
+        let own = format!("@{}", self.key);
+        for item in items.filter(|item| item.get("type").is_some_and(|kind| kind == "ex_fusion")) {
+            if item.get("result").is_some_and(|who| *who == own) {
+                self.fusions.push(Fusion::read(item));
+                self.row[IS_FUSION] = 1;
+            } else if !self.is_change && self.with_hero.is_none() && is_hero_and(item.get("first"), item.get("second"), &own) {
+                self.with_hero = Some(Fusion::read(item));
+            }
+        }
+    }
+
+    /// the item of each of its fusions
+    pub fn written_fusions(&self) -> Vec<Json> {
+        self.fusions.iter().chain(&self.with_hero).map(|pair| pair.write(self)).collect()
+    }
+
     /// what is wrong w/ it, for the player
-    fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("A character has no name yet.".into());
@@ -1111,7 +1140,7 @@ impl Edited {
     }
 
     /// puts it into its item; returns the look's file when it has to be written
-    fn write(&self, item: &mut Map<String, Json>, game: &GameData, look_path: &str) -> Option<(String, Vec<u8>)> {
+    pub fn write(&self, item: &mut Map<String, Json>, game: &GameData, look_path: &str) -> Option<(String, Vec<u8>)> {
         let mut put = |name: &str, value: Option<Json>| match value {
             Some(value) => drop(item.insert(name.into(), value)),
             None => drop(item.remove(name)),
@@ -1130,6 +1159,10 @@ impl Edited {
         put("description", written(&self.description).filter(|_| !same_text));
         put("listed", (!self.listed).then(|| json!(false)));
         put("join", self.join_automatic.then(|| json!(JOIN_AUTOMATIC)));
+        if !self.join_automatic {
+            put("needs", None); // what it waits for before it joins
+        }
+        put("ship_line", written(&self.ship_line));
         put("icon", self.icon.as_ref().map(|icon| json!(icon)));
 
         let is_games = game.character(self.like).is_some_and(|one| one.look_file == self.look);
@@ -1206,7 +1239,7 @@ const ENERGY: [&str; 5] = ["red", "blue", "purple", "yellow", "green"];
 const HERO: &str = "0x0";
 
 /// are these the two of an ex_fusion of the created hero with `who`?
-fn is_hero_and(first: Option<&Json>, second: Option<&Json>, who: &str) -> bool {
+pub fn is_hero_and(first: Option<&Json>, second: Option<&Json>, who: &str) -> bool {
     first.and_then(number) == Some(0) && second.is_some_and(|second| second == who)
 }
 
@@ -1308,6 +1341,22 @@ pub(super) fn package_part(path: &Path, key: &str) -> Result<[Option<String>; 3]
     Ok(["file", "em", "mm"].map(|name| part[name].as_str().map(String::from)))
 }
 
+/// a character of an installed mod. Its own parts are named so that others can wear them
+pub fn of_other_mod(game: &GameData, data_dir: &Path, other: &str, key: &str) -> Result<Edited, String> {
+    let (zip, title) = super::library::zip_of(data_dir, other)?;
+    let bad = |error: &dyn std::fmt::Display| format!("{title} can't be read: {error}");
+    let json: Json = serde_json::from_slice(&package_file(&zip, "mod.json")?).map_err(|error| bad(&error))?;
+    let mut items = json["items"].as_array().into_iter().flatten().filter_map(Json::as_object);
+    let item = items.find(|item| key_of(item) == key).ok_or_else(|| bad(&format!("it has no character {key}")))?;
+    let mut one = Edited::read(item, game, &mut |file| package_file(&zip, file))?;
+    for part in one.parts.values_mut() {
+        if let Some(own) = part.strip_prefix('@').filter(|own| !own.contains('/')) {
+            *part = format!("@{other}/{own}");
+        }
+    }
+    Ok(one)
+}
+
 impl Draft {
     /// a package w/ nothing in it yet
     pub fn new() -> Draft {
@@ -1343,15 +1392,7 @@ impl Draft {
         let mut characters = Vec::new();
         for item in of_kind("character") {
             let mut one = Edited::read(item, game, &mut |file| package_file(path, file))?;
-            let result = format!("@{}", one.key);
-            one.fusions = of_kind("ex_fusion").filter(|item| item.get("result").is_some_and(|who| *who == result)).map(Fusion::read).collect();
-            if !one.fusions.is_empty() {
-                one.row[IS_FUSION] = 1;
-            }
-            if !one.is_change {
-                let mut fusions = of_kind("ex_fusion");
-                one.with_hero = fusions.find(|item| is_hero_and(item.get("first"), item.get("second"), &result)).map(Fusion::read);
-            }
+            one.read_fusions(items.iter().copied());
             characters.push(one);
         }
         let look = |item: &Map<String, Json>| {
@@ -1428,18 +1469,7 @@ impl Draft {
             let one = self.characters.iter().find(|one| one.key == key);
             return one.cloned().ok_or_else(|| format!("{who} isn't in this mod."));
         };
-        let (zip, title) = super::library::zip_of(data_dir, other)?;
-        let bad = |error: &dyn std::fmt::Display| format!("{title} can't be read: {error}");
-        let json: Json = serde_json::from_slice(&package_file(&zip, "mod.json")?).map_err(|error| bad(&error))?;
-        let mut items = json["items"].as_array().into_iter().flatten().filter_map(Json::as_object);
-        let item = items.find(|item| key_of(item) == key).ok_or_else(|| bad(&format!("it has no character {key}")))?;
-        let mut one = Edited::read(item, game, &mut |file| package_file(&zip, file))?;
-        for part in one.parts.values_mut() {
-            if let Some(own) = part.strip_prefix('@').filter(|own| !own.contains('/')) {
-                *part = format!("@{other}/{own}");
-            }
-        }
-        Ok(one)
+        of_other_mod(game, data_dir, other, key)
     }
 
     /// is the pair complete that a character is made from?
@@ -1569,7 +1599,7 @@ impl Draft {
                 items.len() - 1
             });
             let look = items[place].as_object_mut().and_then(|item| one.write(item, game, &look_path));
-            items.extend(one.fusions.iter().chain(&one.with_hero).map(|pair| pair.write(one)));
+            items.extend(one.written_fusions());
             if let Some((path, look)) = look {
                 look_paths.insert(path.clone());
                 files.insert(path, look);
@@ -1879,10 +1909,11 @@ mod tests {
         // the character list only is what a missing "join" means
         assert!(!item.contains_key("join"));
         one.join_automatic = true;
+        one.ship_line = "I like it here.".into();
         one.write(&mut item, &game, "files/krill.bin");
         assert_eq!(item["join"], "automatic");
         let back = Edited::read(&item, &game, &mut |_| Ok(vec![0; LOOK_SIZE])).unwrap();
-        assert!(back.join_automatic);
+        assert!(back.join_automatic && back.ship_line == "I like it here.");
         item.insert("join".into(), json!("quest"));
         assert!(!Edited::read(&item, &game, &mut |_| Ok(vec![0; LOOK_SIZE])).unwrap().join_automatic);
         one.join_automatic = false;

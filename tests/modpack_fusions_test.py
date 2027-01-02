@@ -5,6 +5,7 @@ Usage: python tests/modpack_fusions_test.py       under a minute
 Needs what modpack_test.py needs. Works in <assets>/modpacks/test_fusions, which it empties.
 """
 import json
+import re
 import shutil
 import struct
 import zlib
@@ -28,6 +29,8 @@ SIZES = {BASE: 0x54, SORT: 8, SCOUT: 0x48, MEMBER: 0x14, LEARN: 0x88, FUSIONS: 0
 KRILLIN, YAMCHA, RAPPA = 0x250, 0x260, 0x4040
 FIRST_PLACE, SECOND_PLACE, NEVER_USED = 0x4580, 0x4590, 0x5110      # base_param's fillers
 FIRST_INDEX = 1034
+MIXED = 'battle/pac/ex_skill_fusion_param.bin'     # rows of a move and the two that make it, loader/move_fusions.rs
+SHIP, SHIP_TABLE = 'pac/cap_comm.jarc', 'camp/comm/campchara.bin'   # rows of a look and its message, loader/ship_lines.rs
 ROOM = 344          # fusions of a character other than the hero, loader/character_limit.rs
 
 
@@ -158,6 +161,23 @@ class Game:
         return row
 
 
+def ship_lines(game, **own):
+    """cap_comm.jarc with the lines of the characters the mods made or changed. own: {name: (id, whose line it has, text key or None)}"""
+    archive = common.game_file(SHIP)
+    table = rows_of(jarc_pack.read_path(archive, SHIP_TABLE), 0x20)
+    said = {bytes(row[:4]): row for row in reversed(table)}
+    new = []
+    for number, like_look, key in own.values():
+        look = bytes(game.row(BASE, number)[0x10:0x14])
+        message = struct.pack('<I', crc(key)) if key else said[like_look][4:8]
+        if look in said:
+            said[look][4:8] = message
+        else:
+            new.append(bytearray(look + message + struct.pack('<6I', 0, 0x30, 0, 0, 0, 0)))
+    table += sorted(new, key=lambda row: struct.unpack_from('<I', row))
+    return jarc_pack.rebuild(archive, {SHIP_TABLE: b''.join(table)})
+
+
 def fusion_row(result, first, second, skill, energy, rank, *conditions):
     values = [value for condition in conditions for value in condition]
     return bytearray(struct.pack('<4I6xH', result, first, second, skill, 0)[:0x10] + struct.pack('<6H', *energy, rank)
@@ -202,6 +222,7 @@ def broken_items(game):
 def made_up():
     folder = data_folder('made_up')
     mods, game = folder / 'mods', Game()
+    krillins, rappas = (bytes(game.row(BASE, number)[0x10:0x14]) for number in (KRILLIN, RAPPA))
     old_look = game.looks[struct.unpack_from('<I', game.row(BASE, RAPPA), 0x10)[0]][1]
     vegetas = next(row for row in game.tables[FUSIONS] if struct.unpack_from('<I', row, 4)[0] not in (0, KRILLIN, YAMCHA))
     result, first, second = struct.unpack_from('<III', vegetas)
@@ -262,7 +283,9 @@ def made_up():
         change(game)
     model, hero = taken_from_games(game), fusion_row(0, 0, SECOND_PLACE, 5, (0, 1, 0, 0, 0), 4, (1, 1))
     game.tables[FUSIONS] += [fusion_row(RAPPA, KRILLIN, YAMCHA, 8, (0,) * 5, 2, (2, 3), (13, SECOND_PLACE)), hero, game.hero_fusion(FIRST_PLACE, KRILLIN), model]
-    game.check(folder, 'two mods', icons | wolf)
+    # nobody gave them a line: as Krillin and Rappa
+    ship = {SHIP: (ship_lines(game, one=(FIRST_PLACE, krillins, None), two=(SECOND_PLACE, rappas, None)), 'replace')}
+    game.check(folder, 'two mods', icons | wolf | ship)
     again = game.tables
 
     # without the first mod, the places of its fusions stay, dead, and the second's own fusion is new
@@ -289,6 +312,49 @@ def made_up():
     dump(folder)
     same_as_packed(folder, 'all off, the CPKs are the game\'s', {})
     verdict('all off, the places stay', (folder / 'slots.json').read_bytes() == slots)
+    shutil.rmtree(folder / 'out')
+
+
+def on_the_ship():
+    """A line of a new character, of one who shares the look of the one it is like, and of two of the game's"""
+    folder, game = data_folder('on_the_ship'), Game()
+    with_items(folder / 'mods/a.zip', 1, [
+        {'key': 'dressed', 'type': 'character', 'like': hex(KRILLIN), 'name': 'Dressed', 'look': {'parts': {'hair': 'none'}}, 'ship_line': 'Mine!'},
+        {'key': 'plain', 'type': 'character', 'like': hex(KRILLIN), 'name': 'Plain', 'ship_line': 'Two\nlines.'},
+        {'key': 'wolf', 'type': 'ship_line', 'character': hex(YAMCHA), 'text': 'I have been waiting here for somebody to talk to.'},
+        {'key': 'other', 'type': 'character', 'replace': hex(RAPPA), 'ship_line': 'Hm.'}])
+    line = {'key': 'bad', 'type': 'ship_line', 'character': hex(YAMCHA), 'text': 'x'}
+    broken = {2: (line | {'text': ' '}, "can't be empty"), 3: (line | {'text': '<b>'}, '<'), 4: (line | {'character': '0x0'}, 'roams'), 5: (line | {'character': '@nobody'}, 'nobody')}
+    for number, (item, _) in broken.items():
+        with_items(folder / f'mods/{number}.zip', number, [item])
+    set_order(folder, *broken, 1)
+    log = dump(folder)
+    for number, (_, reason) in broken.items():
+        said = next((line for line in log.splitlines() if f'{title(number)} is left out' in line or f'{number}.zip is left out' in line), '')
+        verdict(f'on the ship: mod {number} with a mistake is left out', said and reason in said, said or str(folder / 'log.txt'))
+    game.new_character(FIRST_PLACE, KRILLIN)
+    game.new_character(SECOND_PLACE, KRILLIN)
+    game.name(FIRST_PLACE, 1, 'dressed', 'Dressed')
+    game.name(SECOND_PLACE, 1, 'plain', 'Plain')
+    game.look(FIRST_PLACE, 1, 'dressed', hair=0xFFFFFFFF)
+    # a copy of the look, as Krillin keeps his line
+    row, copy = game.row(BASE, SECOND_PLACE), f'mod_ship_{SECOND_PLACE:08x}'
+    look = bytearray(game.looks[struct.unpack_from('<I', row, 0x10)[0]][1])
+    shown_parts(look, game.shown)
+    struct.pack_into('<I', row, 0x10, crc(copy))
+    game.looks[crc(copy)] = crc(f'{copy}.bin'), bytes(look)
+    said = {'dressed': 'Mine!', 'plain': 'Two\nlines.', 'wolf': 'I have been waiting here for\nsomebody to talk to.', 'other': 'Hm.'}
+    keys = {key: f'mod:{mod_id(1)}:{key}:ship' for key in said}
+    for texts in game.texts.values():
+        texts.update({crc(keys[key]): text for key, text in said.items()})
+    game.tables[FUSIONS] += [game.hero_fusion(FIRST_PLACE, KRILLIN), game.hero_fusion(SECOND_PLACE, KRILLIN)]
+    people = {'dressed': FIRST_PLACE, 'plain': SECOND_PLACE, 'wolf': YAMCHA, 'other': RAPPA}
+    ship = ship_lines(game, **{key: (number, None, keys[key]) for key, number in people.items()})
+    icon = 'ui/picture/char_icon_{:04}.jtex'
+    krillin = common.game_file(icon.format(game.index(KRILLIN)))
+    made = Cpk(folder / 'out' / PATCH.name).read(SHIP)
+    verdict('on the ship: the lines', made == ship, str(folder))
+    game.check(folder, 'on the ship', {icon.format(FIRST_INDEX + at): (krillin, 'new') for at in range(2)} | {SHIP: (ship, 'replace')})
     shutil.rmtree(folder / 'out')
 
 
@@ -378,10 +444,15 @@ def in_battles():
     with_items(folder / 'mods/naked.zip', 6, [form | {'part_changes': {'body': {'*': 'none'}}}])
     with_items(folder / 'mods/colour.zip', 7, [form | {'colors': {'top': 'red'}}])
     with_items(folder / 'mods/slot.zip', 8, [form | {'part_changes': {'cape': {'*': 'none'}}}])
-    set_order(folder, 1, 2, 3, 4, 5, 6, 7, 8)
+    # what has to be done first
+    for number, need in ((9, {'type': 'story_event', 'value': 1}), (10, {'type': 'hp_below', 'value': 100}), (11, {'type': 'knows', 'value': '@nobody'}),
+                         (12, {'type': 'in_form', 'value': '@form'}), (13, {'type': 'count', 'value': {'of': 'nothing', 'at_least': 1}})):
+        with_items(folder / f'mods/need{number}.zip', number, [form | {'needs': [need]}])
+    with_items(folder / 'mods/join.zip', 14, [new | {'needs': [{'type': 'allies_over', 'value': 9}]}])
+    set_order(folder, *range(1, 15))
     log = dump(folder)
-    for number, reason in ((2, 'room for 4'), (3, 'no move'), (4, ''), (5, ''), (6, 'without a body'), (7, 'no colour'), (8, 'nothing a character wears')):
-        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line), '')
+    for number, reason in ((2, 'room for 4'), (3, 'no move'), (4, ''), (5, ''), (6, 'without a body'), (7, 'no colour'), (8, 'nothing a character wears'), *((number, '') for number in range(9, 15))):
+        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line or number > 8 and re.search(rf'(need{number}|join)\.zip is left out', line)), '')
         verdict(f'in battles: mod {number} with a mistake is left out', line and reason in line, line or str(folder / 'log.txt'))
     root = Cpk(folder / 'out' / PATCH.name).read(ROOT)
     found = {path: rows_of(jarc_pack.read_path(root, path), size) for path, size in BATTLE_SIZES.items()}
@@ -447,15 +518,50 @@ def own_moves():
     shutil.rmtree(folder / 'out')
 
 
+
+def mixed_moves():
+    """What two moves make: a pair of the game's stays where it is, a new one comes last, and the move they make has versions for a slot."""
+    folder = data_folder('mixed_moves')
+    before = rows_of(jarc_pack.read_path(common.game_file(ROOT), MIXED), 0xC)
+    made, first, second = struct.unpack('<3I', before[3])
+    gone = struct.unpack('<3I', before[5])
+    new = {'key': 'new', 'type': 'move', 'like': hex(KAMEHAMEHA), 'name': 'New one', 'learned': 'fusion'}
+    always = new | {'learned': 'always', 'characters': [{'character': hex(GOHAN)}]}
+    pair = {'key': 'pair', 'type': 'move_fusion', 'result': '@new', 'first': hex(second), 'second': hex(first)}
+    with_items(folder / 'mods/good.zip', 1, [pair, pair | {'key': 'other', 'result': hex(made), 'first': '@new', 'second': '@new'},
+                                             pair | {'key': 'gone', 'result': 'none', 'first': hex(gone[1]), 'second': hex(gone[2])}, new])
+    with_items(folder / 'mods/always.zip', 2, [always, pair])
+    with_items(folder / 'mods/no_move.zip', 3, [pair | {'result': '0x1'}])
+    set_order(folder, 1, 2, 3)
+    log = dump(folder)
+    for number, reason in ((2, 'never in a slot'), (3, 'no move')):
+        line = next((line for line in log.splitlines() if f'{title(number)} is left out' in line), '')
+        verdict(f'two moves make one: mod {number} with a mistake is left out', line and reason in line, line or str(folder / 'log.txt'))
+    archive = Cpk(folder / 'out' / PATCH.name)
+    root, number = archive.read(ROOT), crc(f'mod:{mod_id(1)}:new')
+    wanted = [bytes(row) for row in before]
+    wanted[3] = struct.pack('<3I', number, first, second)
+    wanted[5] = struct.pack('<3I', 0, *gone[1:])
+    wanted.append(struct.pack('<3I', made, number, number))
+    now = [bytes(row) for row in rows_of(jarc_pack.read_path(root, MIXED), 0xC)]
+    verdict('two moves make one: the pairs are changed, added and gone', now == wanted, str([row.hex() for row in now if row not in wanted]))
+    versions = [row for row in rows_of(jarc_pack.read_path(root, EQUIPS), 0x3C) if struct.unpack_from('<I', row, 8)[0] == number]
+    verdict('two moves make one: the new move has versions from grade C on', versions and versions[0][0x10] == 1 and all(row[3] == 0 for row in versions), len(versions))
+    del archive     # it holds the file open
+    shutil.rmtree(folder / 'out')
+
+
 def main():
     common.WORK = common.ASSETS / 'modpacks/test_fusions'
     if common.WORK.exists():
         shutil.rmtree(common.WORK)
     made_up()
+    on_the_ship()
     fused_twice()
     limits()
     in_battles()
     own_moves()
+    mixed_moves()
     print(f'{len(common.failures)} failed' if common.failures else 'all passed')
     raise SystemExit(bool(common.failures))
 

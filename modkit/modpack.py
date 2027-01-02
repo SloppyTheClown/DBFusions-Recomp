@@ -121,9 +121,11 @@ def is_id(value, keys):
 
 class Keys(set):
     """The keys "@" can name: the package's own, and "<id>/<key>" of the mods it needs, where nobody knows the keys here."""
-    def __init__(self, own, needed):
+    def __init__(self, own, needed, moves=()):
+        """moves: the keys of its moves, which only other moves can name"""
         super().__init__(own)
         self.needed = needed
+        self.moves = moves
 
     def __contains__(self, key):
         mod, slash, other = key.partition('/')
@@ -147,12 +149,16 @@ ITEMS = {'file': ({'path', 'file', 'place'}, set()),
          'part': ({'kind', 'file'}, {'em', 'mm', 'name', 'fields', 'place', 'replace', 'creation'}),
          'look': ({'character'}, {'file', 'parts'}),
          'rows': ({'table', 'rows'}, set()),
-         'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves', 'join'}),
+         'character': (set(), {'like', 'replace', *CHARACTER_TEXTS, 'icon', 'look', 'listed', 'fields', 'moves', 'join', 'needs', 'ship_line',
+                               'recruit', 'reward', 'appears'}),
+         'ship_line': ({'character', 'text'}, set()),
          'ex_fusion': ({'result', 'first', 'second'}, {'skill', 'rank', 'energy', 'conditions'}),
          'battle_fusion': ({'result', 'first', 'second', 'moves'}, {'move'}),
          'transformation': ({'name', 'aura', 'characters'}, {'description', 'label', 'boost', 'speed', 'turns', 'energy', 'hair', 'hair_color', 'hair_color_2', 'eyes', 'glow',
-                                                              'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'scene', 'sounds_of'}),
-         'move': (set(), {'like', 'replace', 'name', 'description', 'energy', 'power', 'effect', 'fields', 'scene', 'sounds_of', 'characters'}),
+                                                              'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'scene', 'sounds_of', 'needs'}),
+         'move': (set(), {'like', 'replace', 'name', 'description', 'energy', 'power', 'effect', 'fields', 'scene', 'sounds_of', 'characters',
+                          'learned', 'chance', 'needs'}),
+         'move_fusion': ({'result', 'first', 'second'}, set()),
          'avatar': ({'name', 'file'}, set()),
          'texture': ({'file'}, set()),
          'feature': ({'feature'}, set())}
@@ -161,8 +167,8 @@ FEATURES = ('skip_cutscenes', 'skip_notifications', 'character_search', 'added_c
             'custom_colours', 'body_types', 'pose_options', 'battle_speed')
 MOST_MOVES = 16                         # the pairs in a row of chara_ex_skill_learn_param, same as in loader/characters.rs
 AVATAR_SIZE = 552                       # a created character in the save, same as in loader/avatars.rs
-NOT_TEXTS = {'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace',
-             'move', 'power', 'effect', 'boost', 'speed', 'turns', 'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'characters'}
+NOT_TEXTS = {'recruit', 'reward', 'appears', 'creation', 'parts', 'rows', 'look', 'listed', 'fields', 'moves', 'result', 'first', 'second', 'skill', 'energy', 'conditions', 'like', 'replace',
+             'move', 'power', 'effect', 'boost', 'speed', 'turns', 'rainbow', 'gradient', 'part_changes', 'colors', 'aura_effect', 'characters', 'chance', 'needs'}
 MOST_BANDS = 10                         # these and the rest of a battle's limits: same as in loader/battle.rs
 MOST_BOOST = 1600
 MOST_TURNS = 99
@@ -170,7 +176,12 @@ MOST_ENERGY = 10
 MOST_POWER = 9999                       # same as in loader/moves.rs
 FIRST_MOVE_FIELD = 0xAC                 # before it are a move's scenes and numbers, same there
 LONGEST_LABEL = 8
-MOST_LEARNERS = 32
+MOST_LEARNERS = 64
+MOST_NEEDS = 6                          # what has to be done before somebody has a form, move or character: as in loader/unlocks.rs
+NUMBERED_NEEDS = {'allies_over': (1, 4096), 'training': (0, 117), 'hp_below': (1, 99)}
+NAMED_NEEDS = ('story_event', 'sub_event', 'has_ally', 'defeated', 'fused')
+COUNTED = ('wishes', 'red_energy', 'blue_energy', 'purple_energy', 'yellow_energy', 'green_energy', 'battles_won', 'sub_missions', 'ex_fusions',
+           'allies_recruited', 'ring_outs', 'knockouts', 'damage_dealt', 'special_moves_used', 'support_attacks', 'ultra_fusions')
 MOST_STOPS = 12
 LOOK_SLOTS = ('body', 'leg', 'head', 'hair', 'face', 'exfp', 'item')
 FORM_COLOURS = ('skin', 'gloves', 'top', 'top_2', 'bottom', 'bottom_2', 'boots', 'boots_2', 'tail')
@@ -253,6 +264,8 @@ def check_item(item, part_keys):
         stop('an item with missing or unknown fields')
     # a part's fields and what it replaces are texts, a character's are not
     other = NOT_TEXTS - {'fields', 'replace'} if item['type'] == 'part' else NOT_TEXTS
+    if item['type'] == 'ship_line':
+        other = {'character'}
     if any(not isinstance(value, str) for field, value in item.items() if field not in other):
         stop('a field that has to be a text')
     if item.get('place', 'new') not in ('replace', 'new'):
@@ -295,6 +308,14 @@ def check_item(item, part_keys):
         check_character(item, part_keys, stop)
         if item.get('join', 'automatic') != 'automatic':  # loader/packages.rs, JOIN_AUTOMATIC
             stop('"join" can only be "automatic"')
+        if 'needs' in item and 'join' not in item:
+            stop('"needs" are for a character with "join", an EX fusion has "conditions"')
+    if 'ship_line' in item or item['type'] == 'ship_line':
+        line = item.get('ship_line', item.get('text'))
+        if not line.strip() or '<' in line or '\0' in line:
+            stop('what somebody says on the ship can not be empty or have a < or a zero in it')
+    if item['type'] == 'ship_line' and not is_number(item['character'], part_keys):
+        stop('"character" is the id of a character, or "@" and the key of one')
     if item['type'] == 'ex_fusion':
         check_fusion(item, part_keys, stop)
     if item['type'] == 'battle_fusion':
@@ -303,8 +324,66 @@ def check_item(item, part_keys):
         check_transformation(item, part_keys, stop)
     if item['type'] == 'move':
         check_move(item, part_keys, stop)
+    of_moves = Keys(part_keys.moves, part_keys.needed)
+    if item['type'] == 'move_fusion' and not (is_number(item['first'], of_moves) and is_number(item['second'], of_moves)
+                                              and (item['result'] == 'none' or is_number(item['result'], of_moves))):
+        stop('"first", "second" and "result" are ids of moves, or "@" and the key of one; "result" can be "none"')
+    if 'needs' in item:
+        check_needs(item, part_keys, stop)
+    if item['type'] == 'character':
+        check_ways(item, stop)
     if 'sounds_of' in item and 'scene' not in item:
         stop('"sounds_of" is for a "scene" of its own')
+
+
+def check_needs(item, keys, stop):
+    """as text_of in loader/unlocks.rs, as far as it can be told here: whether a mission, move or form is there only the loader knows"""
+    needs = item['needs']
+    if not isinstance(needs, list) or not 1 <= len(needs) <= MOST_NEEDS or not all(isinstance(need, dict) and set(need) == {'type', 'value'} for need in needs):
+        stop(f'"needs" is a list of 1 to {MOST_NEEDS} {{"type": ..., "value": ...}}')
+    if item['type'] == 'move' and not item.get('characters'):
+        stop('"needs" are for the characters that get the move, so it has to name some')
+    for kind, value in ((need['type'], need['value']) for need in needs):
+        if item['type'] == 'character' and kind in ('rank', 'knows', 'in_form', 'hp_below'):
+            stop(f'a character that is not there yet has nothing for "{kind}"')
+        if item.get('learned') == 'slot' and kind in ('in_form', 'hp_below'):
+            stop(f'"{kind}" is not for a move that is taught into a slot')
+        if kind in NAMED_NEEDS:
+            good = is_number(value, keys)
+        elif kind in NUMBERED_NEEDS:
+            good = type(value) is int and NUMBERED_NEEDS[kind][0] <= value <= NUMBERED_NEEDS[kind][1]
+        elif kind == 'count':
+            good = isinstance(value, dict) and set(value) == {'of', 'at_least'} and value['of'] in COUNTED \
+                and type(value['at_least']) is int and 1 <= value['at_least'] <= 999999999
+        elif kind == 'rank':
+            good = value in RANKS
+        elif kind == 'knows':
+            good = is_number(value, set()) or isinstance(value, str) and value.startswith('@')
+        else:
+            good = kind == 'in_form' and isinstance(value, str) and (value == 'super_saiyan' or value.startswith('@'))
+        if not good:
+            stop(f'not something to need: "{kind}" with {json.dumps(value)}')
+
+
+def check_ways(item, stop):
+    """as check in loader/recruits.rs; whether a mission is there and has room, and who can make room in a fight, only the loader knows"""
+    def is_mission(what):
+        return isinstance(what, dict) and set(what) == {'type', 'value'} and what['type'] in ('story_event', 'sub_event') and is_number(what['value'], set())
+
+    recruit = item.get('recruit', True)
+    if not isinstance(recruit, bool):
+        if not isinstance(recruit, dict) or not set(recruit) <= {'after', 'chance'}:
+            stop('"recruit" is true, false or {"after": [...], "chance": 50}')
+        after, chance = recruit.get('after', []), recruit.get('chance', 1)
+        if not isinstance(after, list) or len(after) > 2 or not all(map(is_mission, after)):
+            stop('"after" of "recruit" is a list of at most 2 {"type": "story_event" or "sub_event", "value": "0x..."}')
+        if type(chance) is not int or not 1 <= chance <= 100:
+            stop('the "chance" to recruit it is 1 to 100')
+    if 'reward' in item and not is_mission(item['reward']):
+        stop('"reward" is {"type": "story_event" or "sub_event", "value": "0x..."}')
+    appears = item.get('appears', {'with': 0})
+    if not isinstance(appears, dict) or set(appears) != {'with'} or not is_number(appears['with'], set()):
+        stop('"appears" is {"with": "0x..."}, one of the game\'s characters')
 
 
 def check_battle_fusion(item, keys, stop):
@@ -367,7 +446,15 @@ def check_move(item, keys, stop):
     check_fields(item.get('fields', []), keys, stop)
     if any(field['at'] < FIRST_MOVE_FIELD for field in item.get('fields', [])):
         stop('a field before 0xAC is its scene or its number, those can\'t be set')
-    check_learners(item.get('characters', []), (), 1 if 'like' in item else 0, keys, stop)
+    check_learners(item.get('characters', []), (), 1 if 'like' in item and item.get('learned') != 'fusion' else 0, keys, stop)
+    if 'replace' in item and ('learned' in item or 'chance' in item):
+        stop('"learned" and "chance" are for a new move ("like"), not for "replace"')
+    if item.get('learned', 'always') not in ('always', 'slot', 'fusion'):
+        stop('"learned" is "always", "slot" or "fusion"')
+    if item.get('learned') == 'fusion' and 'needs' in item:
+        stop('a move with "learned": "fusion" has no "needs"')
+    if 'chance' in item and (item.get('learned') not in ('slot', 'fusion') or type(item['chance']) is not int or not 0 <= item['chance'] <= 100):
+        stop('"chance" is a number from 0 to 100, for a move with "learned": "slot" or "fusion"')
 
 
 def check_transformation(item, keys, stop):
@@ -429,7 +516,8 @@ def validate(instructions, files):
         version_of(need.get('version', '1.0.0'))
     keys, paths = set(), set()
     part_keys = Keys((str(item.get('key')) for item in instructions['items']
-                      if isinstance(item, dict) and item.get('type') in ('part', 'character')), {need['id'] for need in needs})
+                      if isinstance(item, dict) and item.get('type') in ('part', 'character')), {need['id'] for need in needs},
+                     {str(item.get('key')) for item in instructions['items'] if isinstance(item, dict) and item.get('type') == 'move'})
     for item in instructions['items']:
         check_item(item, part_keys)
         for file in item_files(item).values():
@@ -454,6 +542,8 @@ def describe(item):
     if item['type'] == 'character':
         return f'person  {item["key"]}: {item.get("name", "")}{" for" if "name" in item else "changes to"} {number_text(item["replace"])}' \
             if 'replace' in item else f'person  {item["key"]}: {item["name"]}, like {number_text(item["like"])}'
+    if item['type'] == 'ship_line':
+        return f'line    {number_text(item["character"])}: {item["text"]!r}'
     if item['type'] == 'ex_fusion':
         return f'fusion  {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} become {number_text(item["result"])}'
     if item['type'] == 'battle_fusion':
@@ -463,6 +553,8 @@ def describe(item):
     if item['type'] == 'move':
         what = f'changes {number_text(item["replace"])}' if 'replace' in item else f'like {number_text(item["like"])}'
         return f'move    {item["key"]}: {item.get("name", "")}, {what}'
+    if item['type'] == 'move_fusion':
+        return f'mix     {item["key"]}: {number_text(item["first"])} and {number_text(item["second"])} make {number_text(item["result"])}'
     if item['type'] == 'avatar':
         return f'avatar  {item["key"]}: {item["name"]}'
     if item['type'] == 'texture':
@@ -491,8 +583,14 @@ def claims(item, place=None):
         return [f'the texture {texture_name(item["file"])}']
     if item['type'] in ('avatar', 'feature', 'transformation'):
         return []
+    if item['type'] == 'ship_line':
+        return [f'the ship line of character {number_text(item["character"])}']
     if item['type'] == 'move':
         return [f'the move {number_text(item["replace"])}'] if 'replace' in item else []
+    if item['type'] == 'move_fusion':
+        pair = sorted((number_text(item['first']), number_text(item['second'])))
+        is_own = any(name.startswith('@') and '/' not in name for name in pair)
+        return [] if is_own else [f'what the moves {pair[0]} and {pair[1]} make']
     if item['type'] == 'ex_fusion':
         pair = sorted((number_text(item['first']), number_text(item['second'])))
         return [] if any(name.startswith('@') for name in pair) else [f'the EX fusion of {pair[0]} and {pair[1]}']
@@ -503,7 +601,7 @@ def claims(item, place=None):
         if 'replace' not in item:
             return []
         who = number_text(item['replace'])
-        return [f'the {field.replace("_", " ")} of character {who}' for field in ('name', 'description', 'icon', 'look') if field in item] \
+        return [f'the {field.replace("_", " ")} of character {who}' for field in ('name', 'description', 'icon', 'look', 'ship_line', 'recruit', 'reward') if field in item] \
             + [field_claim(BASE_TABLE, who, field) for field in item.get('fields', [])]
     return [field_claim(item['table'], row['id'], field) for row in item['rows'] for field in row['fields']]
 
@@ -853,7 +951,7 @@ def convert(options):
             items.append({'key': key, 'type': 'file', 'path': path, 'file': f'files/{path}', 'place': result[path][1]})
         items += made
         # these are written by hand, no download has them
-        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ex_fusion', 'battle_fusion', 'transformation', 'move')]
+        by_hand = [item for item in project['items'] if item['type'] in ('rows', 'character', 'ship_line', 'ex_fusion', 'battle_fusion', 'transformation', 'move', 'move_fusion')]
         if inside_files := [file for item in by_hand for file in item_files(item).values() if file.startswith('files/')]:
             raise PackError(f'{inside_files[0]} is a file of a character, and "files" is replaced: keep it in another folder')
         if same := {item['key'] for item in by_hand} & {item['key'] for item in items}:

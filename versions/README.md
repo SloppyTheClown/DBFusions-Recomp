@@ -22,7 +22,7 @@ Saves, mods and cheats are kept apart by region (the title id).
 1. `bash versions/make_maps.sh` compares the versions' code (`map_addresses.py`) and writes a map of addresses for each. `by_hand.tsv` has the
    places it can't find, with the reason for each.
 2. `bash scripts/port.sh` moves the addresses in the mods' C code for each version (`retarget.py`), translates them all and builds the
-   program. It stops when a mod names an address that has no place in a version. Our decompiled functions are only in v2.2.0 (USA)'s code.
+   program. It stops when a mod names an address that has no place in a version; a mod with the line `/* retarget: only v2.2.0 (USA) */` is left out of the others. Our decompiled functions are only in v2.2.0 (USA)'s code.
    How functions are found to be the same: `recompiler/src/all_versions.rs` and `recompiler/added/shared.rs`.
    `PORT_VERSIONS="2.2.0 eu-2.2.0"` builds only those; versions whose code.bin isn't there are left out.
 3. The maps are also inside the program: `loader/version.rs` moves the addresses in the cheat scripts when they are read, a player's own too.

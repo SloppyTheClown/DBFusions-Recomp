@@ -41,10 +41,12 @@ The package form, how the port serves files from zips, the tool, the tests.
 | `part` | `kind` (body, leg, head, hair, face), `file`, `place`; optional `name`, `fields`, `replace`, `creation`, `em` and `mm` (face) | a model as a part of its own, or in place of one of the game's |
 | `look` | `character`, `parts` and/or `file` | which parts one character wears |
 | `rows` | `table`, `rows` | changes fields of rows that the game has |
-| `character` | `like` or `replace`; optional `name`, `full_name`, `description`, `icon`, `look`, `listed`, `fields`, `moves` | a new character (a copy of `like` with changes), or changes to one of the game's |
+| `character` | `like` or `replace`; optional `name`, `full_name`, `description`, `icon`, `look`, `listed`, `fields`, `moves`, `ship_line`, `join`, `needs`, `recruit`, `reward`, `appears` | a new character (a copy of `like` with changes), or changes to one of the game's |
+| `ship_line` | `character`, `text` | what one of the game's characters, or `@key`, says when the player meets them on the ship |
 | `ex_fusion` | `result`, `first`, `second`; optional `skill`, `rank`, `energy`, `conditions` | who two characters become; a pair the game already has is changed. The two may be results of EX fusions themselves, but nobody can be needed to make himself. |
 | `transformation` | `name`, `characters`, `hair`, `aura`, ...: [below](#transformations-and-fusions-in-battle) | a new form that characters can use in battle, like Super Saiyan |
 | `battle_fusion` | `result`, `first`, `second`, `moves`; optional `move` | two characters of a team who can fuse in the middle of a battle, like Goten and Trunks |
+| `move_fusion` | `result`, `first`, `second` | what two special moves make when two characters with them do an EX fusion: [below](#two-moves-that-make-a-third) |
 | `avatar` | `name`, `file` | a created character (552 bytes, an `.avt`); the player puts it into the save in the loader |
 | `texture` | `file` | a picture for the emulator's custom textures, `tex1_<w>x<h>_<hash>_<format>.png` |
 | `feature` | `feature` | the mod needs this addition of the port: `skip_cutscenes`, `skip_notifications`, `character_search`, `added_characters` |
@@ -76,6 +78,9 @@ The package form, how the port serves files from zips, the tool, the tests.
   there, and without a look, it shows the icon of `like`. `fields` changes single values of its row in the character table
   (rank, race, stats, pose, ...). `moves`: `[{"move": "0x<general move id>", "level": 10}]`, at most 16, in place of all the moves `like`
   learns; one without any moves (`[]`) learns none. EX fusions learn none in the game.
+* Everybody the player owns can show up on the ship, a mod's characters too, at most four at a time. Each has one line: `ship_line` of the `character`, else the
+  one of `like`. `{"key": "gohan", "type": "ship_line", "character": "0x100", "text": "I'm hungry..."}` is for somebody who isn't in the package. The bubble has
+  4 lines: your own line breaks stay if no line has more than 36 letters, else the port breaks the text after 33. No `<`. Ports before 0.3.2-dev-2 don't know either field.
 * `skill`, `rank` (C, B, A, S, G) and `energy` of a fusion may be left out if the game has a fusion with the same result, or with `like` as
   the result; otherwise the package must give them.
 * A character can be in at most 344 EX fusions, the created hero in 2496 (688 in other versions than the American game with its update). The
@@ -127,14 +132,50 @@ A **transformation** is a Special Move its characters have in every battle, on t
  "scene": "files/wave.jarc", "sounds_of": "spc_as_0380", "characters": [{"character": "0x100", "level": 10}]}
 ```
 A **move** is a special move: `like` makes a new one that starts as a copy of a move of the game, `replace` changes the game's. The id is `ex_skill_param.bin` +A0.
-* `characters` (up to 32, at least one for a new move) have it in every battle on top of what they equipped, as with a transformation; the save doesn't
+* `characters` (up to 64, at least one for a new move) have it in every battle on top of what they equipped, as with a transformation; the save doesn't
   change, so nothing is lost when the mod goes. A fighter has room for 7 moves, what doesn't fit is left out. Up to 64 moves of all mods can have `characters`.
 * `name`, `description` (first line: who it is for), `energy` (Ki, 0 to 10), `power` (0 to 9999, the game's go to about 1000), `effect` (a row of
   `ailment_param.bin`, 0 none). `fields`: other bytes of its row from 0xAC on, as in `rows`. What is left out stays as it is in the game.
 * `scene`: the film of the move, a `.jarc` like those in `special/`. It gets a name of its own in the game, no file is replaced. `sounds_of` is the scene of
   the game whose sounds it uses (default: the one the move had). DBFusions-Studio makes these files.
 * In multiplayer battles only moves that everyone in the room has are given, film included.
+* `needs`: [what has to be done first](#what-has-to-be-done-first).
 * New in 0.3.2-dev-1, together with `scene` of a transformation: older versions refuse the whole mod.
+
+#### Moves that are learned
+`"learned": "slot"` makes a new move one that is taught into one of the three slots, like the game's, instead of one that is there in every
+battle (`"always"`, the default). Only with `like`.
+
+```json
+{"key": "wave", "type": "move", "like": "0x9d52f93f", "learned": "slot", "chance": 15, "characters": [{"character": "0x100", "level": 10}]}
+```
+* `characters` are those who can be taught it, `level` is the level it takes. At most 32, as above.
+* `chance`: 0 to 100, default 15 (the game uses 10, 15 and 20): how likely a ring out is to give it to the player.
+* Getting it: each move is put into the Special Move Storage once, as grade C, the first time a save is opened with the mod (a new game gets it at
+  the next start, and with a full storage a later start tries again). Better grades come from ring outs. Teaching, forgetting and storing are the
+  game's own pages. It is not in the Special Move Machine or in encounters, and StreetPass neither sends nor takes it.
+* Its versions have the grades of the move it is like.
+* The save's four files never hold it, it is in `ex.jprm` ([saves](saves.md)). While the mod is off the slot is empty; the move comes back with the mod.
+* On a 3DS (`console/`) it is a move that is always there.
+* New in 0.3.2-dev-2: older versions refuse the whole mod.
+
+#### Two moves that make a third
+When two characters do an EX fusion and each has one move of a pair in a slot, the game offers a third move on the page after it: Illusion Thunder and
+Full Power Special Beam Cannon make Illusion Beam Cannon. The game has 30 such pairs.
+
+```json
+{"key": "big_beam", "type": "move_fusion", "result": "@wave", "first": "0x9d52f93f", "second": "0xa04a66db"}
+```
+* A pair the game has (in either order) makes this `result` instead, any other pair is new. `"result": "none"`: the two make nothing any more.
+* All three are general move ids, `"@key"` of a `move` in the package, or `"@<mod id>/<key>"` of a new move of a needed mod. They have to be
+  moves that go into slots, so a new one needs `"learned": "slot"` or `"fusion"`.
+* `"learned": "fusion"` is for a move that is only made this way: as `"slot"`, but the player gets none in the storage and `characters` may be left out.
+  Whoever is in `characters` can be taught it too. `chance` is as with `"slot"`; `needs` are not possible.
+* The result is offered as grade C. It can also be taught to the fused character later, when one of the two can learn the first move and the other the second.
+* A fusion that exists already gets nothing by itself: the page comes when the EX fusion is made.
+* In multiplayer battles the pairs matter only for "Mimicry", which goes by the game's own there. So mods with other pairs can play together.
+* On a 3DS the `result` can't be a move of a mod.
+* New in 0.3.2-dev-2, together with `"learned": "fusion"`: older versions refuse the whole mod.
 
 A **battle_fusion** gives both characters the move "Fusion" when they are in the same team. After 3 turns, or when the battle ends, they split.
 * `result` is a real character of its own, so its stats decide how strong the fusion is. Usually a new `character` in the same package.
@@ -142,6 +183,52 @@ A **battle_fusion** gives both characters the move "Fusion" when they are in the
   **version** of the move (`ex_skill_equip_param.bin` +4). Versions have ranks from C to G and bonuses that go with them, and the game's own
   fusions climb through them. A general move id also works, but then the fighter always gets the first version, rank C, the weakest.
 * `move`: another fusion move than the normal one, `0x28bee6b1`.
+
+### How the player gets a character
+Without any of these a new character can be got the way the one it is like is: recruited in a battle under the same condition, if that one can be.
+They can be combined, and all but `join` also work with `replace`, for one of the game's characters.
+
+| Field | What happens |
+|---|---|
+| `"join": "automatic"` | joins on the title screen, at once or when its `needs` are met |
+| `"recruit": {"after": [{"type": "sub_event", "value": "0x573AD5FB"}], "chance": 50}` | can be recruited with the recruiting attack (Zenkai attack) in a battle. `after`: up to two missions that have to be done first, both (`story_event`, `sub_event`); `chance`: 1 to 100 percent, missing = as the one it is like, or if that one has none, what is usual for its rank (C 100, B 75, A 50, S 25, G 12). `true` = at once, `false` = never |
+| `"reward": {"type": "sub_event", "value": "0xBC9095E9"}` | a mission gives it, and its result screen shows it. The game's missions give three things at most; one that is full is refused (the log says so) |
+| `"appears": {"with": "0x250"}` | fights in the open world wherever this character of the game does |
+| an `ex_fusion` with it as `result` | made in the EX fusion machine |
+
+* **Who can be recruited now and isn't owned also turns up on the Ziku-kan Radar by itself**, so a new character with `recruit` can always be met. `appears`
+  puts it into the world too. There are at most five in a fight, so somebody makes room: never the one the field shows, never a character who would then be nowhere
+  else. If nobody can, the package is refused. To be won over there it needs `recruit` as well.
+* A player who did the mission before the mod was there doesn't get its `reward` any more. For them, `"join": "automatic"` with the mission in `needs` is better.
+* `recruit: false` keeps a copy of a recruitable character out of the radar, for somebody who should only come from a fusion.
+
+#### What has to be done first
+`needs` of a `transformation`, a `move` with `characters` or a `character` with `"join": "automatic"`: 1 to 6 things, **all** of them have to be met, on top of
+the `level` in `characters`.
+```json
+"needs": [{"type": "story_event", "value": "0x0CD2B854"}, {"type": "knows", "value": "0x358B3033"}, {"type": "hp_below", "value": 50}]
+```
+| `type` | `value` | For a character that joins |
+|---|---|---|
+| `story_event`, `sub_event` | the id of a main or side mission that is done, as in the conditions of an EX fusion | yes |
+| `has_ally`, `defeated` | a character who was recruited, or beaten in a battle | yes |
+| `fused` | a character whose EX fusion has been made | yes |
+| `allies_over` | at least so many recruited characters | yes |
+| `training` | a line of the Training List, from 0 to 117 | yes |
+| `count` | `{"of": "ring_outs", "at_least": 100}`, of: `wishes`, `red_energy`, `blue_energy`, `purple_energy`, `yellow_energy`, `green_energy`, `battles_won`, `sub_missions`, `ex_fusions`, `allies_recruited`, `ring_outs`, `knockouts`, `damage_dealt`, `special_moves_used`, `support_attacks`, `ultra_fusions` | yes |
+| `rank` | `C`, `B`, `A`, `S` or `G`: the character's own rank, or a higher one | |
+| `knows` | a move the character has: its general id (`0x358B3033` is Super Saiyan), or `@` and the key of a move or transformation of the same package | |
+| `in_form` | `super_saiyan`, or `@` and the key of a transformation of the same package: only while in it | |
+| `hp_below` | 1 to 99: only with less than so many percent of the health | |
+
+* A transformation or move is there from the first battle after everything is done; a character joins the next time the title screen is shown. Nothing is
+  saved for it, so a save that has done it all already gets it at once.
+* `in_form` and `hp_below` are asked during the battle: until then the move can't be chosen. They are not for a move that is taught into a slot. With
+  `replace` they count for everybody who has that move.
+* Needs about the player's progress don't count for enemies, and in battles with other players they count as met for everybody: each game only knows
+  the progress of its own player.
+* A mission that even a finished game never marks as done (main 51, 53, 54 and 124 to 129, side 67 and 76) is refused.
+* Older versions refuse the whole mod, and it can't be put on a 3DS yet.
 
 ### `last_start.json`
 `<data>/mods/last_start.json` is written by the game at each start: which mods it left out and why. The loader shows it at the mod.
@@ -194,7 +281,7 @@ and the file stays as it is.
 | File | What |
 |---|---|
 | `characters.rs` | new characters and EX fusions |
-| `moves.rs` | special moves: rows in the game's tables, their films, and who has them in battle |
+| `moves.rs` | special moves: rows in the game's tables, their films, and who has them in battle or can be taught them |
 | `battle.rs` | transformations and fusions in battle: rows in the game's tables, and what `mods/battle_forms` needs to know |
 | `messages.rs` | adds names and profiles to the game's texts |
 | `parts.rs` | new parts, looks and rows: gives the numbers, changes the tables |

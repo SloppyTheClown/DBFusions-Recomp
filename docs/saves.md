@@ -5,7 +5,11 @@ The port keeps saves readable by the unmodded game. `user/savedata/00040000001AA
 | File | What |
 |---|---|
 | `system.jprm`, `game.jprm`, `character.jprm`, `network.jprm` | the game's own four files, in the original size and layout, with only values the unmodded game knows |
-| `ex.jprm` | everything that needs mods: added characters, teams with them, their "seen" marks, and which characters the hero fused with beyond the 352 the game has marks for, and the stored Special Moves after the first 30. Only there if the save has such things |
+| `ex.jprm` | everything that needs mods: added characters, teams with them, their "seen" marks, and which characters the hero fused with beyond the 352 the game has marks for, and the stored Special Moves after the first 30, and the moves of mods in slots and the storage. Only there if the save has such things |
+
+Moves of mods that are learned into a slot ([mod packages](mod-packages.md)) are never in the four files: there the slot is empty and the
+storage lacks them. With the mod they come back. If you filled the slot in the meantime, the move goes into the storage instead, and if that is
+full it waits in `ex.jprm`. While the mod is off, what belongs to it is kept there too.
 
 A value the unmodded game can't hold keeps its last compatible value in the four files. Loading with the mods puts the real one back.
 
@@ -45,9 +49,12 @@ back into the save folder and `slots.json` into the data folder, **both from the
 * An `ex.jprm` that is damaged, newer than the port, or from another save is not used. It is renamed to `ex_unused.jprm` when a new one has to be written.
 * A save from before this change (only the 2048-character build made incompatible ones) is split when it is first loaded. The original is kept in
   `user/savedata/00040000001AA900.before_split/`.
+* `user/savedata_work/<folder of the game>.versions` notes how the moves of mods were numbered at the last start, for a save that reached the
+  save folder before it was split.
 * `user/savedata_work/` is the copy the running game uses. It is made again from the files above at each start, so don't edit or copy it.
 * The log has lines starting with `save:` that say what was done.
 
 ## For developers
 `loader/ex_save.rs` does the work in the port, hooked in by the `0006` patch in `runtime/zakuro_patches/`. `modkit/ex_save.py` does the same as a command line tool
-(`split`, `join`, `check`) and describes the format. Both must give the same bytes: `tests/ex_save_port_test.py` compares them.
+(`split`, `join`, `check`) and describes the format. Both must give the same bytes: `tests/ex_save_port_test.py` compares them, and
+`tests/ex_save_learned_test.py` for the moves of mods (`--versions`: a file with their numbers).

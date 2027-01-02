@@ -11,6 +11,7 @@ use serde::Deserialize;
 use super::characters::{row_with, BASE, BASE_ROW, UNUSED_FILLER};
 use super::moves::OwnScene;
 use super::parts::{crc32, put_word, resolve, whole, word, Ids, Tables, Value, NO_PART, SHOWN, SHOWN_ROW};
+use super::unlocks::{Known, Of, Unlock};
 use super::CpkFile;
 
 /// the pairs that can fuse in a battle: the two, the result, the result of the stronger move, the move, then the result's
@@ -68,7 +69,8 @@ pub const MOST_ENERGY: u32 = 10;
 /// what fits over a fighter's head
 const LONGEST_LABEL: usize = 8;
 /// what battle_forms.c has room for
-pub const MOST_LEARNERS: usize = 32;
+/// Kamehameha has the most users of the game's moves, 34
+pub const MOST_LEARNERS: usize = 64;
 const MOST_STOPS: usize = 12;
 /// of a gradient's round; faster would only flicker
 const ROUND_SECONDS: std::ops::RangeInclusive<f32> = 0.2..=60.0;
@@ -137,6 +139,8 @@ pub struct Form {
     pub aura_effect: Option<Value>,
     pub scene: Option<OwnScene>,
     pub learners: Vec<Learner>,
+    /// what else has to be done before they have it
+    pub needs: Vec<Unlock>,
 }
 
 /// colours that aura and body run through, round and round
@@ -381,7 +385,8 @@ impl Tables {
         Ok(())
     }
 
-    pub fn change_form(&mut self, owner: &str, title: &str, form: &Form, ids: &Ids) -> Result<Option<CpkFile>, String> {
+    pub fn change_form(&mut self, owner: &str, title: &str, form: &Form, known: &Known) -> Result<Option<CpkFile>, String> {
+        let ids = known.ids;
         let level = self.made.forms.len() + 1;
         let Some(&id) = UNUSED_FORMS.get(level - 1) else {
             return Err(format!("the game has room for {} transformations, the mods above it have them all", UNUSED_FORMS.len()));
@@ -458,6 +463,7 @@ impl Tables {
 
         log::info!("mods: {title}: {} is transformation {level} of {}", form.key, UNUSED_FORMS.len());
         self.made.forms.push(text);
+        self.note_needs(id, &form.needs, Of::Battle, known)?;
         // a transformation is a move too, it can have a film of its own
         let Some(scene) = &form.scene else { return Ok(None) };
         let row = self.rows(MOVES, MOVE_ROW)?.chunks_exact(MOVE_ROW).position(|row| word(row, MOVE_IDS[0]) == id).ok_or("its move is gone")?;
@@ -499,6 +505,7 @@ mod tests {
             aura_effect: None,
             scene: None,
             learners: Vec::new(),
+            needs: Vec::new(),
         }
     }
 

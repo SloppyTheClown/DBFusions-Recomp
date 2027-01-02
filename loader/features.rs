@@ -97,6 +97,20 @@ pub fn set_join(ids: &[u32]) {
     set_variable(JOIN_VARIABLE, &join_variable(ids));
 }
 
+/// "4580:MB944DD53,C18-100;4581:..." for joins.step of the cheat library (runtime/scripts.rs)
+pub const JOIN_NEEDS_VARIABLE: &str = "FUSIONS_JOIN_NEEDS";
+
+pub(super) fn set_join_needs(needs: &[(u32, String)]) {
+    set_variable(JOIN_NEEDS_VARIABLE, &needs.iter().map(|(id, text)| format!("{id:X}:{text}")).collect::<Vec<_>>().join(";"));
+}
+
+/// the game's code (mods/unlock_needs/unlock_needs.c) reads what has to be done before somebody has a form or move from this (unlocks.rs)
+const NEEDS_VARIABLE: &str = "FUSIONS_NEEDS";
+
+pub(super) fn set_needs(needs: &[String]) {
+    set_variable(NEEDS_VARIABLE, &needs.join(";"));
+}
+
 /// the game's code (mods/battle_forms/battle_forms.c) reads the transformations of mods from this
 const FORMS_VARIABLE: &str = "FUSIONS_FORMS";
 
@@ -110,6 +124,20 @@ const MOVES_VARIABLE: &str = "FUSIONS_MOVES";
 
 pub(super) fn set_moves(moves: &[String]) {
     set_variable(MOVES_VARIABLE, &moves.join(";"));
+}
+
+/// and those they can be taught, mods/learned_moves/learned_moves.c and mods/move_learners read them
+const LEARNED_VARIABLE: &str = "FUSIONS_LEARNED";
+
+pub(super) fn set_learned(moves: &[String]) {
+    set_variable(LEARNED_VARIABLE, &moves.join(";"));
+}
+
+/// what the game makes of the pairs of moves that mods changed, mods/move_fusions reads it (move_fusions.rs)
+const MIXED_VARIABLE: &str = "FUSIONS_MIXED";
+
+pub(super) fn set_mixed(pairs: &[String]) {
+    set_variable(MIXED_VARIABLE, &pairs.join(";"));
 }
 
 /// for the game's code

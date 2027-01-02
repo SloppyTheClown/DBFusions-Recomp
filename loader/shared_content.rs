@@ -39,7 +39,8 @@ const LONGEST_TEXT: usize = super::features::LONGEST_VALUE;
 /// when nobody can tell what is the same: no team and no transformation is shared
 const NOTHING_SHARED: Entry = Entry { kind: Kind::Rules, id: 0, other: 0, same: (0, 0), hash: 0 };
 /// files that decide a battle as a whole: when one of these differs nothing can be shared
-const RULES: [&str; 17] = [
+/// the pairs of moves that make a third one are left out: in a battle with others mods/move_fusions answers with the game's own
+const RULES: [&str; 16] = [
     "battle/pac/act_battle_param.bin",
     "battle/pac/attack_blow_param.bin",
     "battle/pac/attack_param.bin",
@@ -47,7 +48,6 @@ const RULES: [&str; 17] = [
     "battle/pac/big_boss_param.bin",
     "battle/pac/btl_rule_param.bin",
     "battle/pac/chara_param.bin",
-    "battle/pac/ex_skill_fusion_param.bin",
     "battle/pac/ex_skill_locate_0.bin",
     "battle/pac/maxi_battle_param.bin",
     "battle/pac/shot_param.bin",
@@ -103,7 +103,7 @@ static NAMES: Mutex<Names> = Mutex::new(Names::new());
 static OWN: Mutex<Content> = Mutex::new(Content::new());
 /// the transformations of the mods that are on, as FUSIONS_FORMS has them
 static FORMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// the moves the mods give to characters in battles, as FUSIONS_MOVES has them
+/// the moves the mods give to characters, as FUSIONS_MOVES and FUSIONS_LEARNED have them, and behind a "?" what they need (unlocks.rs)
 static GIVEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// the content of the game that runs
@@ -111,7 +111,17 @@ pub fn own() -> Content {
     OWN.lock().unwrap_or_else(|lost| lost.into_inner()).clone()
 }
 
-pub(super) fn set_forms(forms: Vec<String>, given: Vec<String>) {
+/// needs: as FUSIONS_NEEDS has them
+pub(super) fn set_forms(forms: Vec<String>, given: Vec<String>, needs: &[String]) {
+    // "<level>,<move>,..." and "<move>,<row>:..."
+    let with = |text: String, place: usize| {
+        let id = text.split([',', ':']).nth(place).unwrap_or_default();
+        match needs.iter().find(|need| need.split_once(':').is_some_and(|(of, _)| of == id)) {
+            Some(need) => format!("{text}?{}", super::unlocks::shared_text(need)),
+            None => text,
+        }
+    };
+    let (forms, given): (Vec<_>, Vec<_>) = (forms.into_iter().map(|text| with(text, 1)).collect(), given.into_iter().map(|text| with(text, 0)).collect());
     *GIVEN.lock().unwrap_or_else(|lost| lost.into_inner()) = given;
     *FORMS.lock().unwrap_or_else(|lost| lost.into_inner()) = forms;
 }
@@ -171,7 +181,8 @@ fn name_at(at: usize) -> Range<usize> {
     at..at + 4
 }
 
-/// what root.jarc has that the game's own doesn't; forms: the transformations of mods, as FUSIONS_FORMS has them, given: the moves in FUSIONS_MOVES
+/// what root.jarc has that the game's own doesn't; forms: the transformations of mods, as FUSIONS_FORMS has them, given: the moves in
+/// FUSIONS_MOVES and FUSIONS_LEARNED
 pub fn compare(original: &[u8], changed: &[u8], forms: &[String], given: &[String], names: &Names) -> Result<Content, String> {
     let both = |path: &str| -> Result<Option<(&[u8], &[u8])>, String> {
         let pair = (jarc::find(original, path)?.unwrap_or_default(), jarc::find(changed, path)?.unwrap_or_default());
@@ -235,6 +246,10 @@ pub fn compare(original: &[u8], changed: &[u8], forms: &[String], given: &[Strin
     for text in given {
         let Some((row, who)) = text.split_once(',').and_then(|(_, rest)| rest.split_once(':')) else { continue };
         let Ok(row) = row.parse() else { continue };
+        let (who, needs) = who.split_once('?').unwrap_or((who, ""));
+        if !needs.is_empty() {
+            found.add(Kind::Move, row, 0, needs.as_bytes());
+        }
         for (character, level) in who.split(',').filter_map(|one| one.split_once('@')) {
             let character = u32::from_str_radix(character, 16).map_or(0, |id| everywhere(names, id));
             found.add(Kind::Move, row, 0, format!("{character:X}@{level},").as_bytes());

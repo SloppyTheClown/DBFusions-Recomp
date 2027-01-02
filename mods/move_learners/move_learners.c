@@ -71,8 +71,32 @@ static Rows rows_of(Context *ctx, uint32_t object) {
     return rows;
 }
 
-/* those with the move in their own row */
+/* where FUSIONS_LEARNED has a move of a mod that characters are taught (mods/learned_moves): "move,row:character@level,...;..." */
+static const char *from_mod(uint32_t move) {
+    for (const char *at = getenv("FUSIONS_LEARNED"); at && *at;) {
+        if (strtoul(at, NULL, 16) == move) return at;
+        at = strchr(at, ';');
+        if (at) at++;
+    }
+    return NULL;
+}
+
+/* those a mod names for its move */
+static void add_named(Ids *ids, const char *text) {
+    for (const char *at = strchr(text, ':'); at && (*at == ':' || *at == ',');) {
+        char *end;
+        uint32_t id = strtoul(at + 1, &end, 16) & ID_MASK;
+        if (*end != '@') break;
+        ids->special |= special(id);
+        add(ids, id);
+        at = end + strcspn(end, ",;");
+    }
+}
+
+/* those with the move in their own row, and those a mod names */
 static void add_learners(Context *ctx, Ids *ids, Rows learners, uint32_t move) {
+    const char *named = from_mod(move);
+    if (named) add_named(ids, named);
     for (uint32_t i = 0, row = learners.at; i < learners.count; i++, row += LEARNER_SIZE)
         for (int k = 0; k < LEARNER_MOVE_COUNT; k++)
             if (mem_read32(ctx, row + LEARNER_MOVES + k * 8) == move) {
@@ -93,8 +117,10 @@ static void add_fusions(Context *ctx, Ids *ids, Rows fusions) {
     }
 }
 
-/* 0 when the tables are not as expected; then the game does it all */
+/* 0 when the tables are not as expected or say nothing about the move; then the game does it all */
 static int find_learners(Context *ctx, uint32_t characters, uint32_t move) {
+    /* then mods/learned_moves knows, and is asked for everybody */
+    if (from_mod(move)) return 0;
     Rows learners = rows_of(ctx, mem_read32(ctx, characters + CHARACTERS_LEARNERS));
     if (!learners.at || learners.count > ROWS_MOST) return 0;
     if (made.move == move && made.characters == characters && made.rows == learners.at && made.count == learners.count && made.asked++ < ASKED_MOST)

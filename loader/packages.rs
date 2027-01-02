@@ -26,6 +26,8 @@ pub mod avatars;
 pub mod battle;
 #[path = "characters.rs"]
 pub mod characters;
+#[path = "recruits.rs"]
+pub mod recruits;
 #[path = "character_editor.rs"]
 pub mod character_editor;
 #[path = "character_preview.rs"]
@@ -58,6 +60,8 @@ pub mod portraits;
 pub mod profiles;
 #[path = "moves.rs"]
 mod moves;
+#[path = "move_fusions.rs"]
+pub mod move_fusions;
 #[path = "recipes.rs"]
 pub mod recipes;
 #[path = "mod_converter.rs"]
@@ -68,15 +72,22 @@ pub mod session;
 pub mod given_files;
 #[path = "shared_content.rs"]
 pub mod shared_content;
+#[path = "ship_lines.rs"]
+pub mod ship_lines;
 #[path = "textures.rs"]
 mod textures;
+#[path = "unlocks.rs"]
+pub mod unlocks;
 
 use battle::{BattleFusion, Form, Hair, Learner};
 use character_editor::JOIN_AUTOMATIC;
 pub use characters::names_of_mods;
 use characters::{Character, Condition, Energy, Fusion, Learned, OwnLook, Rank};
-use moves::{Move, OwnScene};
+use move_fusions::MoveFusion;
+use moves::{Learning, Move, OwnScene};
 use parts::{Changes, Creation, Field, Kind, Look, Part, Row, Rows, Tables, Value};
+use ship_lines::ShipLine;
+use unlocks::{needs_of, Unlock};
 
 /// the title id of the game the packages are for: Dragon Ball Fusions, of the player's region
 pub use crate::version::game;
@@ -96,6 +107,17 @@ static NEW_CHARACTERS: AtomicBool = AtomicBool::new(false);
 /// do the packages in use have characters the unmodded game doesn't know? the save code (ex_save.rs) asks
 pub fn bring_characters() -> bool {
     NEW_CHARACTERS.load(Ordering::Relaxed)
+}
+
+static LEARNED: Mutex<Vec<crate::ex_save::Version>> = Mutex::new(Vec::new());
+
+/// the versions of moves that mods' characters learn into slots, as the tables of this start number them: the save code asks
+pub fn learned_versions() -> Vec<crate::ex_save::Version> {
+    LEARNED.lock().unwrap_or_else(|lost| lost.into_inner()).clone()
+}
+
+fn set_learned_versions(versions: Vec<crate::ex_save::Version>) {
+    *LEARNED.lock().unwrap_or_else(|lost| lost.into_inner()) = versions;
 }
 
 /// mod.json, a field this version doesn't know means the package needs a newer one
@@ -200,7 +222,19 @@ enum Item {
         moves: Option<Vec<Learned>>,
         /// how it joins the party: "automatic" = on the title screen, like an update's reward; missing = the Character List only
         join: Option<String>,
+        /// with "join": what has to be done before it joins (unlocks.rs)
+        needs: Option<Vec<Unlock>>,
+        /// can it be recruited in battles, when and how likely; missing = as the one it is like (recruits.rs)
+        recruit: Option<recruits::Recruit>,
+        /// a mission that gives it
+        reward: Option<Unlock>,
+        /// in fights of the open world
+        appears: Option<recruits::Appears>,
+        /// what it says on the ship, missing = as the one it is like (ship_lines.rs)
+        ship_line: Option<String>,
     },
+    /// what one of the game's characters, or another mod's, says on the ship
+    ShipLine { key: String, character: Value, text: String },
     /// what two characters become; instead of what the game has for the two, if it has something
     ExFusion {
         key: String,
@@ -268,6 +302,8 @@ enum Item {
         scene: Option<String>,
         sounds_of: Option<String>,
         characters: Vec<Learner>,
+        /// what has to be done before they have it, all of it (unlocks.rs)
+        needs: Option<Vec<Unlock>>,
     },
     /// a special move: a new one that starts as a copy of one of the game's ("like"), or changes to one ("replace")
     Move {
@@ -286,10 +322,19 @@ enum Item {
         fields: Vec<Field>,
         scene: Option<String>,
         sounds_of: Option<String>,
-        /// who has it in battles, on top of their own moves
+        /// who has it in battles, on top of their own moves; with "learned": "slot" or "fusion" who can be taught it
         #[serde(default)]
         characters: Vec<Learner>,
+        /// missing = "always"
+        learned: Option<Learning>,
+        /// percent that a ring out gives it, only with "slot" or "fusion"
+        chance: Option<u32>,
+        /// what has to be done before they have it, or can be taught it
+        needs: Option<Vec<Unlock>>,
     },
+    /// what two special moves make when each of two characters who do an EX fusion has one of them; instead of what the game makes of them
+    /// result: a move, or "none" (move_fusions.rs)
+    MoveFusion { key: String, result: Value, first: Value, second: Value },
     /// a created character that the mod loader can put into the save, nothing by itself
     Avatar { key: String, name: String, file: String },
     /// a picture of a texture pack, known by its name
@@ -567,8 +612,9 @@ impl LastStart {
 /// read_game: a file of the game's CPKs before the packages
 pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<CpkFile> {
     NEW_CHARACTERS.store(false, Ordering::Relaxed);
-    shared_content::set_forms(Vec::new(), Vec::new());
+    shared_content::set_forms(Vec::new(), Vec::new(), &[]);
     shared_content::set_names(Default::default());
+    set_learned_versions(Vec::new());
     if program_id != game() {
         return Vec::new();
     }
@@ -691,13 +737,21 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
     }
     // the port gives them on the title screen (runtime/scripts.rs, joins.step of the cheat library)
     features::set_join(tables.as_ref().map_or(&[][..], |tables| &tables.joins));
+    features::set_join_needs(tables.as_ref().map_or(&[][..], |tables| &tables.made.join_needs));
     characters::set_names_of_mods(tables.as_ref().map_or_else(Default::default, |tables| tables.made.names.clone()));
     // who gets which transformation, for mods/battle_forms
     let forms = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.forms.clone());
     features::set_forms(&forms);
     let moves = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.moves.clone());
     features::set_moves(&moves);
-    shared_content::set_forms(forms, moves);
+    let learned = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.learned.clone());
+    features::set_learned(&learned);
+    let needs = tables.as_ref().map_or_else(Vec::new, |tables| tables.made.needs.clone());
+    features::set_needs(&needs);
+    features::set_mixed(&tables.as_ref().map_or_else(Vec::new, |tables| tables.changed_move_fusions()));
+    set_learned_versions(tables.as_ref().map_or_else(Vec::new, |tables| tables.made.versions.clone()));
+    // others in a room compare both kinds the same way
+    shared_content::set_forms(forms, [moves, learned].concat(), &needs);
     shared_content::set_names(who_is_who);
     match tables.map_or(Ok(Vec::new()), |tables| tables.finish()) {
         // whatever a package had for them is in there
@@ -710,7 +764,12 @@ pub fn load(data_dir: &Path, program_id: u64, read_game: &dyn Fn(&str) -> Option
             NEW_CHARACTERS.store(false, Ordering::Relaxed);
             features::set_forms(&[]);
             features::set_moves(&[]);
-            shared_content::set_forms(Vec::new(), Vec::new());
+            features::set_learned(&[]);
+            features::set_needs(&[]);
+            features::set_mixed(&[]);
+            features::set_join_needs(&[]);
+            set_learned_versions(Vec::new());
+            shared_content::set_forms(Vec::new(), Vec::new(), &[]);
             shared_content::set_names(Default::default());
             log::error!("mods: no parts, looks, rows, characters, fusions, transformations and moves, they can't be put together: {error}");
             for (package, state) in in_tables {
@@ -765,7 +824,8 @@ fn tables(
             None => read_game(path),
         }
     };
-    let has_texts = packages.iter().any(|package| !package.changes.characters.is_empty() || !package.changes.forms.is_empty() || !package.changes.moves.is_empty());
+    let has_speakers = packages.iter().any(|package| !package.changes.characters.is_empty() || !package.changes.ship_lines.is_empty());
+    let has_texts = has_speakers || packages.iter().any(|package| !package.changes.forms.is_empty() || !package.changes.moves.is_empty());
     let system = if has_texts { archive(parts::SYSTEM) } else { None };
     let mut tables = Tables::new(archive(parts::ROOT)?, system, data_dir, pictures);
     if has_texts {
@@ -773,6 +833,12 @@ fn tables(
     }
     let others = parts::OTHER_ROOTS.into_iter();
     tables.other_roots = others.filter_map(|(language, path)| Some((language, (path, archive(path)?)))).collect();
+    if packages.iter().flat_map(|package| &package.changes.characters).any(|character| character.ways.in_field()) {
+        tables.field = recruits::ARCHIVES.into_iter().filter_map(|path| Some((path, archive(path)?))).collect();
+    }
+    if has_speakers {
+        tables.ship_archives = ship_lines::ARCHIVES.into_iter().filter_map(|path| Some((path, archive(path)?))).collect();
+    }
     Some(tables)
 }
 
@@ -941,10 +1007,12 @@ fn read(path: &Path) -> Result<Package, String> {
         | Item::Look { key, .. }
         | Item::Rows { key, .. }
         | Item::Character { key, .. }
+        | Item::ShipLine { key, .. }
         | Item::ExFusion { key, .. }
         | Item::BattleFusion { key, .. }
         | Item::Transformation { key, .. }
         | Item::Move { key, .. }
+        | Item::MoveFusion { key, .. }
         | Item::Avatar { key, .. }
         | Item::Texture { key, .. }
         | Item::Feature { key, .. }) = &item;
@@ -989,12 +1057,23 @@ fn read(path: &Path) -> Result<Package, String> {
                 changes.looks.push(Look { key, character, file, parts });
             }
             Item::Rows { key, table, rows } => changes.rows.push(Rows { key, table, rows }),
-            Item::Character { key, like, replace, name, full_name, description, icon, look, listed, fields, moves, join } => {
+            Item::Character {
+                key, like, replace, name, full_name, description, icon, look, listed, fields, moves, join, needs, recruit, reward, appears, ship_line,
+            } => {
+                let ways = recruits::Ways { recruit, reward, appears };
+                recruits::check(&key, &ways)?;
                 let join = match join.as_deref() {
                     None => false,
                     Some(JOIN_AUTOMATIC) => true,
                     Some(other) => return Err(format!("{key}: \"join\" can only be \"{JOIN_AUTOMATIC}\", not {other:?}")),
                 };
+                if needs.is_some() && !join {
+                    return Err(format!("{key}: \"needs\" are for a character with \"join\": \"{JOIN_AUTOMATIC}\", an EX fusion has \"conditions\""));
+                }
+                let needs = needs_of(&key, needs)?;
+                if let Some(text) = &ship_line {
+                    ship_lines::fit(text).map_err(|error| format!("{key}: {error}"))?;
+                }
                 let icon = match icon {
                     Some(file) => Some(zipped(&file)? as Arc<dyn FileData>),
                     None => None,
@@ -1006,7 +1085,12 @@ fn read(path: &Path) -> Result<Package, String> {
                     }
                     None => None,
                 };
-                changes.characters.push(Character { key, like, replace, name, full_name, description, icon, look, listed, fields, moves, join });
+                #[rustfmt::skip]
+                changes.characters.push(Character { key, like, replace, name, full_name, description, icon, look, listed, fields, moves, join, needs, ship_line, ways });
+            }
+            Item::ShipLine { key, character, text } => {
+                ship_lines::fit(&text).map_err(|error| format!("{key}: {error}"))?;
+                changes.ship_lines.push(ShipLine { key, character, text });
             }
             Item::ExFusion { key, result, first, second, skill, rank, energy, conditions } => {
                 changes.fusions.push(Fusion { key, result, first, second, skill, rank, energy, conditions });
@@ -1017,16 +1101,22 @@ fn read(path: &Path) -> Result<Package, String> {
             #[rustfmt::skip]
             Item::Transformation {
                 key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow,
-                gradient, part_changes, colors, aura_effect, scene, sounds_of, characters: learners,
+                gradient, part_changes, colors, aura_effect, scene, sounds_of, characters: learners, needs,
             } => changes.forms.push(Form {
+                needs: needs_of(&key, needs)?,
                 scene: own_scene(&key, scene.map(|file| zipped(&file)).transpose()?, sounds_of)?,
                 key, name, description, label, boost, speed, turns, energy, hair, hair_color, hair_color_2, eyes, aura, glow, rainbow,
                 gradient, part_changes, colors, aura_effect, learners,
             }),
-            Item::Move { key, like, replace, name, description, energy, power, effect, fields, scene, sounds_of, characters: learners } => {
+            #[rustfmt::skip]
+            Item::Move {
+                key, like, replace, name, description, energy, power, effect, fields, scene, sounds_of, characters: learners, learned, chance, needs,
+            } => {
+                let needs = needs_of(&key, needs)?;
                 let scene = own_scene(&key, scene.map(|file| zipped(&file)).transpose()?, sounds_of)?;
-                changes.moves.push(Move { key, like, replace, name, description, energy, power, effect, fields, scene, learners });
+                changes.moves.push(Move { key, like, replace, name, description, energy, power, effect, fields, scene, learners, learned, chance, needs });
             }
+            Item::MoveFusion { key, result, first, second } => changes.move_fusions.push(MoveFusion { key, result, first, second }),
             Item::Avatar { key, name, file } => {
                 let avatar = zipped(&file)?;
                 if avatar.size as usize != avatars::AVATAR_SIZE {

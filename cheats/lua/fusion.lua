@@ -129,7 +129,7 @@ local function plan(arguments, heap)
     if id ~= NOBODY then
       local learns = {}
       with_character(arguments, heap, id, function(character)
-        for _, move in ipairs(moves) do learns[move.hash] = game.call(FUNCTION.can_learn, character, move.learnt_as) & 0xFF ~= 0 end
+        for _, move in ipairs(moves) do learns[move.hash] = game.call_changed(FUNCTION.can_learn, character, move.learnt_as) & 0xFF ~= 0 end
       end)
       if id == HERO_ALONE then id = HERO end
       with_character(arguments, heap, id, function(character)

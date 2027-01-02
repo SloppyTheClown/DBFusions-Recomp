@@ -2,7 +2,7 @@
 
     python retarget.py <map.tsv> <out dir> <file.c> ...
 
-Only the code changes, comments keep v2.2.0's addresses. Fails, writing nothing, when an address has no place in the other version
+Only the code changes, comments keep v2.2.0's addresses. A file with the line ONLY_HERE in it is left out. Fails, writing nothing, when an address has no place in the other version
 or two files hook the same function there.
 """
 import os
@@ -14,6 +14,8 @@ from address_map import AddressMap, addresses_in
 # other places in the game's structures: a version's value for a constant of the mods
 OFFSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "offsets.tsv")
 HOOK = re.compile(r"^RECOMP_OVERRIDE\((0x[0-9A-Fa-f]+)\)", re.M)
+# a mod that only v2.2.0 (USA) needs, such as one for its raised character limit
+ONLY_HERE = "/* retarget: only v2.2.0 (USA) */"
 COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 
 
@@ -46,7 +48,10 @@ def main():
     texts, bad, hooked = {}, [], {}
     unused = {name for name, _, _ in offsets_of(sys.argv[1])}
     for path in sys.argv[3:]:
-        text, lost = retarget(open(path, encoding="utf-8").read(), addresses)
+        source = open(path, encoding="utf-8").read()
+        if ONLY_HERE in source.splitlines():
+            continue
+        text, lost = retarget(source, addresses)
         for name, here, there in offsets_of(sys.argv[1]):
             text, times = re.subn(rf"\b{name} = 0x0*{here:X}\b", f"{name} = 0x{there:X}", text)
             if times:

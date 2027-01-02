@@ -9,10 +9,12 @@ every install, and a save manager such as Checkpoint does it too.
     set ARM_GCC_BIN=<bin folder of an arm-none-eabi gcc>
     python -X utf8 console/build_code.py <code.bin> <out folder> 0.2.0 --content <list> [--join <ids>] [--forms <text>] [--moves <text>] title_version show_added_characters ...
 
-`body_types` and `pose_options` need `game_texts` in the list, `skip_cutscene` needs `battle_speed`, `battle_forms` needs `shared_content`, `character_numbers` needs
+`body_types` and `pose_options` need `game_texts` in the list, `skip_cutscene` needs `battle_speed`, `battle_forms` needs `shared_content` and `unlock_needs`, `character_numbers` needs
 `character_hints`; a build without them stops with "undefined reference".
 
 Always give `ex_fusion_release` when a mod package has EX fusions: without it the game loses a fused character who is inside another fusion at the next load.
+
+Give `move_fusions` when one has pairs of moves that make a third one (`move_fusion`): without it the list of what a fused character can learn can run over.
 
 `--content` is the output of Zakuro's example `dump_romfs_file` (`loader/dump_romfs_file.rs`) for the game files that go with this code, `-` without mods. Its list says
 what the mods add; other players' programs compare it with theirs ([how](../mods/shared_content/README.md)).

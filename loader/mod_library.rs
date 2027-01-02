@@ -491,6 +491,7 @@ fn describe_item(item: &Item, entry: &Entry, slots: Option<&Slots>) -> Content {
             };
             content("Characters", name.as_ref().unwrap_or(key), note)
         }
+        Item::ShipLine { key, character, .. } => content("Lines on the ship", key, format!("of character {}", id_text(character))),
         Item::ExFusion { key, first, second, .. } => {
             content("EX fusions", key, format!("of {} and {}", id_text(first), id_text(second)))
         }
@@ -504,6 +505,9 @@ fn describe_item(item: &Item, entry: &Entry, slots: Option<&Slots>) -> Content {
             let what = replace.as_ref().map_or_else(|| "new".to_string(), |who| format!("changes move {}", id_text(who)));
             let who = if characters.is_empty() { String::new() } else { format!(", for {} in battles", count(characters.len(), "character")) };
             content("Special moves", name.as_ref().unwrap_or(key), what + &who)
+        }
+        Item::MoveFusion { key, result, first, second } => {
+            content("Moves from two others", key, format!("{} and {} make {}", id_text(first), id_text(second), id_text(result)))
         }
         Item::Avatar { name, .. } => content("Avatars", name, "can be put into your save".to_string()),
         Item::Texture { file, .. } => content("Textures", textures::name_of(file).unwrap_or(file), String::new()),
@@ -561,7 +565,14 @@ fn claims(item: &Item, choices: &BTreeMap<String, Place>) -> HashSet<String> {
             let is_own = pair.iter().any(|who| who.starts_with('@'));
             Some(format!("the in-battle fusion of {} and {}", pair[0], pair[1])).filter(|_| !is_own).into_iter().collect()
         }
-        Item::Character { replace: Some(who), name, full_name, description, icon, look, fields, moves, .. } => {
+        Item::MoveFusion { first, second, .. } => {
+            let mut pair = [id_text(first), id_text(second)];
+            pair.sort();
+            // a key is this mod's own, "@<mod>/<key>" is the same for everybody
+            let is_own = pair.iter().any(|which| which.starts_with('@') && !which.contains('/'));
+            Some(format!("what the moves {} and {} make", pair[0], pair[1])).filter(|_| !is_own).into_iter().collect()
+        }
+        Item::Character { replace: Some(who), name, full_name, description, icon, look, fields, moves, recruit, ship_line, .. } => {
             // full_name goes w/ name, it is the same name where there is more room
             let has = [
                 ("name", name.is_some()),
@@ -570,11 +581,14 @@ fn claims(item: &Item, choices: &BTreeMap<String, Place>) -> HashSet<String> {
                 ("icon", icon.is_some()),
                 ("look", look.is_some()),
                 ("moves", moves.is_some()),
+                ("ship line", ship_line.is_some()),
+                ("recruiting", recruit.is_some()),
             ];
             let texts = has.into_iter().filter(|(_, is_there)| *is_there).map(|(what, _)| format!("the {what} of character {}", id_text(who)));
             texts.chain(fields.iter().map(|changed| field(BASE_TABLE, who, changed.at))).collect()
         }
         Item::Move { replace: Some(who), .. } => HashSet::from([format!("the move {}", id_text(who))]),
+        Item::ShipLine { character, .. } => HashSet::from([format!("the ship line of character {}", id_text(character))]),
         Item::Texture { file, .. } => textures::name_of(file).map(|name| format!("the texture {name}")).into_iter().collect(),
         Item::Character { .. } | Item::Transformation { .. } | Item::Move { .. } | Item::Avatar { .. } | Item::Feature { .. } => HashSet::new(),
         Item::Rows { table, rows, .. } => {

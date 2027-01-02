@@ -62,6 +62,10 @@ To change Zakuro, see [Changing Zakuro](changing-zakuro.md).
 | `pose_options` | the hero's standing, second and victory pose in Character Creation and the Changing Room, hairstyle and hair color in the Changing Room | always |
 | `title_version` | the title screen's version text names the port and its version | always |
 | `title_first` | the game starts at its title screen; the logos and the movie play when that is left alone | always |
+| `learned_moves` | the moves of mod packages that are taught into a slot ("learned": "slot") | always |
+| `move_fusions` | the pairs of moves that make a third one in an EX fusion, when mod packages change them | always |
+| `recruit_radar` | the Ziku-kan Radar finds fighters with the raised character limit too, mod packages' characters included | always |
+| `unlock_needs` | what has to be done before somebody has a transformation or move of a mod package ("needs") | always |
 | `move_learners` | "Teachable Characters" appears without the wait at every move | always |
 | `one_screen` | with only the top screen shown, the title's menus, character creation, Photo Fusions, the multiplayer room, battles, the pause menu with its pages, conversation answers and the field's map (in a radar) are on it and clickable | the "Top only" arrangement |
 | `battle_camera` | no frames from a wrong place when a battle's camera changes: before a fighter's commands, after transformations | always |

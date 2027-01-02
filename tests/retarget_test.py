@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "versions"))
 from address_map import AddressMap  # noqa: E402
-from retarget import COMMENT, retarget  # noqa: E402
+from retarget import COMMENT, ONLY_HERE, retarget  # noqa: E402
 
 # not address_map.ADDRESS on purpose: what that one overlooks must show here
 NUMBER = re.compile(r"(?<![0-9A-Za-z_])0[xX]0{0,2}([1-7][0-9A-Fa-f]{5})(?![0-9A-Fa-f])")
@@ -37,6 +37,9 @@ def check_mods(folder, path):
     subprocess.run([sys.executable, "-X", "utf8", HERE / "versions/retarget.py", path, out, *mods], check=True)
     addresses, checked = AddressMap(path), 0
     for mod in mods:
+        if ONLY_HERE in mod.read_text(encoding="utf-8").splitlines():
+            assert not (out / mod.name).exists(), f"{mod.name} is only for v2.2.0 (USA)"
+            continue
         before = numbers(mod.read_text(encoding="utf-8"))
         after = numbers((out / mod.name).read_text(encoding="utf-8"))
         assert after == [addresses.look_up(address)[0] for address in before], f"{path.name}: {mod.name}"

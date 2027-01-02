@@ -1,5 +1,7 @@
 # Helpers to build and run the recompiled game with overrides. Source it from Git Bash: . test_env.sh
 #   rbuild <override dir> <output dir>          recompile v2.2.0 (USA) with the *.c overrides of a directory: <output dir>/all.dll
+#       With mods/cheat_unlocks and others that override a function the character limit changes, set GAME_CODE to the code port.sh makes
+#       ($RECOMP_WORK/limit/code/code.bin): otherwise the game loops for ever when a character joins
 #   rrun <name> <dll> <frames> <dump frames>    run it, output in $RECOMP_WORK/run_<name>
 # Settings, each can be set beforehand or in local_settings.txt (NAME=folder, not in git). Paths in the form F:/... (port_paths.py has them for the Python scripts)
 : "${FUSIONS_ROOT:=$(cygpath -m "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)")}"

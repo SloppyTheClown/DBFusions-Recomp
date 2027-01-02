@@ -23,7 +23,7 @@
 
 enum { LOG_LIMIT = 200 };
 /* same as in loader/battle.rs */
-enum { MOST_FORMS = 4, MOST_LEARNERS = 32, MOST_STOPS = 12, MOST_GIVEN = 64 /* loader/moves.rs */ };
+enum { MOST_FORMS = 4, MOST_LEARNERS = 64, MOST_STOPS = 12, MOST_GIVEN = 64 /* loader/moves.rs */ };
 
 /* a fighter in a battle */
 enum {
@@ -33,6 +33,7 @@ enum {
     ACTOR_DRAW_INDEX = 0xB90,   /* which of its draw structs is used (0x591994) */
     ACTOR_AURA = 0xDF0,         /* handle of the aura's effect, 0 none (0x42EA94) */
     ACTOR_LOOKS = 0xE14,        /* what 0x42F640 passes to 0x40B510 */
+    ACTOR_SIDE = 0x2568,        /* a byte, 0 is the player's (0x47B880) */
     ACTOR_MOVES = 0x2FE8,       /* how many moves its list has (0x476198) */
     ACTOR_CHARACTER = 0x3BD4,
     ACTOR_ID = 0x3BF8
@@ -52,6 +53,9 @@ enum { GIVE_EQUIPPED = 0x0040C83C, GIVE_LISTED = 0x00476198 }; /* (character, mo
 
 int fusions_form_shared(Context *ctx, int level); /* mods/shared_content: has everyone in the room this one? */
 int fusions_move_shared(Context *ctx, int row);   /* and this row of ex_skill_equip_param? */
+/* mods/unlock_needs: has everything been done for it? of_player: 0 when the save says nothing about the character */
+int fusions_needs_met(Context *ctx, uint32_t move, uint32_t character, int of_player);
+int fusions_knows(Context *ctx, uint32_t character, uint32_t move); /* does the character have this one already? */
 
 /* ---- the forms ---- */
 enum { KEEP = -1 }; /* a colour that stays the character's own */
@@ -277,18 +281,23 @@ static int has_given(Context *ctx, uint32_t actor, int index) {
     uint32_t record = mem_read32(ctx, character + CHARACTER_RECORD), level = record ? mem_read32(ctx, record + RECORD_LEVEL) : 0;
     for (int i = 0; i < given->learners; i++) {
         if (given->who[i].id != id || level < given->who[i].level) continue;
+        /* the second round comes by again */
+        if (fusions_knows(ctx, character, given->move)) return 0;
+        if (!fusions_needs_met(ctx, given->move, character, !mem_read8(ctx, actor + ACTOR_SIDE))) return 0;
         int room = mem_read32(ctx, actor + ACTOR_MOVES) < MOST_MOVES && mem_read8(ctx, character + CHARACTER_MOVES) < MOST_MOVES;
         LOG("character %X, level %u: %s move %08X\n", id, level, room ? "gets" : "has no room for", given->move);
         return room;
     }
     return 0;
 }
+/* one that needs another one ("knows") may come before it */
+enum { ROUNDS = 2 };
 static uint32_t go_on(Context *ctx) {
     for (;;) {
         uint32_t sp = ctx->r[13], step = mem_read32(ctx, sp + FRAME_STEP), actor = mem_read32(ctx, sp + FRAME_ACTOR);
         /* two steps for each: the even one asks */
-        uint32_t steps = 2u * (form_count + move_count);
-        while (step < steps && !(step & 1) && !has_given(ctx, actor, step / 2)) step += 2;
+        uint32_t things = form_count + move_count, steps = ROUNDS * 2u * things;
+        while (step < steps && !(step & 1) && !has_given(ctx, actor, step / 2 % things)) step += 2;
         mem_write32(ctx, sp + FRAME_STEP, step + 1);
         if (step >= steps) {
             ctx->r[0] = actor;
@@ -299,7 +308,7 @@ static uint32_t go_on(Context *ctx) {
             TAIL_CALL(RECOMP_ORIGINAL(0x0042ECA8));
         }
         ctx->r[0] = step & 1 ? actor : mem_read32(ctx, actor + ACTOR_CHARACTER);
-        ctx->r[1] = given_at(step / 2)->move;
+        ctx->r[1] = given_at(step / 2 % things)->move;
         ctx->r[2] = !(step & 1);
         ctx->r[14] = BACK;
         ctx->thumb = 0;

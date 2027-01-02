@@ -77,6 +77,7 @@ def main():
                         help='another mod; the presses need the battle fusion of this one')
     parser.add_argument('--input', default='', help='more presses, like 10650:A')
     parser.add_argument('--until', type=int, default=13400)
+    parser.add_argument('--seconds', type=int, default=SECONDS, help='it is stopped after this long')
     parser.add_argument('--save', type=int, help='frame of a save state, d_<name>.st')
     parser.add_argument('--at', help='frames of the pictures')
     asked = parser.parse_args()
@@ -88,7 +89,7 @@ def main():
         settings = {**os.environ, 'FUSIONS_FORMS_LOG': '1'}
         if asked.forms:
             settings['FUSIONS_FORMS'] = asked.forms
-        words = [sys.executable, '-X', 'utf8', Path(__file__).with_name('port_drive.py'), asked.until, SECONDS,
+        words = [sys.executable, '-X', 'utf8', Path(__file__).with_name('port_drive.py'), asked.until, asked.seconds,
                  f'savedata={port_paths.ASSETS / "saves/past_tutorial"}', f'dll={asked.dll}', f'lua={folder}', 'on=battle test', f'pack={asked.mod}|{asked.also}',
                  f'mash={MASH_UNTIL}', f'in={held(TO_BATTLE + FORMS_USED + asked.input)}',
                  *([f'save={asked.save}'] if asked.save else []),
@@ -97,7 +98,7 @@ def main():
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     print((done.stdout + done.stderr)[-1500:])
     log = (port_paths.WORK / f'drive/d_{asked.name}/log.txt').read_text(encoding='utf-8', errors='replace')
-    said = [line for line in log.splitlines() if re.search(r'battle forms|mods: |panicked', line)]
+    said = [line for line in log.splitlines() if re.search(r'battle forms|needs: |mods: |panicked', line)]
     print('\n'.join(line[:260] for line in said[:80]))
     raise SystemExit(0 if any('battle forms' in line for line in said) else 'error: the mod said nothing, was there a battle?')
 
