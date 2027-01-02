@@ -508,6 +508,12 @@ impl GameData {
         fusions.iter().map(|fusion| format!("{} + {}", name(&fusion.first), name(&fusion.second))).collect()
     }
 
+    /// whom two characters of the game become, in either order
+    pub fn fusion_of_two(&self, first: &str, second: &str) -> Option<u32> {
+        let is_it = |pair: &Fusion| (pair.first == first && pair.second == second) || (pair.first == second && pair.second == first);
+        self.ex_fusions.iter().find(|(_, pairs)| pairs.iter().any(is_it)).map(|(result, _)| *result)
+    }
+
     /// the EX bracelet that fits a top, both as part ids
     pub fn bracelet_for(&self, top: u32, gender: u32) -> u32 {
         fitting_bracelet(Some(top).filter(|top| *top != u32::MAX), gender, |id| {
@@ -915,6 +921,14 @@ impl Edited {
         self.fusions = pairs.iter().take(MOST_FUSIONS).cloned().collect();
         self.row[IS_FUSION] = 1;
         Ok(())
+    }
+
+    /// Fusion tab: what the game's EX fusion of the created hero with another character gives and needs, all of it. False: that one has none
+    pub fn load_with_hero(&mut self, game: &GameData, from: u32) -> bool {
+        let Some(of_game) = game.hero_fusions.get(&from) else { return false };
+        let key = self.with_hero.take().map(|own| own.key).unwrap_or_default();
+        self.with_hero = Some(Fusion { key, first: HERO.into(), second: format!("@{}", self.key), ..of_game.clone() });
+        true
     }
 
     pub fn get(&self, at: usize) -> u32 {

@@ -143,6 +143,15 @@ pub fn missions(table: &[u8]) -> Vec<(u32, bool, usize)> {
     table.chunks_exact(MISSION_ROW).map(|row| (word(row, 0), word(row, 4) == 1, free(row))).collect()
 }
 
+/// the characters that missions give: the mission and who
+pub fn rewarded(table: &[u8]) -> Vec<(u32, u32)> {
+    let given = |row: &[u8]| -> Vec<(u32, u32)> {
+        let allies = (0..REWARD_COUNT).map(|index| REWARDS + index * REWARD).filter(|at| word(row, *at) == KIND_ALLY);
+        allies.map(|at| (word(row, 0), word(row, at + REWARD_ALLY))).collect()
+    };
+    table.chunks_exact(MISSION_ROW).flat_map(given).collect()
+}
+
 /// gives the mission one more reward
 fn add_reward(table: &mut [u8], mission: u32, character: u32) -> Result<(), String> {
     let row = table.chunks_exact_mut(MISSION_ROW).find(|row| word(row, 0) == mission);
